@@ -74,6 +74,8 @@ class Terminal:
         self._ui_error = None
         self._request = None
         self._busy = False
+        self._accept_followups = False
+        self._pending_inputs = []
         self._cancel = None
         self._closed = False
         self._processes = None
@@ -341,7 +343,13 @@ class Terminal:
         from .terminal_app import build_app
         return build_app(self, STYLES if self.color else {})
 
-    def run_action(self, action, *, client=None, processes=None):
+    def take_pending_inputs(self):
+        with self._lock:
+            pending, self._pending_inputs = self._pending_inputs, []
+            self._changed()
+            return pending
+
+    def run_action(self, action, *, client=None, processes=None, allow_input=False):
         if self.editor is None:
             return action()
         from .terminal_app import ensure_app
@@ -368,6 +376,7 @@ class Terminal:
                 self._changed()
 
         self._busy, self._cancel = True, cancel
+        self._accept_followups = allow_input
         try:
             ensure_app(self, STYLES if self.color else {})
             self._changed()
@@ -388,6 +397,7 @@ class Terminal:
                         self.current_tool = None
                     self._cancel_event, self._approval, self._cancel = None, None, None
                     self._stopping, self._busy = False, False
+                    self._accept_followups = False
                     self._changed()
                 if client is not None:
                     client.cancel_event = None
@@ -410,7 +420,9 @@ class Terminal:
                 if self._app.is_running and not self._app.is_done:
                     self._app.exit()
             try:
-                self._app.loop.call_soon_threadsafe(exit_app)
+                loop = self._app.loop
+                if loop is not None:
+                    loop.call_soon_threadsafe(exit_app)
             except RuntimeError:
                 pass
             self._ui_thread.join()
@@ -501,6 +513,9 @@ class Terminal:
         return input(label + ' › ').strip()
 
     def read(self):
+        with self._lock:
+            if self._pending_inputs:
+                return self._pending_inputs.pop(0)
         if self.editor:
             from .terminal_app import request_input
             return request_input(self, STYLES if self.color else {}, 'read')

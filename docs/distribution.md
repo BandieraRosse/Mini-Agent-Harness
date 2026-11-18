@@ -129,12 +129,14 @@ printf '%s' 'MiniAgent 中文复制测试' | termux-clipboard-set
 
 ## 3. Windows 一键安装
 
-Windows PowerShell 5.1 或 PowerShell 7 中执行，把 `SERVER` 替换为分发机器地址：
+Windows PowerShell 5.1 或 PowerShell 7 中执行；使用其他分发机器时修改 `$server`：
 
 ```powershell
-$server='http://SERVER:8765'; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$server/install.ps1").Content)) -Url $server -AddToPath
+$server='http://124.221.221.10:8765'; $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$server/install.ps1").Content)) -Url $server -AddToPath } finally { $env:NO_PROXY=$previousNoProxy }
 miniagent -C "C:\path\to\project"
 ```
+
+命令临时设置 `NO_PROXY`，让 Python 直连分发服务器，避免失效的 Windows 代理导致 `urlopen error [WinError 10061]`；无论安装成功或失败，结束时都会恢复原值，不修改系统代理。需要通过代理访问分发服务器时，应移除这层临时设置并使用可用代理。
 
 需要已安装 Python 3.10+，无需 sh、Git、pip 或管理员权限。入口依次检测 `py -3`、`python`、`python3`；也可用 `$env:PYTHON` 指定解释器完整路径。下载发布包后与 Linux 共用大小、SHA-256 校验及解包流程。
 
@@ -143,7 +145,7 @@ miniagent -C "C:\path\to\project"
 自定义安装和启动命令目录：
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$server/install.ps1").Content)) -Url $server -Prefix "$env:USERPROFILE\apps\MiniAgent" -BinDir "$env:USERPROFILE\bin" -AddToPath
+$previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$server/install.ps1").Content)) -Url $server -Prefix "$env:USERPROFILE\apps\MiniAgent" -BinDir "$env:USERPROFILE\bin" -AddToPath } finally { $env:NO_PROXY=$previousNoProxy }
 ```
 
 不传 `-AddToPath` 时不修改用户 PATH，安装器打印当前 PowerShell 的设置命令。直接运行 `install.py` 也支持 Windows，参数为 `--prefix`、`--bin-dir`、`--add-to-path`；子进程无法修改当前 PowerShell 的环境，需执行其打印的 PATH 命令。
@@ -151,6 +153,10 @@ miniagent -C "C:\path\to\project"
 已有分发服务需更新服务器上的 `scripts/` 并重启服务，才能开放新增的 `/install.ps1` 路由；仅重建发布包不会更新运行中的路由代码。
 
 ## 4. 发布更新
+
+从 0.3.2 开始，通过分发安装器安装的便携版在交互启动时直连 `http://124.221.221.10:8765` 检查更新。可立即更新、稍后或跳过该构建。安装完成后重新运行 `miniagent`。网络不可达时照常启动，也可用 `--no-update-check` 跳过检查。源码和 pip 安装继续使用原安装方式更新。已有 0.3.1 便携版需先手动升级一次。
+
+检查同时比较版本号和 SHA-256，同版本新构建也会提示。默认更新源目前使用 HTTP，确认安装前请确保当前网络可信。发布记录见 [CHANGELOG.md](../CHANGELOG.md)。发布新版本时同步更新 `miniagent/__init__.py`、`pyproject.toml` 和版本记录，然后构建发布包。
 
 本次 Termux 支持更新需要同时同步 `miniagent/`、`scripts/` 和文档到云服务器。在服务器项目目录构建发布包后，重启现有分发服务，使首页的 Android 安装指引生效；不要额外启动第二个占用相同端口的服务。若使用本文的 systemd 用户服务，可执行：
 

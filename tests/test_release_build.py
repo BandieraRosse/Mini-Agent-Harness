@@ -56,6 +56,7 @@ class ReleaseBuildTests(unittest.TestCase):
         source = self.root / "source"
         (source / "miniagent").mkdir(parents=True)
         for relative in release._source_files():
+            (source / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(release.ROOT / relative, source / relative)
         for relative in (".deepseek_api_key", ".git/config", "tests/leak.py", ".venv/leak.py",
                          "miniagent/private.json", "miniagent/__pycache__/leak.pyc"):
@@ -76,7 +77,7 @@ class ReleaseBuildTests(unittest.TestCase):
         unpacked = self.root / "unpacked"
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             names = archive.getnames()
-            for name in ("agent.py", "miniagent/instructions.md", "prompt_toolkit/__init__.py",
+            for name in ("agent.py", "miniagent/instructions.md", "miniagent/_installer.py", "prompt_toolkit/__init__.py",
                          "wcwidth/__init__.py", "wcwidth-0.9.1.dist-info/licenses/LICENSE"):
                 self.assertIn(prefix + name, names)
             for info in archive.getmembers():

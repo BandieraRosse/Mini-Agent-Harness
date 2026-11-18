@@ -50,7 +50,7 @@ class AgentTests(unittest.TestCase):
         self.workspace = Path(self.temp.name)
         self.session = Session(self.workspace, "deepseek", "fake-model", redact=Redactor("test-secret-key"))
         self.tools = SimpleNamespace(schemas=[], execute=Mock(return_value={"ok": True}))
-        self.ui = Mock()
+        self.ui = Mock(take_pending_inputs=Mock(return_value=[]))
 
     def agent(self, *responses, **kwargs):
         client = ScriptedClient(responses)

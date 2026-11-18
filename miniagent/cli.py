@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import __version__
 from .api import APIError, ChatClient
-from .config import GPT_MODELS, Preferences, load_api_key, key_path
+from .config import GPT_MODELS, PROVIDERS, Preferences, load_api_key, key_path
 from .settings import select_source, credentials, DisconnectedClient
 from .context import fixed_messages
 from .core import Agent
@@ -34,7 +34,7 @@ def parser():
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
     result.add_argument("--provider", choices=["deepseek", "openai"])
     result.add_argument("--model", help="Override the provider's model")
-    result.add_argument("--base-url", help="Chat Completions base URL (GPT default: https://124.221.221.10:8443/v1)")
+    result.add_argument("--base-url", help=f"Chat Completions base URL (GPT default: {PROVIDERS['openai'][0]})")
     result.add_argument("--timeout", type=positive_int, default=120, help="HTTP timeout in seconds")
     result.add_argument("--max-rounds", type=positive_int, default=40)
     result.add_argument("--context-tokens", type=positive_int, default=CONTEXT_TOKENS, help="Context window in estimated tokens, default 256000")
@@ -47,6 +47,7 @@ def parser():
     result.add_argument("--resume", nargs="?", const="latest", metavar="ID")
     result.add_argument("--list-sessions", action="store_true")
     result.add_argument("--plain", action="store_true", help="Disable colors and enhanced input")
+    result.add_argument("--no-update-check", action="store_true", help="Skip the startup update check")
     result.add_argument("--verbose", action="store_true", help="Show complete tool arguments and results")
     result.add_argument("--version", action="version", version=f"MiniAgent {__version__}")
     return result
@@ -86,6 +87,10 @@ def main(argv=None):
         ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · / 查看命令")
         selected = None
         interactive = not (args.task or args.prompt)
+        if interactive and ui.tty and not args.no_update_check:
+            from .updates import check_for_update
+            if check_for_update(ui):
+                return 0
         if interactive and ui.tty and args.provider is None and args.model is None and args.base_url is None:
             selected = select_source(ui, preferences, config)
             if selected:
@@ -157,7 +162,7 @@ def main(argv=None):
 
         task = args.prompt or args.task
         if task:
-            return 0 if ui.run_action(lambda: agent.run(task), client=client, processes=processes) else 1
+            return 0 if ui.run_action(lambda: agent.run(task), client=client, processes=processes, allow_input=True) else 1
         while True:
             try:
                 try:
@@ -312,7 +317,7 @@ def main(argv=None):
                         ui.error("未知命令或参数；输入 /help 查看帮助。")
                     continue
                 connect()
-                ui.run_action(lambda: agent.run(prompt), client=client, processes=processes)
+                ui.run_action(lambda: agent.run(prompt), client=client, processes=processes, allow_input=True)
             except KeyboardInterrupt:
                 ui.end_stream()
                 processes.close()

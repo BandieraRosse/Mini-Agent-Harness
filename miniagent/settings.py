@@ -24,7 +24,10 @@ def select_source(ui, preferences, current, argument=""):
         raise ValueError("Unknown provider; use deepseek or openai")
     saved = preferences.config(provider=provider, timeout=current.timeout)
     if provider == "openai" and ui.tty:
-        url = ui.ask(f"GPT API 地址（留空使用 {saved.base_url}）") or saved.base_url
+        default_url = PROVIDERS['openai'][0]
+        url = ui.ask(f"GPT API 地址（留空保留 {saved.base_url}；输入 default 恢复内置默认 {default_url}）") or saved.base_url
+        if url.strip().lower() == 'default':
+            url = default_url
         return Config(provider=provider, base_url=url, model=saved.model, timeout=current.timeout)
     return saved
 

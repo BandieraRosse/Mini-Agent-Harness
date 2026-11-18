@@ -141,7 +141,7 @@ def _wheel_files(data, name, version):
 
 
 def _source_files():
-    paths = [ROOT / "agent.py", ROOT / "miniagent" / "instructions.md"]
+    paths = [ROOT / "agent.py", ROOT / "miniagent" / "instructions.md", ROOT / "scripts" / "install.py"]
     paths.extend(sorted((ROOT / "miniagent").glob("*.py")))
     files = {}
     for path in paths:
@@ -177,6 +177,7 @@ def build_release(output, wheel_dir=None):
         raise ValueError("Cannot read MiniAgent version")
     version = match.group(1)
     files = _source_files()
+    files['miniagent/_installer.py'] = files.pop('scripts/install.py')
     for name, dependency_version in DEPENDENCIES.items():
         files.update(_wheel_files(_wheel(name, dependency_version, wheel_dir), name, dependency_version))
     prefix = f"miniagent-{version}"

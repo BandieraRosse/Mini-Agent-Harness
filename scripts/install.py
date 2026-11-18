@@ -14,7 +14,7 @@ import sys
 import tarfile
 import tempfile
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener, urlopen
 
 
 MAX_DOWNLOAD = 32 * 1024 * 1024
@@ -80,8 +80,9 @@ def base_url(value):
     return value.rstrip("/")
 
 
-def download(url, limit):
-    with urlopen(url, timeout=30) as response:
+def download(url, limit, *, timeout=30, direct=False):
+    open_url = build_opener(ProxyHandler({})).open if direct else urlopen
+    with open_url(url, timeout=timeout) as response:
         content = response.read(limit + 1)
     if len(content) > limit:
         raise ValueError("Download exceeds the size limit")
@@ -138,7 +139,7 @@ def unpack(archive, destination, version):
     return root
 
 
-def install(url, prefix, bin_dir):
+def install(url, prefix, bin_dir, *, expected=None, direct=False):
     url = base_url(url)
     prefix, bin_dir = Path(prefix).expanduser().resolve(), Path(bin_dir).expanduser().resolve()
     launcher = bin_dir / ("miniagent.cmd" if WINDOWS else "miniagent")
@@ -147,8 +148,14 @@ def install(url, prefix, bin_dir):
             raise ValueError(f"Existing command is not managed by MiniAgent: {launcher}")
         if LAUNCHER_MARKER not in launcher.read_text(encoding="utf-8"):
             raise ValueError(f"Existing command is not managed by MiniAgent: {launcher}")
-    manifest = release_manifest(download(url + "/manifest.json", 16_384))
-    archive = download(url + "/" + manifest["filename"], manifest["size"])
+    def fetch(path, limit):
+        target = url + '/' + path
+        return download(target, limit, direct=True) if direct else download(target, limit)
+
+    manifest = release_manifest(fetch('manifest.json', 16_384))
+    if expected is not None and manifest != expected:
+        raise ValueError('Release changed after confirmation. Restart to check again.')
+    archive = fetch(manifest['filename'], manifest['size'])
     if len(archive) != manifest["size"] or hashlib.sha256(archive).hexdigest() != manifest["sha256"]:
         raise ValueError("Release checksum/size mismatch; existing installation was kept")
     prefix.mkdir(parents=True, exist_ok=True)
@@ -172,6 +179,7 @@ def install(url, prefix, bin_dir):
         else:
             (extracted / ".release-sha256").write_text(manifest["sha256"], encoding="ascii")
             extracted.rename(release)
+        (release / '.launcher-directory').write_text(str(bin_dir), encoding='utf-8')
         bin_dir.mkdir(parents=True, exist_ok=True)
         text = launcher_text(release)
         fd, name = tempfile.mkstemp(prefix=".miniagent-", dir=bin_dir)

@@ -26,7 +26,7 @@ class TurnLifecycleTests(unittest.TestCase):
         self.addCleanup(self.manager.close)
         self.tools = ToolRegistry(self.root, self.manager, lambda *args: True, lambda value: value)
         self.session = Session(self.root, "custom", "fake", save=False)
-        self.ui = Mock()
+        self.ui = Mock(take_pending_inputs=Mock(return_value=[]))
 
     def agent(self, *responses, **kwargs):
         return Agent(ScriptedClient(responses), self.session, self.tools, [], self.ui, **kwargs)
@@ -41,6 +41,32 @@ class TurnLifecycleTests(unittest.TestCase):
         shown = "".join(c.args[0] for c in self.ui.stream.call_args_list)
         self.assertEqual(shown, "Checking the repositoryFinished")
         self.assertNotIn("[commentary]", shown)
+
+    def test_followups_during_request_reach_next_request_after_complete_tool_group(self):
+        for first in (completion('First answer'),
+                      completion(None, [call('read', '{"path":"."}', 'list_directory')])):
+            with self.subTest(tool_calls=bool(first['choices'][0]['message'].get('tool_calls'))):
+                self.session = Session(self.root, 'openai', 'fake', save=False)
+                pending = []
+                def take():
+                    result = pending[:]
+                    pending.clear()
+                    return result
+                self.ui.take_pending_inputs.side_effect = take
+                agent = self.agent(first, completion('Updated answer'))
+                complete = agent.client.complete
+                def request(*args, **kwargs):
+                    response = complete(*args, **kwargs)
+                    if len(agent.client.requests) == 1:
+                        pending.extend(['补充要求一', '补充要求二'])
+                    return response
+                agent.client.complete = request
+                self.assertTrue(agent.run('work'))
+                self.assertEqual(len(agent.client.requests), 2)
+                messages = agent.client.requests[1]['messages']
+                self.assertEqual([m['content'] for m in messages[-2:]], ['补充要求一', '补充要求二'])
+                self.assertEqual(validate_and_repair(messages), messages)
+                self.assertFalse(pending)
 
     def test_untagged_text_never_silently_finishes(self):
         untagged = completion("I will inspect the files")

@@ -65,10 +65,10 @@ miniagent -C /path/to/project
 
 发布包约 630 KiB，附带纯 Python 终端依赖。重复安装命令即可升级；支持 wget、指定安装目录、离线构建和后台托管，见 [分发与安装](docs/distribution.md)。
 
-Windows 在 PowerShell 中执行（需要 Python 3.10+，无需 sh 或管理员权限）：
+Windows 在 PowerShell 中执行（需要 Python 3.10+，无需 sh 或管理员权限）。命令安装期间让 Python 直连下载服务器，结束后恢复原代理绕过设置；其他服务器请修改 `$server`：
 
 ```powershell
-$server='http://SERVER:8765'; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$server/install.ps1").Content)) -Url $server -AddToPath
+$server='http://124.221.221.10:8765'; $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$server/install.ps1").Content)) -Url $server -AddToPath } finally { $env:NO_PROXY=$previousNoProxy }
 miniagent -C "C:\path\to\project"
 ```
 

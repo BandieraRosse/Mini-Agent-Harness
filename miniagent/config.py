@@ -27,7 +27,8 @@ LEGACY_KEY_BASE_URLS = {
 INSTALL_ROOT = Path(__file__).resolve().parent.parent
 
 # Local GPT menu; gateways may use custom names via manual model entry.
-GPT_MODELS = ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol")
+GPT_MODELS = ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol",
+              "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol")
 
 
 def user_directory() -> Path:

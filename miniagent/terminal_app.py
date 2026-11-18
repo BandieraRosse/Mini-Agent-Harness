@@ -48,14 +48,30 @@ def build_app(terminal, styles):
     bindings = KeyBindings()
     editing = KeyBindings()
     register_editing_bindings(editing)
-    available = Condition(lambda: terminal._request is not None and
-                          terminal._request['kind'] in {'read', 'ask'})
+    following = Condition(lambda: terminal._busy and terminal._accept_followups
+                          and not terminal._stopping and terminal._request is None
+                          and terminal._approval is None)
+    available = Condition(lambda: bool(terminal._request and
+                          terminal._request['kind'] in {'read', 'ask'})) | following
     secret = Condition(lambda: bool(terminal._request and terminal._request.get('secret')))
-    reading = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'read'))
+    reading = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'read')) | following
     completer = ConditionalCompleter(terminal.completer, reading)
     register_completion_bindings(editing, completer)
 
     def accept(buffer):
+        if following():
+            text = buffer.text.strip()
+            if not text:
+                return True
+            if text.startswith('/'):
+                terminal.notice('运行中请追加任务文字；斜杠命令请在任务停止后执行。')
+                return True
+            with terminal._lock:
+                buffer.append_to_history()
+                terminal._pending_inputs.append(text)
+                buffer.reset()
+                terminal._changed()
+            return True
         if available():
             request = terminal._request
             if request['kind'] == 'read':
@@ -441,7 +457,9 @@ def build_app(terminal, styles):
         cancel_hint = ('Ctrl+C / Esc 中断' if terminal._busy else
                        'Ctrl+C / Esc 取消' if terminal._request and terminal._request['kind'] != 'read' else
                        'Ctrl+C 清空输入' if buffer.text else 'Ctrl+C 退出')
-        return f' {state} · {cancel_hint} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
+        queued = f' · 已排队 {len(terminal._pending_inputs)} 条' if terminal._pending_inputs else ''
+        follow_hint = ' · Enter 追加到下次请求' if following() else ''
+        return f' {state}{queued}{follow_hint} · {cancel_hint} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
     root = FloatContainer(HSplit([
         Window(FormattedTextControl(lambda: f' MiniAgent · {terminal.model}'), height=1),
@@ -504,7 +522,8 @@ def request_input(terminal, styles, kind, label='', **kwargs):
     def prepare():
         with terminal._lock:
             terminal._input_buffer.history = terminal.editor.history if kind == 'read' else InMemoryHistory()
-            terminal._input_buffer.reset()
+            if kind != 'read':
+                terminal._input_buffer.reset()
             terminal._request = request
             terminal._changed()
     if terminal._ui_thread is None:

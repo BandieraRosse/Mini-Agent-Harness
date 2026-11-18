@@ -92,8 +92,11 @@ def create_server(
                         'mkdir -p "$HOME/projects/demo"\n'
                         'miniagent -C "$HOME/projects/demo"\n\n'
                         "Windows PowerShell:\n"
-                        "$server='http://HOST:8765'; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing \""
-                        "$server/install.ps1\").Content)) -Url $server -AddToPath\n\n"
+                        "$server='http://HOST:8765'; $previousNoProxy=$env:NO_PROXY; try { "
+                        "$env:NO_PROXY=([uri]$server).Host; "
+                        "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing \""
+                        "$server/install.ps1\").Content)) -Url $server -AddToPath "
+                        "} finally { $env:NO_PROXY=$previousNoProxy }\n\n"
                         "Available: /install.sh /install-termux.sh /install.ps1 /install.py /manifest.json and the release archive.\n"
                     ).encode("utf-8")
                     content_type = "text/plain; charset=utf-8"

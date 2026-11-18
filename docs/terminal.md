@@ -15,7 +15,7 @@ API 网络读取在等待 socket 就绪时每 100 毫秒检查取消，避免 Wi
 
 增强模式由一个持续运行的全屏应用统一绘制记录区、输入框、菜单和状态栏。输入、执行和审批期间复用同一个界面，完成一轮任务后直接在底部输入下一条，不切换终端屏幕。退出程序时恢复普通终端并写回当前记录。用户消息、模型消息和工具记录之间保留一行空白。输入框使用边框、整行背景和醒目的 `›` 提示符，多行输入及 `/` 补全仍保留。
 
-记录区不接收输入焦点；可见光标只在正在编辑的输入框中显示，执行、审批和菜单选择时隐藏。PgUp/PgDn 每按一次直接滚动一页记录（保留一行重叠），不移动输入光标，不改变未提交草稿；鼠标滚轮在记录区和输入框中每次上下滚动三行记录，不触发输入历史或菜单选择。增强界面启用终端鼠标事件；实际方向键仍用于编辑、历史和菜单操作。Ctrl+Home 跳到记录开头，Ctrl+End 恢复跟随最新输出。翻页或滚轮到达末尾会自动恢复跟随，查看旧记录期间新输出不会强行跳回末尾。
+记录区不接收输入焦点；可见光标只在正在编辑的输入框中显示，审批和菜单选择时隐藏。任务执行期间输入框也可编辑，Enter 将补充要求排队并清空已提交内容，状态栏显示队列数量；在下一次模型请求前按序发送，不中断正在执行的工具。审批、设置及停止过程中暂停追加输入；斜杠命令须等任务停止后执行。未提交草稿保留到下一次输入。PgUp/PgDn 每按一次直接滚动一页记录（保留一行重叠），不移动输入光标，不改变未提交草稿；鼠标滚轮在记录区和输入框中每次上下滚动三行记录，不触发输入历史或菜单选择。增强界面启用终端鼠标事件；实际方向键仍用于编辑、历史和菜单操作。Ctrl+Home 跳到记录开头，Ctrl+End 恢复跟随最新输出。翻页或滚轮到达末尾会自动恢复跟随，查看旧记录期间新输出不会强行跳回末尾。
 
 记录区支持鼠标左键拖动选择用户消息、模型文字和工具记录，选区以反色高亮显示，底部提示选中字符数及复制快捷键。拖到行尾空白或屏幕行最右侧可完整选中行尾字符，支持反向拖选和中文等宽字符。按住左键拖到记录区上方或下方会持续自动滚动，可以向上或向下选择跨屏内容；也可先选择、翻页，再 Shift+单击延伸选区。复制保留原始换行，不加入屏幕折行。存在选区时 Ctrl+C 优先复制并取消选择，不中断工作或取消输入草稿；Esc 取消选择。切换摘要/详情或清空记录会清除选区。
 
@@ -49,7 +49,7 @@ API 网络读取在等待 socket 就绪时每 100 毫秒检查取消，避免 Wi
 | Ctrl+C | 有选区时复制并取消选择；否则运行中中断；增强模式输入时有草稿则清空，空草稿则保存会话并退出 |
 | y / n | 批准 / 拒绝当前等待确认的操作 |
 | a | 命令审批时批准并记住完整命令及工作目录，仅本会话生效；不用于文件修改或脱敏命令 |
-| Enter | 提交输入，或采用当前命令候选并提交 |
+| Enter | 提交输入，或采用当前命令候选并提交；任务运行时追加到下次请求 |
 | Alt+Enter / Ctrl+J | 插入换行 |
 | Ctrl+D | 输入为空时退出 |
 
@@ -100,4 +100,4 @@ API 网络读取在等待 socket 就绪时每 100 毫秒检查取消，避免 Wi
 | [bottom_pane/command_popup.rs](https://github.com/openai/codex/blob/6326163b9abd7802c0e57be4e326e5f898bbba75/codex-rs/tui/src/bottom_pane/command_popup.rs)、[slash_command.rs](https://github.com/openai/codex/blob/6326163b9abd7802c0e57be4e326e5f898bbba75/codex-rs/tui/src/slash_command.rs) | `/` 候选说明及常用命令名称 |
 | [bottom_pane/textarea.rs](https://github.com/openai/codex/blob/6326163b9abd7802c0e57be4e326e5f898bbba75/codex-rs/tui/src/bottom_pane/textarea.rs) | 字符边界与显示列分离、移动与删除保持一致 |
 
-统一终端改动参考本机 Codex `afb436df8b70bb5bc57b86d9a3e829968988cd21` 的 [tui.rs](https://github.com/openai/codex/blob/afb436df8b70bb5bc57b86d9a3e829968988cd21/codex-rs/tui/src/tui.rs) 与 [transcript_view.rs](https://github.com/openai/codex/blob/afb436df8b70bb5bc57b86d9a3e829968988cd21/codex-rs/tui/src/transcript_view.rs)：终端由程序统一绘制，记录视口与输入光标分开管理。MiniAgent 使用专用终端线程处理渲染和按键，主线程串行运行 Agent；审批与取消通过 Event 传递。范围限于常用终端交互，未引入任务排队、多 Agent、PTY stdin、插件或语音。
+统一终端改动参考本机 Codex `afb436df8b70bb5bc57b86d9a3e829968988cd21` 的 [tui.rs](https://github.com/openai/codex/blob/afb436df8b70bb5bc57b86d9a3e829968988cd21/codex-rs/tui/src/tui.rs) 与 [transcript_view.rs](https://github.com/openai/codex/blob/afb436df8b70bb5bc57b86d9a3e829968988cd21/codex-rs/tui/src/transcript_view.rs)：终端由程序统一绘制，记录视口与输入光标分开管理。MiniAgent 使用专用终端线程处理渲染和按键，主线程串行运行 Agent；审批与取消通过 Event 传递。范围限于常用终端交互与运行中追加输入，未引入多 Agent、PTY stdin、插件或语音。

@@ -87,6 +87,50 @@ class LiveTerminalTests(unittest.TestCase):
     def wait(self, event):
         self.assertTrue(event.wait(3), "expected terminal state was not reached")
 
+    def test_running_task_accepts_followups_and_preserves_unsubmitted_draft(self):
+        with self.terminal() as env:
+            queued = threading.Event()
+            drafted = threading.Event()
+            reading = threading.Event()
+            def rendered(app, text):
+                if env.ui._pending_inputs == ['追加要求']:
+                    queued.set()
+                if app.current_buffer.text == '未提交草稿':
+                    drafted.set()
+                if env.ui._request and env.ui._request['kind'] == 'read':
+                    reading.set()
+            self.observe(env.ui, rendered)
+            def keys():
+                self.wait(env.ui._ui_ready)
+                env.pipe.send_text('追加要求\r')
+                self.wait(queued)
+                env.pipe.send_text('未提交草稿')
+                self.wait(drafted)
+            env.send(keys)
+            env.ui.run_action(lambda: self.wait(drafted), allow_input=True)
+            self.assertEqual(env.ui.take_pending_inputs(), ['追加要求'])
+            def submit_draft():
+                self.wait(reading)
+                env.pipe.send_text('\r')
+            env.send(submit_draft)
+            self.assertEqual(env.ui.read(), '未提交草稿')
+
+    def test_cancel_keeps_queued_followup_for_next_interactive_turn(self):
+        with self.terminal() as env:
+            queued = threading.Event()
+            self.observe(env.ui, lambda app, text: queued.set()
+                         if env.ui._pending_inputs == ['continue later'] else None)
+            def keys():
+                self.wait(env.ui._ui_ready)
+                env.pipe.send_text('continue later\r')
+                self.wait(queued)
+                env.pipe.send_text('\x03')
+            env.send(keys)
+            with self.assertRaises(KeyboardInterrupt):
+                env.ui.run_action(lambda: self.wait(env.ui._cancel_event), allow_input=True)
+            self.assertEqual(env.ui.read(), 'continue later')
+            self.assertEqual(env.ui.take_pending_inputs(), [])
+
     def test_mouse_copy_includes_line_end_and_preserves_wrapped_unicode(self):
         for source, reverse, last_only in (
             ('last!', False, False), ('last!', True, False), ('last!', False, True),

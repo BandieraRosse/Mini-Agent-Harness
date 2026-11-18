@@ -135,6 +135,14 @@ class Agent:
         finally:
             self.ui.work_summary(time.monotonic() - started)
 
+    def _append_pending_inputs(self):
+        take = getattr(self.ui, 'take_pending_inputs', None)
+        pending = take() if take is not None else []
+        for prompt in pending:
+            self.ui.user(prompt)
+            self.session.append({'role': 'user', 'content': prompt})
+        return bool(pending)
+
     def _run(self, prompt):
         self.ui.check_cancelled()
         if hasattr(self.tools, "bind_session"):
@@ -146,6 +154,7 @@ class Agent:
         try:
             for number in range(1, self.max_rounds + 1):
                 self.ui.check_cancelled()
+                self._append_pending_inputs()
                 self.compact()
                 self.ui.round(number, self.client.config.model)
                 pending_jobs = self.tools.completion_blockers() if hasattr(self.tools, 'completion_blockers') else []
@@ -178,6 +187,8 @@ class Agent:
                     self.ui.end_stream()
                     self.ui.usage(response.get("usage") or {})
                     if final and not blockers:
+                        if number < self.max_rounds and self._append_pending_inputs():
+                            continue
                         self.session.data["status"] = "complete"
                         self.session.save()
                         return True

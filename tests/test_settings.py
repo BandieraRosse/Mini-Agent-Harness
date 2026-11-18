@@ -59,6 +59,19 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual([value for value, _ in ui.choose.call_args.args[1]], ["deepseek", "openai"])
         self.assertEqual(config.endpoint, "https://example.com:8444/v1/chat/completions")
 
+    def test_gpt_saved_address_can_be_reset_to_shared_default(self):
+        preferences = Preferences()
+        preferences.save(Config(provider='openai', base_url='https://api.openai.com/v1'))
+        ui = Mock(tty=True)
+        ui.ask.return_value = ''
+        self.assertEqual(select_source(ui, preferences, Config(), 'openai').base_url,
+                         'https://api.openai.com/v1')
+        ui.ask.return_value = 'default'
+        selected = select_source(ui, preferences, Config(), 'openai')
+        self.assertEqual(selected.base_url, 'https://124.221.221.10:8443/v1')
+        preferences.save(selected)
+        self.assertEqual(Preferences().config(provider='openai').base_url, selected.base_url)
+
     def test_plain_menu_accepts_number_and_blank_cancels(self):
         ui = Terminal(Redactor(), plain=True)
         ui.tty = True
@@ -97,6 +110,8 @@ class SettingsTests(unittest.TestCase):
         connect.assert_not_called()
         catalog.assert_not_called()
         self.assertIn('gpt-6-sol', [value for value, _ in choose.call_args_list[-1].args[1]])
+        self.assertTrue({'gpt-6.2-astra', 'gpt-6.2-sol'} <=
+                        {value for value, _ in choose.call_args_list[-1].args[1]})
         self.assertIn("openai/persisted-model", output.getvalue())
         self.assertNotIn("未知命令", output.getvalue())
         self.assertEqual(Preferences().config().provider, "openai")
