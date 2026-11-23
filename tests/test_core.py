@@ -49,6 +49,7 @@ class AgentTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.workspace = Path(self.temp.name)
         self.session = Session(self.workspace, "deepseek", "fake-model", redact=Redactor("test-secret-key"))
+        self.addCleanup(self.session.close)
         self.tools = SimpleNamespace(schemas=[], execute=Mock(return_value={"ok": True}))
         self.ui = Mock(take_pending_inputs=Mock(return_value=[]))
 
@@ -132,7 +133,9 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(results[0]["ok"])
         self.assertTrue(results[1]["interrupted"])
         self.assertTrue(results[2]["interrupted"])
+        self.session.close()
         restored = Session(self.workspace, "deepseek", "fake-model").load(self.session.data["id"])
+        self.addCleanup(restored.close)
         agent.session = restored
         agent.client = ScriptedClient([completion("Inspect effect.txt before deciding what to do next")])
         self.assertTrue(agent.run("inspect current state first"))
@@ -167,7 +170,7 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(outputs["command"]["complete"])
         self.assertEqual(outputs["command"]["exit_code"], 0)
         self.assertFalse((self.workspace / "new.py").exists())
-        restored = Session(self.workspace, "deepseek", "fake-model").load(self.session.data["id"])
+        restored = Session(self.workspace, "deepseek", "fake-model", save=False).load(self.session.data["id"])
         self.assertEqual(restored.messages, self.session.messages)
 
     def test_partial_api_error_never_executes_tools_and_leaves_resumable_history(self):

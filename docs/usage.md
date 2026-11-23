@@ -103,6 +103,10 @@ miniagent -C /path/to/project --resume
 miniagent -C /path/to/project --resume SESSION_ID --no-save
 ```
 
+在多个终端指定同一个 `-C` 目录即可分头开工。每个新会话有独立 ID。可写恢复一个已被其他进程占用的 ID 时会提示占用，可用 `--list-sessions` 或 `/sessions` 查看 ID 与标题。
+
+`--no-save` 恢复只在内存中继续，不占用原会话的写锁。内置工具写项目文件时仍使用工作目录写锁；只需分析时可再加 `--read-only`。
+
 会话保存 assistant/tool 的完整对应关系。`.miniagent/sessions/SESSION_ID.json` 是完整检查点，旁边同名 `.jsonl` 是其后的增量；恢复时自动合并，显式保存或正常收尾时更新完整检查点。恢复后等待新指令；输入“检查当前状态后继续”即可。历史中的后台 job ID 不可在新进程使用，需要检查实际文件或重新运行必要的验证。强制关机后的未知结果不代表命令未执行。
 
 遇到连接/空闲读取超时可提高 `--timeout`（默认 120 秒）；尚未收到生成内容时，部分网络错误与 429/5xx 最多重试两次。收到内容后不自动重试，不执行不完整工具调用。达到 40 轮限制后可继续输入，或启动时设置 `--max-rounds`。上下文窗口默认 256,000 token，可用 `--context-tokens` 设置，最少 16,384。旧 `--context-chars` 是显式字符预算覆盖，仅用于兼容。

@@ -5,9 +5,11 @@ import os
 import re
 import tempfile
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .locks import LockBusyError, acquire_lock
 from .security import Redactor
 from .tool_errors import tool_failure
 
@@ -123,6 +125,8 @@ class Session:
         self.enabled = save
         self.redact = redact or Redactor()
         self._pending_appends = 0
+        self._writer = None
+        self._closed = False
         self.data = {
             "version": 1, "id": datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8],
             "workspace": str(self.workspace), "provider": provider, "model": model,
@@ -147,7 +151,26 @@ class Session:
     def path(self):
         return self.directory / (self.data["id"] + ".json")
 
+    def close(self):
+        self._closed = True
+        if self._writer is not None:
+            self._writer.close()
+            self._writer = None
+
+    def _acquire_writer(self, identifier):
+        try:
+            return acquire_lock(self.workspace, f"session-{identifier}.lock")
+        except LockBusyError as exc:
+            raise ValueError(f"会话 {identifier} 已在使用中。请用 /sessions 查看其他会话，或关闭原会话后恢复。") from exc
+
+    def _ensure_writer(self):
+        if self._closed:
+            raise ValueError("Session is closed")
+        if self.enabled and self._writer is None:
+            self._writer = self._acquire_writer(self.data["id"])
+
     def save(self):
+        self._ensure_writer()
         if not self.enabled:
             return
         self.data["updated_at"] = now()
@@ -173,6 +196,7 @@ class Session:
                 os.unlink(name)
 
     def append(self, message):
+        self._ensure_writer()
         self.messages.append(self.redact.value(message))
         if not self.enabled:
             return
@@ -222,7 +246,7 @@ class Session:
                 continue
         return items
 
-    def load(self, identifier):
+    def _resolve_id(self, identifier):
         if identifier == "latest":
             items = self.list_saved()
             if not items:
@@ -230,6 +254,34 @@ class Session:
             identifier = max(items, key=lambda item: item["updated_at"])["id"]
         if not re.fullmatch(r"[A-Za-z0-9_-]+", identifier):
             raise ValueError("Use a session ID from /sessions")
+        return identifier
+
+    def load(self, identifier, *, save_current=False):
+        if self._closed:
+            raise ValueError("Session is closed")
+        identifier = self._resolve_id(identifier)
+        with ExitStack() as pending:
+            writer = self._writer
+            if self.enabled and (writer is None or self.data["id"] != identifier):
+                if not (self.directory / f"{identifier}.json").is_file():
+                    raise FileNotFoundError(f"No saved session: {identifier}")
+                writer = pending.enter_context(self._acquire_writer(identifier))
+            data = self._read_session(identifier)
+            if save_current and identifier != self.data["id"]:
+                self.save()
+            previous_data, previous_writer = self.data, self._writer
+            self.data, self._writer = data, writer
+            try:
+                self.save()
+            except BaseException:
+                self.data, self._writer = previous_data, previous_writer
+                raise
+            pending.pop_all()  # Transfer the new handle to the live session.
+        if previous_writer is not None and writer is not previous_writer:
+            previous_writer.close()
+        return self
+
+    def _read_session(self, identifier):
         path = self.directory / f"{identifier}.json"
         data = read_checkpoint(path)
         if not isinstance(data, dict) or data.get("version") != 1 or data.get("id") != identifier:
@@ -246,6 +298,4 @@ class Session:
         data["context_start"] = start
         data.setdefault("summary", "")
         data["status"] = "resumed"
-        self.data = self.redact.value(data)
-        self.save()
-        return self
+        return self.redact.value(data)

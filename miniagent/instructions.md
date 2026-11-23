@@ -15,7 +15,7 @@ validation performed, and unresolved problems. Respond in the user's language.
 Preserve existing user changes. Do not overwrite or delete files via shell to bypass
 a rejected file edit. Re-read files when text or patch context does not match and adapt.
 Approval denials are decisions to respect. Read-only mode forbids edits and commands.
-File edits recheck content after approval, but do not provide concurrent transactions.
+Other sessions can edit this workspace. On EDIT_CONFLICT, re-read the affected file and adapt the edit to preserve concurrent changes.
 Never run destructive git reset/clean/checkout/restore or discard existing work.
 Do not read API key files, .env, or credentials. Do not expose secrets in output.
 

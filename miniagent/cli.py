@@ -73,6 +73,7 @@ def main(argv=None):
     if not workspace.is_dir():
         argparser.error("workspace must be an existing directory")
     processes = None
+    session = None
     ui = Terminal(Redactor(), approval="read-only" if args.read_only else "ask" if args.ask else "trust", plain=args.plain)
     ui.detailed = args.verbose
     try:
@@ -186,6 +187,7 @@ def main(argv=None):
                         processes = ProcessManager(workspace, ui.approve, redact, secrets=(key,))
                         registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval)
                         ui.approval_rules.clear()
+                        session.close()
                         session = Session(workspace, config.provider, config.model, save=not args.no_save, redact=redact)
                         agent.session, agent.tools = session, registry
                         ui.clear_history(clear_screen=command == "/clear")
@@ -201,18 +203,13 @@ def main(argv=None):
                             argument = ui.choose("恢复会话", choices)
                             if not argument:
                                 continue
-                        # Resolve 'latest' before saving the current conversation.
-                        candidate = Session(workspace, config.provider, config.model, save=False, redact=redact)
-                        candidate.load(argument)
+                        session.load(argument, save_current=True)
+                        session.data.update(provider=config.provider, model=config.model)
                         session.save()
-                        candidate.enabled = not args.no_save
-                        candidate.data.update(provider=config.provider, model=config.model)
-                        candidate.save()
                         processes.close()
                         processes = ProcessManager(workspace, ui.approve, redact, secrets=(key,))
                         registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval)
                         ui.approval_rules.clear()
-                        session = candidate
                         agent.session, agent.tools = session, registry
                         ui.restore(session.messages)
                         ui.notice(f"已恢复 {session.data['id']}；等待新指令，不自动执行历史操作。")
@@ -263,6 +260,7 @@ def main(argv=None):
                                 ui.approval_rules.clear()
                                 config, key, connected = updated, None, False
                                 client = make_client(config)
+                                session.close()
                                 session = Session(workspace, config.provider, config.model, save=not args.no_save, redact=redact)
                                 agent.client, agent.session, agent.tools = client, session, registry
                                 registry.bind_session(session)
@@ -344,6 +342,8 @@ def main(argv=None):
             if processes is not None:
                 processes.close()
         finally:
+            if session is not None:
+                session.close()
             ui.close()
 
 

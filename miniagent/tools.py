@@ -16,6 +16,7 @@ import stat
 import tempfile
 from typing import Any, Callable
 
+from .locks import acquire_lock
 from .tool_errors import ToolError, tool_failure
 
 
@@ -499,9 +500,18 @@ class ToolRegistry:
         diff = self._diff(target, "", content)
         if not self._approve_file(f"Create {self._relative(target)}\n{diff}"):
             return tool_failure("APPROVAL_DENIED", "User declined file creation.", declined=True)
-        if self._path(path) != target:
-            raise ToolError("Path changed while awaiting approval; retry after reading the workspace.", "EDIT_CONFLICT")
-        target.parent.mkdir(parents=True, exist_ok=True)
+        with self._write_lock():
+            if self._path(path) != target:
+                raise ToolError("Path changed while awaiting approval; retry after reading the workspace.", "EDIT_CONFLICT")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            self._publish_new_file(target, data)
+        return {"ok": True, "path": self._relative(target),
+                "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
+
+    def _write_lock(self):
+        return acquire_lock(self.workspace, "workspace.lock", check_cancelled=self._check_cancelled)
+
+    def _publish_new_file(self, target: Path, data: bytes) -> None:
         temporary = self._stage(target, data, None)
         try:
             # Hard linking publishes the complete file atomically and fails if it exists.
@@ -531,8 +541,6 @@ class ToolRegistry:
                         raise
         finally:
             temporary.unlink(missing_ok=True)
-        return {"ok": True, "path": self._relative(target),
-                "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
 
     def _replace_text(self, path: str, old_text: str, new_text: str) -> dict:
         target = self._path(path)
@@ -566,16 +574,14 @@ class ToolRegistry:
         staged: list[tuple[Path, Path]] = []
         applied = []
         try:
-            # Stage everything before the first write.
-            for target, original, updated in changes:
-                if self._path(str(target)) != target:
-                    raise ToolError("Path changed while awaiting approval.", "EDIT_CONFLICT")
-                if self._read(target)[0] != original:
-                    raise ToolError("File changed while awaiting approval; no files were written.", "EDIT_CONFLICT")
-                staged.append((target, self._stage(target, updated, stat.S_IMODE(target.stat().st_mode))))
-            for target, temporary in staged:
-                os.replace(temporary, target)
-                applied.append(self._relative(target))
+            with self._write_lock():
+                for target, original, updated in changes:
+                    if self._path(str(target)) != target or self._read(target)[0] != original:
+                        raise ToolError(f"File changed since edit preparation: {self._relative(target)}", "EDIT_CONFLICT")
+                    staged.append((target, self._stage(target, updated, stat.S_IMODE(target.stat().st_mode))))
+                for target, temporary in staged:
+                    os.replace(temporary, target)
+                    applied.append(self._relative(target))
         except OSError as exc:
             # Multi-file filesystem transactions do not exist here; explicitly report partial writes.
             return tool_failure("PARTIAL_WRITE" if applied else "IO_ERROR", str(exc), applied_files=applied,

@@ -21,13 +21,20 @@ class SessionTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.workspace = Path(self.temp.name)
         self.session = Session(self.workspace, "deepseek", "fake-model", redact=Redactor("test-secret-key"))
+        self.addCleanup(self.session.close)
+
+    def reopen(self):
+        self.session.close()
+        restored = Session(self.workspace, "deepseek", "fake-model").load(self.session.data["id"])
+        self.addCleanup(restored.close)
+        return restored
 
     def test_crash_checkpoint_repairs_all_unrecorded_outcomes_without_replay(self):
         self.session.append({"role": "user", "content": "run three commands"})
         self.session.append(tool_message("a", "b", "c"))
         original = {"role": "tool", "tool_call_id": "a", "content": '{"ok":true,"output":"done"}'}
         self.session.append(original)
-        restored = Session(self.workspace, "deepseek", "fake-model").load(self.session.data["id"])
+        restored = self.reopen()
         outputs = restored.messages[2:]
         self.assertEqual([item["tool_call_id"] for item in outputs], ["a", "b", "c"])
         self.assertEqual(outputs[0], original)
@@ -37,7 +44,7 @@ class SessionTests(unittest.TestCase):
             self.assertTrue(result["interrupted"])
             self.assertIn("do not replay", result["error"])
         self.assertEqual(validate_and_repair(restored.messages), restored.messages)
-        self.assertEqual(Session(self.workspace, "deepseek", "fake-model").load("latest").messages, restored.messages)
+        self.assertEqual(Session(self.workspace, "deepseek", "fake-model", save=False).load("latest").messages, restored.messages)
 
     def test_no_save_and_no_save_resume_never_write(self):
         self.session.append({"role": "user", "content": "original"})
@@ -89,7 +96,7 @@ class SessionTests(unittest.TestCase):
         self.assertNotIn(b'test-secret-key', journal.read_bytes())
         with journal.open('ab') as stream:
             stream.write(b'{"seq":2,"message":"\xe4\xb8')
-        restored = Session(self.workspace, 'deepseek', 'fake-model').load(self.session.data['id'])
+        restored = self.reopen()
         self.assertEqual(len(restored.messages), 2)
         self.assertEqual(restored.messages[-1]['content'], '[REDACTED]')
         self.assertFalse(journal.exists())
@@ -101,12 +108,13 @@ class SessionTests(unittest.TestCase):
         old_records = journal.read_bytes()
         self.session.save()
         journal.write_bytes(old_records)
-        restored = Session(self.workspace, 'deepseek', 'fake-model').load(self.session.data['id'])
+        restored = self.reopen()
         self.assertEqual(len(restored.messages), 2)
 
     def test_complete_corrupt_journal_record_is_not_silently_ignored(self):
         self.session.append({'role': 'user', 'content': 'initial'})
         journal = self.session.path.with_suffix('.jsonl')
+        self.session.close()
         for content in (b'bad json\n', b'{"seq":3,"state":{},"message":{}}\n'):
             journal.write_bytes(content)
             with self.assertRaises(ValueError):
@@ -149,7 +157,7 @@ class SessionTests(unittest.TestCase):
         del data["summary"]
         del data["context_start"]
         self.session.path.write_text(json.dumps(data), encoding="utf-8")
-        restored = Session(self.workspace, "deepseek", "fake-model").load(data["id"])
+        restored = self.reopen()
         self.assertEqual(restored.active_messages(), data["messages"])
 
     def test_session_listing_skips_damaged_files_and_redacts_titles(self):

@@ -95,6 +95,7 @@ class CLITests(unittest.TestCase):
         saved.append({"role": "user", "content": "old work"})
         saved.append({"role": "assistant", "content": None, "tool_calls": [
             {"id": "old-call", "type": "function", "function": {"name": "create_file", "arguments": '{"path":"must-not-replay.txt","content":"no"}'}}]})
+        saved.close()
         code, _, requests, _ = self.invoke(["--resume", saved.data["id"]], stdin="/exit\n")
         self.assertEqual(code, 0)
         self.assertEqual(requests, [])
@@ -109,6 +110,7 @@ class CLITests(unittest.TestCase):
     def test_list_sessions_never_prompts_for_key_or_calls_model(self):
         saved = Session(self.workspace, "deepseek", "fake-model")
         saved.append({"role": "user", "content": "previous task"})
+        self.addCleanup(saved.close)
         code, output, requests, key_count = self.invoke(["--list-sessions"])
         self.assertEqual(code, 0)
         self.assertIn("previous task", output)

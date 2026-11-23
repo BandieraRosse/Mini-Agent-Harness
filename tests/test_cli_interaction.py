@@ -107,11 +107,25 @@ class CLIInteractionTests(unittest.TestCase):
         saved = Session(self.workspace, "deepseek", "model-before")
         saved.append({"role": "user", "content": "older task to resume"})
         saved.append({"role": "assistant", "content": "older answer"})
+        saved.close()
         status, output, requests, _ = self.invoke("/resume latest\ncontinue older work\n/quit\n", [completion()])
         self.assertEqual(status, 0)
         self.assertIn(f"已恢复 {saved.data['id']}", output)
         self.assertEqual([item["content"] for item in requests[0]["messages"] if item["role"] != "system"],
                          ["older task to resume", "older answer", "continue older work"])
+
+    def test_busy_resume_keeps_current_session_and_other_writer_history(self):
+        owner = Session(self.workspace, "deepseek", "test")
+        self.addCleanup(owner.close)
+        owner.append({"role": "user", "content": "other terminal"})
+        status, output, requests, _ = self.invoke(
+            f"first task\n/resume {owner.data['id']}\nsecond task\n/quit\n",
+            [completion(), completion()])
+        self.assertEqual(status, 0)
+        self.assertIn("已在使用中", output)
+        prompts = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"]
+        self.assertEqual(prompts, ["first task", "second task"])
+        self.assertEqual(len(owner.messages), 1)
 
     def test_clear_and_new_reset_context_with_distinct_screen_behavior(self):
         for command, clear_screen in (("/clear", True), ("/new", False)):
