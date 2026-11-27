@@ -35,11 +35,11 @@ miniagent -C /path/to/project --trust -p "修复失败的测试并验证"
 # 恢复当前项目的最近会话
 miniagent --resume
 
-# GPT API（默认 CLIProxy）/ 内存会话
+# OpenAI 兼容 API（默认 CLIProxy）/ 内存会话
 miniagent --provider openai --no-save
 ```
 
-GPT API 默认地址为 `https://124.221.221.10:8443/v1`（CLIProxy，使用该服务的 API key）。已保存的地址优先使用；可在启动菜单修改地址，或使用命令：
+OpenAI 兼容 API 默认使用 CLIProxy `https://124.221.221.10:8443/v1`，支持网关提供的 GPT 和 Google AI Pro 模型，使用同一网关 API key。已保存的地址优先使用，可在启动菜单或命令行修改。Google 订阅配置见 [使用指南](docs/usage.md#google-ai-pro-模型)。
 
 ```bash
 miniagent --provider openai --base-url https://your-server:8443/v1 --model your-model

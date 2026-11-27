@@ -8,7 +8,8 @@ from pathlib import Path
 
 from . import __version__
 from .api import APIError, ChatClient
-from .config import GPT_MODELS, PROVIDERS, Preferences, load_api_key, key_path
+from .config import (CLIPROXY_OPUS_MODEL, GPT_62_MODELS, GPT_MODELS, PROVIDERS, Preferences,
+                     key_path, load_api_key, load_saved_api_key)
 from .settings import select_source, credentials, DisconnectedClient
 from .context import fixed_messages
 from .core import Agent
@@ -34,7 +35,7 @@ def parser():
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
     result.add_argument("--provider", choices=["deepseek", "openai"])
     result.add_argument("--model", help="Override the provider's model")
-    result.add_argument("--base-url", help=f"Chat Completions base URL (GPT default: {PROVIDERS['openai'][0]})")
+    result.add_argument("--base-url", help=f"Chat Completions base URL (OpenAI-compatible default: {PROVIDERS['openai'][0]})")
     result.add_argument("--timeout", type=positive_int, default=120, help="HTTP timeout in seconds")
     result.add_argument("--max-rounds", type=positive_int, default=40)
     result.add_argument("--context-tokens", type=positive_int, default=CONTEXT_TOKENS, help="Context window in estimated tokens, default 256000")
@@ -130,26 +131,37 @@ def main(argv=None):
                       args.context_tokens)
         ui.context_provider = agent.context_usage
 
-        def connect(edit=False):
+        def connect(edit=False, *, saved_only=False):
             nonlocal key, client, connected
             if connected and not edit:
                 return
-            new_key = credentials(ui, config, workspace, redact, edit=edit)
+            if saved_only:
+                new_key = load_saved_api_key(config, workspace)
+                if new_key is None:
+                    return
+                redact.add(new_key)
+            else:
+                new_key = credentials(ui, config, workspace, redact, edit=edit)
             key = new_key
             client = make_client(config)
             agent.client = client
             agent.fixed = redact.value(fixed)
             connected = True
 
+        def refresh_models():
+            try:
+                connect(saved_only=config.provider == "openai")
+                if connected:
+                    available = ui.run_action(client.list_models, client=client)
+                    preferred = [name for name in preferred_models(config) if name in available]
+                    known_models[:] = list(dict.fromkeys([config.model, *preferred, *available]))
+            except (APIError, ValueError, OSError) as error:
+                ui.notice(f"未能获取模型列表：{error}；可手动输入模型名称。")
+
         if selected:
             try:
                 connect()
-                if config.provider != "openai":
-                    try:
-                        available = ui.run_action(client.list_models, client=client)
-                        known_models[:] = list(dict.fromkeys([config.model, *available]))
-                    except (APIError, ValueError, OSError) as error:
-                        ui.notice(f"未能获取模型列表：{error}；可手动输入模型名称。")
+                refresh_models()
                 model = choose_model(ui, config, known_models)
                 if model:
                     config = replace(config, model=model)
@@ -243,7 +255,7 @@ def main(argv=None):
                     elif command in {"/settings", "/provider"}:
                         action = "provider" if command == "/provider" else ui.choose(
                             f"设置 · {config.provider}/{config.model}", [
-                                ("provider", "切换 API 来源 / 编辑 GPT 地址"),
+                                ("provider", "切换 API 来源 / 编辑网关地址"),
                                 ("model", "切换模型"), ("credentials", "设置 API key（临时使用 / 长期保存）"),
                                 ("location", "查看配置和密钥文件位置"),
                             ])
@@ -278,15 +290,7 @@ def main(argv=None):
                             continue
                     if command == "/model":
                         if not argument:
-                            if config.provider == "openai":
-                                known_models[:] = list(dict.fromkeys([*default_models(config), *known_models]))
-                            else:
-                                try:
-                                    connect()
-                                    available = ui.run_action(client.list_models, client=client)
-                                    known_models[:] = list(dict.fromkeys([config.model, *available]))
-                                except (APIError, ValueError, OSError) as error:
-                                    ui.notice(f"未能获取模型列表：{error}；仍可输入 /model 模型名称。")
+                            refresh_models()
                             argument = choose_model(ui, config, known_models)
                             if not argument:
                                 continue
@@ -355,8 +359,17 @@ def show_sessions(ui, session):
         ui.print(f"{item['id']}  {item['title']}")
 
 
+def preferred_models(config):
+    if config.provider != "openai":
+        return ()
+    if config.endpoint == PROVIDERS["openai"][0] + "/chat/completions":
+        return (*GPT_62_MODELS, CLIPROXY_OPUS_MODEL)
+    return GPT_62_MODELS
+
+
 def default_models(config):
-    return list(dict.fromkeys([config.model, *(GPT_MODELS if config.provider == "openai" else ())]))
+    gpt_models = GPT_MODELS if config.provider == "openai" else ()
+    return list(dict.fromkeys([config.model, *preferred_models(config), *gpt_models]))
 
 
 def choose_model(ui, config, known_models):

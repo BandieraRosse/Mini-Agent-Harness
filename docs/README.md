@@ -12,6 +12,7 @@ MiniAgent 是面向日常编程的轻量终端工具，重点是可靠的核心�
 | [Agent 开发入口](../AGENTS.md) | 项目约定、任务到文档和代码的映射 | 开始仓库开发任务 |
 | [开发指南](development.md) | 本地开发、验证、文档维护 | 修改代码或文档 |
 | [使用指南](usage.md) | 两种 API 来源、URL、API key、命令与会话恢复 | 运行 MiniAgent |
+| [Gemini 接入运维记录](gemini-integration-runbook.md) | CLIProxy 的 Antigravity 路由、服务验证与排错 | 维护 Google 订阅接入 |
 | [架构与开发](architecture.md) | 消息阶段与结束判定、只读并行、256k 预算、增量保存和权限 | 理解内部机制 |
 | [工具参考](tools.md) | 工具参数、文件编辑、分页及进程限制 | 使用或修改工具 |
 | [终端交互](terminal.md) | 统一界面与 `terminal_app.py`、摘要与详情、快捷键、输入及设计参考 | 修改终端体验 |

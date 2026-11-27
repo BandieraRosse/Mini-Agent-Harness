@@ -26,9 +26,10 @@ LEGACY_KEY_BASE_URLS = {
 }
 INSTALL_ROOT = Path(__file__).resolve().parent.parent
 
-# Local GPT menu; gateways may use custom names via manual model entry.
-GPT_MODELS = ("gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol",
-              "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol")
+# Offline candidates for the OpenAI-compatible model menu.
+GPT_62_MODELS = ("gpt-6.2-astra", "gpt-6.2-sol")
+GPT_MODELS = (*GPT_62_MODELS, "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol")
+CLIPROXY_OPUS_MODEL = "claude-opus-5-5-high"
 
 
 def user_directory() -> Path:
@@ -177,7 +178,7 @@ def _clean_key(value: str) -> str:
     return key
 
 
-def load_api_key(config: Config, workspace: Path, *, prompt=None) -> str:
+def load_saved_api_key(config: Config, workspace: Path) -> str | None:
     """User keys first; import legacy default-provider files once, never overwrite."""
     filename = PROVIDERS[config.provider][2]
     target = key_path(config)
@@ -202,6 +203,14 @@ def load_api_key(config: Config, workspace: Path, *, prompt=None) -> str:
         if path != target:
             save_api_key(config, key)
         return key
+    return None
+
+
+def load_api_key(config: Config, workspace: Path, *, prompt=None) -> str:
+    saved = load_saved_api_key(config, workspace)
+    if saved is not None:
+        return saved
+    target = key_path(config)
     try:
         if prompt is not None:
             return _clean_key(prompt(f"{config.provider} API key (hidden)"))

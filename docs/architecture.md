@@ -16,7 +16,7 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 | `miniagent/presentation.py` | 同一工具记录的摘要和详情渲染、状态与 diff 颜色 |
 | `miniagent/input.py` | 命令注册表与补全、中英混合输入的字符边界 |
 | `miniagent/config.py` | provider/model/endpoint 校验、用户配置和独立密钥文件 |
-| `miniagent/settings.py` | 两种 API 来源选择、GPT URL 和密钥保存选择 |
+| `miniagent/settings.py` | API 来源选择、OpenAI 兼容 API 地址和密钥保存选择 |
 | `miniagent/api.py` | 标准库 HTTP、SSE 组装、重试和协议完整性 |
 | `miniagent/context.py`、`instructions.md` | 运行环境和项目指令 |
 | `miniagent/core.py` | 多轮执行、完成门槛、只读并行调度、上下文压缩 |
@@ -88,4 +88,4 @@ python -m compileall -q miniagent agent.py
 
 当前自动测试使用临时项目和模拟响应，不启动本地 HTTP 服务，也不依赖真实 API key。覆盖模拟 SSE 断流与重试、密钥脱敏、编辑冲突、补丁、后台进程、超时、中断、会话恢复、压缩及终端交互；真实 HTTP/SSE 传输、分发服务及下载安装流程需手动验证，不能由离线回归通过推断其正常。既有真实验证属于对应版本的历史记录，见 [验收记录](validation.md)。CI 配置覆盖 Ubuntu/Windows、Python 3.10/3.13。
 
-新增工具时同步增加 schema、分派函数和错误语义，在有副作用的动作前调用审批。DeepSeek 与指定 URL 的 GPT 来源统一通过 Chat Completions 接入，复用工具执行、审批及进程管理。配置与密钥绑定具体接口；仅本次运行的密钥保存在内存，显式保存才写入用户目录。
+新增工具时同步增加 schema、分派函数和错误语义，在有副作用的动作前调用审批。DeepSeek 与 OpenAI 兼容服务统一通过 Chat Completions 接入，复用工具执行、审批及进程管理。CLIProxy 从同一接口路由 GPT、Gemini 和其他模型；模型菜单从当前服务的 `/models` 获取 ID。配置与密钥绑定具体接口；仅本次运行的密钥保存在内存，显式保存才写入用户目录。

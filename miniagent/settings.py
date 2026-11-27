@@ -16,7 +16,7 @@ class DisconnectedClient:
 
 def select_source(ui, preferences, current, argument=""):
     provider = argument or ui.choose("选择模型来源", [
-        ("deepseek", "DeepSeek API"), ("openai", "GPT API（指定 URL + API key）"),
+        ("deepseek", "DeepSeek API"), ("openai", "OpenAI 兼容 API（GPT、Gemini 等）"),
     ])
     if not provider:
         return None
@@ -25,7 +25,7 @@ def select_source(ui, preferences, current, argument=""):
     saved = preferences.config(provider=provider, timeout=current.timeout)
     if provider == "openai" and ui.tty:
         default_url = PROVIDERS['openai'][0]
-        url = ui.ask(f"GPT API 地址（留空保留 {saved.base_url}；输入 default 恢复内置默认 {default_url}）") or saved.base_url
+        url = ui.ask(f"OpenAI 兼容 API 地址（留空保留 {saved.base_url}；输入 default 恢复内置默认 {default_url}）") or saved.base_url
         if url.strip().lower() == 'default':
             url = default_url
         return Config(provider=provider, base_url=url, model=saved.model, timeout=current.timeout)

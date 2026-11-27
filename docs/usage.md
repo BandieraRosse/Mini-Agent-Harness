@@ -22,7 +22,13 @@ miniagent -C /path/to/project --trust -p "修复失败测试并验证"
 miniagent -C /path/to/project --ask
 
 # GPT API（默认使用 CLIProxy）
-miniagent --provider openai --model gpt-6-astra
+miniagent --provider openai --model gpt-6.2-sol
+
+# Google AI Pro 经同一 CLIProxy 网关调用 Gemini
+miniagent --provider openai --base-url https://124.221.221.10:8443/v1 --model gemini-4-neon-xhigh
+
+# Google AI Pro 经同一 CLIProxy 网关调用 Claude Opus 5.5
+miniagent --provider openai --base-url https://124.221.221.10:8443/v1 --model claude-opus-5-5-high
 
 # OpenAI 官方接口
 miniagent --provider openai --base-url https://api.openai.com/v1 --model your-model
@@ -34,19 +40,23 @@ miniagent --provider openai --base-url https://example.com:8443/v1 --model your-
 miniagent --no-save --plain
 ```
 
-`--base-url` 可填服务根路径、API 前缀（如 `/v1`），或以 `/chat/completions` 结尾的完整接口。GPT 来源填写根路径时自动调用 `/v1/chat/completions`；有自定义路径时保留该前缀。模型选择使用本地列表，不请求网关的 `/models`。只允许 HTTPS；本机 loopback 服务可用 HTTP，证书校验保持开启。
+`--base-url` 可填服务根路径、API 前缀（如 `/v1`），或以 `/chat/completions` 结尾的完整接口。`openai` 来源填写根路径时自动调用 `/v1/chat/completions`；有自定义路径时保留该前缀。只允许 HTTPS；本机 loopback 服务可用 HTTP，证书校验保持开启。
 
-仅提供 `deepseek` 和 `openai` 两种来源；后者表示指定 URL + API key 的 GPT 兼容服务，不需要 ChatGPT 登录。默认模型分别为 `deepseek-flash` 和 `gpt-6-astra`；请通过启动菜单、`--model` 或 `/model` 选择服务实际支持的模型。`login`、`logout`、`login-status` 和 `--account` 已移除。
+提供 `deepseek` 和 `openai` 两种来源，后者使用 OpenAI 兼容接口及服务 API key。默认模型分别为 `deepseek-flash` 和 `gpt-6-astra`。`login`、`logout`、`login-status` 和 `--account` 已移除。
 
-GPT API 的内置默认地址为本项目服务器的 CLIProxy：`https://124.221.221.10:8443/v1`，请求接口为 `/v1/chat/completions`。8444 端口是用量面板。已有保存的 GPT 地址仍优先使用，可在 `/settings` 修改；CLIProxy 使用该服务的 API key。旧 `.openai_api_key` 仍仅迁移到 OpenAI 官方地址，不自动用于 CLIProxy。
+OpenAI 兼容 API 的内置默认地址是本项目服务器的 CLIProxy `https://124.221.221.10:8443/v1`，8444 端口是用量面板。已有保存的地址仍优先使用，可在 `/settings` 修改。旧 `.openai_api_key` 仅迁移到 OpenAI 官方地址。
 
 Windows、Linux 和 Termux 使用同一发布包和同一内置默认地址。升级保留各系统用户目录中的配置，因此旧地址可能覆盖默认值；在 `/provider openai` 的地址输入框输入 `default` 即可恢复上述云服务器地址并保存，留空则保留已有地址。更换地址后需配置对应服务的 API key。
 
-GPT 本地候选包含 `gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6-astra`、`gpt-6.1-sol`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-sol`，同时保留当前及本次运行手动选择的模型。可用 `/model gpt-6.2-astra` 或 `/model gpt-6.2-sol` 直接切换，实际可用性取决于网关及凭据。GPT 的 `/model` 可以离线选择，DeepSeek 仍从服务获取列表。
+启动模型菜单和无参数 `/model` 使用当前服务的 `/models`。`openai` 来源在已有凭据时查询，缺少凭据或查询失败时保留上次的候选。首次查询前使用本地 GPT 候选，默认 CLIProxy 地址还提供 `claude-opus-5-5-high`。查询成功后，当前模型排在第一项，目录中可用的 GPT‑6.2 Astra、Sol 和默认网关的 Claude Opus 紧随其后。菜单支持手动输入。`--model 名称` 和 `/model 名称` 直接使用所填 ID。
+
+### Google AI Pro 模型
+
+在 `/provider openai` 选择 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Claude Opus 5.5。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。Google AI Pro 的付费正式订阅支持 Claude Opus 5.5，具体可用性以网关和账号为准。MiniAgent 使用文本 Chat Completions 及模型提供的工具调用。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
 
 ## 用户配置与密钥
 
-交互启动依次选择来源、输入 GPT 地址、配置 API key 和选择模型。只有 DeepSeek API 与 GPT API（指定 URL + API key）两个选项；`--provider`、`--model` 或 `--base-url` 显式指定时跳过启动菜单。非交互输入不弹菜单。`/settings` 可以修改来源、URL、模型、API key 及查看存储位置。增强终端用方向键和 Enter，Esc 取消；普通交互终端输入编号，留空取消。模型列表失败时仍可手动输入模型名称。
+交互启动依次选择来源、确认 OpenAI 兼容 API 地址、配置 API key 和选择模型。`--provider`、`--model` 或 `--base-url` 显式指定时跳过启动菜单。非交互输入不弹菜单。`/settings` 可以修改来源、URL、模型、API key 及查看存储位置。增强终端用方向键和 Enter，Esc 取消；普通交互终端输入编号，留空取消。
 
 用户目录为 Windows `%LOCALAPPDATA%\MiniAgent`，Linux/macOS `${XDG_CONFIG_HOME:-~/.config}/miniagent`。`config.json` 保存当前来源、各来源模型与地址；`keys/<来源>-<地址摘要>.key` 独立保存 API key。配置不跟随安装版本或项目目录，正常升级不会覆盖。项目指令 `AGENTS.md` 和 `.miniagent/sessions/` 会话仍属于项目。
 
@@ -67,7 +77,7 @@ API key 隐藏输入后可选「保存到用户目录」或「仅本次运行使
 | `/resume` | 打开会话选择；也支持 `/resume ID` 和 `/resume latest` |
 | `/save` | 保存；`--no-save` 下提示当前不保存 |
 | `/compact` | 立即压缩较早上下文 |
-| `/model` | GPT 从本地候选选择，DeepSeek 从服务列表选择；`/model 名称` 直接切换，保留上下文 |
+| `/model` | 查询当前服务的候选模型；`/model 名称` 直接切换并保留上下文 |
 | `/settings` | API 来源、URL、模型、密钥保存和存储位置 |
 | `/provider` | 选择来源；也支持 `/provider deepseek|openai`，保存选择并开始新会话 |
 | `/permissions` | 选择 ask/trust/read-only；`rules` 查看本会话记住的命令，`reset` 清除 |

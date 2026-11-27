@@ -5,8 +5,9 @@ from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from miniagent.api import APIError
 from miniagent.cli import main
-from miniagent.config import Config, Preferences, key_path
+from miniagent.config import Config, Preferences, key_path, save_api_key
 from miniagent.security import Redactor
 from miniagent.settings import credentials, select_source
 from miniagent.ui import Terminal
@@ -72,6 +73,56 @@ class SettingsTests(unittest.TestCase):
         preferences.save(selected)
         self.assertEqual(Preferences().config(provider='openai').base_url, selected.base_url)
 
+    def test_openai_model_pickers_discover_gateway_models_with_saved_key(self):
+        for startup in (True, False):
+            with self.subTest(startup=startup):
+                config = Config(provider="openai")
+                Preferences().save(config)
+                save_api_key(config, "gateway-key")
+                original_init = Terminal.__init__
+
+                def terminal_init(ui, *args, **kwargs):
+                    original_init(ui, *args, **kwargs)
+                    ui.tty = True
+
+                arguments = [] if startup else ["--provider", "openai"]
+                prompts = ["/quit"] if startup else ["/model", "/quit"]
+                opus = "claude-opus-5-5-high"
+                selections = ["openai", opus] if startup else [opus]
+                output = io.StringIO()
+                with patch.object(Terminal, "__init__", terminal_init), \
+                        patch.object(Terminal, "read", side_effect=prompts), \
+                        patch.object(Terminal, "choose", side_effect=selections) as choose, \
+                        patch.object(Terminal, "ask", return_value=""), \
+                        patch("miniagent.cli.ChatClient") as client, redirect_stdout(output), redirect_stderr(output):
+                    catalog = client.return_value.list_models
+                    catalog.return_value = ["gemini-4-neon-xhigh", "gpt-6.2-sol", "partner-model",
+                                            opus, "gpt-6.2-astra", "gpt-6.2-sol"]
+                    code = main(["--plain", "--no-save", "--no-update-check", "-C", str(self.root), *arguments])
+                self.assertEqual(code, 0, output.getvalue())
+                catalog.assert_called_once_with()
+                client.assert_any_call(config, "gateway-key")
+                self.assertEqual([value for value, _ in choose.call_args.args[1]], [
+                    config.model, "gpt-6.2-astra", "gpt-6.2-sol", opus,
+                    "gemini-4-neon-xhigh", "partner-model", "__miniagent_manual_model__",
+                ])
+                self.assertEqual(Preferences().config().model, opus)
+
+    def test_openai_catalog_failure_keeps_local_and_manual_choices(self):
+        output = io.StringIO()
+        with patch("miniagent.cli.load_api_key", return_value="gateway-key"), \
+                patch("miniagent.cli.ChatClient") as client, \
+                patch.object(Terminal, "choose", return_value="__miniagent_manual_model__") as choose, \
+                patch.object(Terminal, "ask", return_value="gemini-manual"), \
+                patch("sys.stdin", io.StringIO("/model\n/quit\n")), redirect_stdout(output), redirect_stderr(output):
+            client.return_value.list_models.side_effect = APIError("API HTTP 404: missing", 404)
+            code = main(["--plain", "--no-save", "--provider", "openai", "-C", str(self.root)])
+        self.assertEqual(code, 0, output.getvalue())
+        self.assertIn("API HTTP 404", output.getvalue())
+        self.assertIn("gpt-6.2-sol", [value for value, _ in choose.call_args.args[1]])
+        self.assertIn("claude-opus-5-5-high", [value for value, _ in choose.call_args.args[1]])
+        self.assertEqual(Preferences().config().model, "gemini-manual")
+
     def test_plain_menu_accepts_number_and_blank_cancels(self):
         ui = Terminal(Redactor(), plain=True)
         ui.tty = True
@@ -104,7 +155,7 @@ class SettingsTests(unittest.TestCase):
                 patch("miniagent.cli.credentials") as connect, \
                 patch("miniagent.cli.DisconnectedClient.list_models") as catalog, \
                 redirect_stdout(output), redirect_stderr(output):
-            code = main(["--plain", "--no-save", "-C", str(self.root)])
+            code = main(["--plain", "--no-save", "--no-update-check", "-C", str(self.root)])
         self.assertEqual(code, 0, output.getvalue())
         loader.assert_not_called()
         connect.assert_not_called()
