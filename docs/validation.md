@@ -2,6 +2,22 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
+## GPT‑6.2、Claude Opus 和模型列表滚动（2026-11-27）
+
+Linux 上，默认 CLIProxy 网关的 `/v1/models` 返回 `gpt-6.2-astra`、`gpt-6.2-sol` 和 `claude-opus-5-5-high`。在临时工作目录以只读模式分别运行 CLI，三次请求均返回 `OK`，退出码均为 0。
+
+Linux 沙箱外完整回归 249 项，247 项通过、2 项 Windows 专属测试跳过。增强终端回归使用 80 个候选，验证方向键、PgUp/PgDn 和滚轮操作后选中项可见，并检查记录区的滚动位置。语法检查和 `git diff --check` 通过。
+
+同日发布 0.3.5。公网分发清单与本地构建一致，归档大小为 671858 字节，SHA-256 为 `f3680eef63d027fa4b9f49b29aa197068ad0de2be7cf90624ba185a56d797948`。四个安装入口均返回 HTTP 200。在 Linux 临时目录通过公网安装，启动器报告 `MiniAgent 0.3.5`，安装版使用 `claude-opus-5-5-high` 返回 `OK`。发布构建及启动更新测试共 10 项通过。
+
+## Google AI Pro 网关模型（2026-11-27）
+
+Linux 上使用现有 CLIProxy 网关凭据，MiniAgent 成功查询 `/v1/models`，目录包含多个 Gemini 型号及其他模型。在临时工作目录以只读模式运行 CLI，`gemini-4-neon-xhigh` 完成 `read_file` 调用并根据工具结果返回文件内容，`gemini-4-hydrogen-xhigh` 和 `gpt-6.2-sol` 均返回 `OK`。真实推理验收覆盖上述三个模型。
+
+Linux 沙箱外完整回归 248 项，246 项通过、2 项 Windows 专属测试跳过。自动测试覆盖启动菜单和 `/model` 发现网关模型，以及目录查询失败时使用本地候选和手动选择。语法检查和 `git diff --check` 通过。
+
+同日发布 0.3.4。公网分发清单与本地构建一致，归档大小为 671502 字节，SHA-256 为 `4d988d2e072382666ae5305fb8293c9716f2bd5f821bf913f28c2fbfda275150`。已核对 Linux、Windows、Termux 和 Python 安装入口，并从公网分发服务在 Linux 临时目录安装。启动器返回 `MiniAgent 0.3.4`，安装版通过 `gemini-4-neon-xhigh` 的流式只读文件调用。发布构建及启动更新测试共 10 项通过。
+
 ## 同目录多会话写入（2026-11-23）
 
 Linux / Python 3.12.3 沙箱外完整回归 246 项，244 项通过，2 项 Windows 专属测试跳过。并发测试使用独立启动的进程，在写回前制造竞争，验证旧版本编辑返回 `EDIT_CONFLICT`、重新编辑后保留双方修改和 CRLF。另覆盖取消等待、拒绝恢复活跃会话、拒绝后继续原对话，以及强制结束持锁进程后恢复增量历史。
