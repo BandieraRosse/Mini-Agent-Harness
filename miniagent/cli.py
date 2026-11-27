@@ -189,6 +189,15 @@ def main(argv=None):
                     if command in {"/exit", "/quit"}:
                         session.save()
                         break
+                    if command == "/continue":
+                        if argument:
+                            raise ValueError("用法：/continue（不接受参数）")
+                        if not agent.can_continue:
+                            ui.notice("当前会话没有可继续的任务。")
+                            continue
+                        connect()
+                        ui.run_action(agent.run, client=client, processes=processes, allow_input=True)
+                        continue
                     if command == "/help":
                         ui.print(HELP)
                     elif command in {"/new", "/clear"}:
@@ -322,7 +331,8 @@ def main(argv=None):
                 processes = ProcessManager(workspace, ui.approve, redact, secrets=(key,))
                 registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval)
                 agent.tools = registry
-                ui.notice("当前工作已中断；可以继续输入。")
+                ui.notice("当前工作已中断；输入 /continue 可继续任务。" if agent.can_continue
+                          else "当前工作已中断；可以继续输入。")
             except EOFError:
                 session.save()
                 ui.print()

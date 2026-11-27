@@ -128,7 +128,13 @@ class Agent:
                         manager.cancel_event = None
             index = end
 
-    def run(self, prompt):
+    @property
+    def can_continue(self):
+        return bool(self.session.messages) and self.session.data["status"] in {"interrupted", "limit"}
+
+    def run(self, prompt=None):
+        if prompt is None and not self.can_continue:
+            raise ValueError("当前会话没有可继续的任务。")
         started = time.monotonic()
         try:
             return self._run(prompt)
@@ -147,9 +153,10 @@ class Agent:
         self.ui.check_cancelled()
         if hasattr(self.tools, "bind_session"):
             self.tools.bind_session(self.session)
-        self.ui.user(prompt)
         self.session.data["status"] = "running"
-        self.session.append({"role": "user", "content": prompt})
+        if prompt is not None:
+            self.ui.user(prompt)
+            self.session.append({"role": "user", "content": prompt})
         unclassified = 0
         try:
             for number in range(1, self.max_rounds + 1):
@@ -219,7 +226,7 @@ class Agent:
                     dispatch.close()
             self.session.data["status"] = "limit"
             self.session.save()
-            self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可以补充指令继续；未自动重放任何操作。")
+            self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可用 /continue 或补充指令继续；未自动重放任何操作。")
             return False
         except BaseException:
             self.ui.end_stream()

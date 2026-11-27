@@ -27,6 +27,7 @@ class TextBoundaryTests(unittest.TestCase):
     def test_common_commands_are_prominent_and_legacy_commands_documented(self):
         self.assertEqual([command.name for command in COMMANDS[:5]], ["clear", "resume", "status", "model", "permissions"])
         self.assertIn("/exit", help_text())
+        self.assertIn("/continue", help_text())
         self.assertIn("/permissions [ask|trust|read-only|rules|reset]", help_text())
         self.assertNotIn("/diff", help_text())
 
@@ -69,6 +70,7 @@ class EnhancedInputTests(unittest.TestCase):
         self.assertNotIn("/exit", [choice.text for choice in choices])
         self.assertEqual([choice.text for choice in self.choices("/ex")], ["/exit"])
         self.assertEqual([choice.text for choice in self.choices("/mod")], ["/model"])
+        self.assertEqual([choice.text for choice in self.choices("/cont")], ["/continue"])
 
     def test_argument_completion_and_dynamic_models(self):
         self.assertEqual([choice.text for choice in self.choices("/permissions tr")], ["trust"])

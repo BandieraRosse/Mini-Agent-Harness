@@ -41,7 +41,10 @@ class CLIInteractionTests(unittest.TestCase):
 
             def complete(inner, messages, tools=None, on_text=None, stream=True):
                 requests.append({"model": inner.config.model, "messages": copy.deepcopy(messages)})
-                result = copy.deepcopy(next(queued))
+                result = next(queued)
+                if isinstance(result, BaseException):
+                    raise result
+                result = copy.deepcopy(result)
                 content = result["choices"][0]["message"].get("content")
                 if on_text and content:
                     on_text(content)
@@ -113,6 +116,33 @@ class CLIInteractionTests(unittest.TestCase):
         self.assertIn(f"已恢复 {saved.data['id']}", output)
         self.assertEqual([item["content"] for item in requests[0]["messages"] if item["role"] != "system"],
                          ["older task to resume", "older answer", "continue older work"])
+
+    def test_continue_after_interrupt_reuses_context_without_adding_message(self):
+        status, output, requests, _ = self.invoke(
+            "/continue\nfirst task\n/continue extra text\n/continue\n/continue\n/quit\n",
+            [KeyboardInterrupt(), completion("resumed answer")])
+        self.assertEqual(status, 0)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[1], requests[0])
+        self.assertEqual(output.count("当前会话没有可继续的任务"), 2)
+        self.assertIn("/continue（不接受参数）", output)
+        self.assertIn("已中断；输入 /continue", output)
+        self.assertIn("resumed answer", output)
+        path, = (self.workspace / ".miniagent" / "sessions").glob("*.json")
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "complete")
+        self.assertEqual([item["content"] for item in saved["messages"]], ["first task", "resumed answer"])
+
+    def test_continue_after_limit_preserves_observed_tool_result(self):
+        status, _, requests, _ = self.invoke(
+            "write once\n/continue\n/quit\n",
+            [create_call("once", "once.txt"), completion()], ["--max-rounds", "1"])
+        self.assertEqual(status, 0)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[1]["messages"][:-2], requests[0]["messages"])
+        result = requests[1]["messages"][-1]
+        self.assertEqual(result["tool_call_id"], "once")
+        self.assertTrue(json.loads(result["content"])["ok"])
 
     def test_busy_resume_keeps_current_session_and_other_writer_history(self):
         owner = Session(self.workspace, "deepseek", "test")

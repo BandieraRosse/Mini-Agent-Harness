@@ -30,11 +30,13 @@ class SessionTests(unittest.TestCase):
         return restored
 
     def test_crash_checkpoint_repairs_all_unrecorded_outcomes_without_replay(self):
+        self.session.data["status"] = "running"
         self.session.append({"role": "user", "content": "run three commands"})
         self.session.append(tool_message("a", "b", "c"))
         original = {"role": "tool", "tool_call_id": "a", "content": '{"ok":true,"output":"done"}'}
         self.session.append(original)
         restored = self.reopen()
+        self.assertEqual(restored.data["status"], "interrupted")
         outputs = restored.messages[2:]
         self.assertEqual([item["tool_call_id"] for item in outputs], ["a", "b", "c"])
         self.assertEqual(outputs[0], original)

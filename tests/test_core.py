@@ -138,7 +138,10 @@ class AgentTests(unittest.TestCase):
         self.addCleanup(restored.close)
         agent.session = restored
         agent.client = ScriptedClient([completion("Inspect effect.txt before deciding what to do next")])
-        self.assertTrue(agent.run("inspect current state first"))
+        self.assertTrue(agent.can_continue)
+        expected = agent.request_messages()
+        self.assertTrue(agent.run())
+        self.assertEqual(agent.client.requests[0]["messages"], expected)
         self.assertEqual(actions, [1, 2])
         self.assertTrue((self.workspace / "effect.txt").exists())
         self.assertEqual(validate_and_repair(restored.messages), restored.messages)

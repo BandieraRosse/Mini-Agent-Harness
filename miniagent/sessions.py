@@ -297,5 +297,8 @@ class Session:
         data["messages"] = messages
         data["context_start"] = start
         data.setdefault("summary", "")
-        data["status"] = "resumed"
+        if data.get("status") == "running":
+            data["status"] = "interrupted"
+        elif data.get("status") not in ("interrupted", "limit"):
+            data["status"] = "resumed"
         return self.redact.value(data)
