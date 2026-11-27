@@ -17,6 +17,8 @@ Linux / Python 3.12.3。对照基线 `854561e`，离线脚本驱动 MiniAgent �
 
 使用项目虚拟环境在 Linux 完成 258 项回归，256 项通过，2 项 Windows 专属测试跳过。回归覆盖尾部等待与分页、Unicode 字节边界、多词上下文去重、编辑摘要与终端 diff、本地统计、恢复后继续任务及工具结果配对。
 
+从提交 `9d6e505` 构建并发布 0.3.6。公网分发清单与本地一致，归档大小为 676666 字节，SHA-256 为 `d2fb793517dde3ee9a1dfff7a9dc24f764be2f00627369a58a71600ba4679f4e`。四个安装入口的内容均与源码一致。通过公网在 Linux 临时目录安装成功，启动器报告 `MiniAgent 0.3.6`。本次安装验证在 Linux 执行。
+
 ```bash
 baseline=$(mktemp -d)
 git archive 854561e | tar -x -C "$baseline"
