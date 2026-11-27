@@ -27,16 +27,18 @@ python -m miniagent --help
 可先运行相关模块，例如修改会话逻辑时：
 
 ```bash
-python -m unittest discover -s tests -p "test_sessions.py" -v
+python -m unittest discover -s tests -p "test_sessions.py" -q
 ```
 
 涉及多个模块或准备交付代码改动时，运行完整回归和语法检查：
 
 ```bash
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -q
 python -m compileall -q miniagent agent.py
 git diff --check
 ```
+
+运行常规回归时使用 `-q`，减少逐项输出并保留测试摘要和失败详情。需要查看每项测试名称时使用 `-v`。
 
 仅修改文档时检查相对链接、命令与当前实现的一致性，以及 `git diff --check`。真实 API 验证按任务需要执行；记录 provider/model、环境、操作和结果，不记录密钥。既有验收证据见 [验收记录](validation.md)，其中的版本结果是历史记录。
 

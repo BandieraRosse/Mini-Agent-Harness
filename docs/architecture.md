@@ -84,7 +84,7 @@ POSIX 下检查点和新建日志文件均仅当前用户可读写。密钥不�
 ## 验证与扩展
 
 ```bash
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -q
 python -m compileall -q miniagent agent.py
 ```
 

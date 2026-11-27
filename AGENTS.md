@@ -30,7 +30,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 - 当前不实现交互式子进程 stdin/PTY 或安全沙箱；按轻量工具的核心执行能力推进。
 - 文件修改和命令执行沿用现有审批边界；不要把 Shell 描述为安全沙箱。密钥不得写入日志、会话、文档或提交。
 - 行为变化同步更新对应专题；导航变化同步更新本文件与文档索引。验收记录只写实际执行过的验证，并区分历史记录与当前结果。
-- 根据改动运行相关测试；完整回归命令为 `python -m unittest discover -s tests -v`，提交前检查 `git diff --check`。
+- 根据改动运行相关测试。完整回归使用 `python -m unittest discover -s tests -q`，需要查看每项测试名称时使用 `-v`。提交前检查 `git diff --check`。
 
 ## Windows / PowerShell 文本编辑
 

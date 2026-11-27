@@ -104,6 +104,8 @@ Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profil
 
 `yield_time_ms` 为 0–60,000 的整数毫秒，默认 10,000，仅控制首次调用的等待时间；`wait_ms` 为 0–300,000 的整数毫秒，默认 1,000，仅控制本次轮询等待时间，有未读输出或任务结束时提前返回。两者到期都不会终止进程，进程总运行期限由 `timeout` 独立控制。`max_output_bytes` 为 256–65,536，默认 16 KiB，限制本次 `output` 和 `output_tail` 的合计 UTF-8 字节数（元数据不计入）。等待可取消；轮询时取消会终止对应任务的进程树。`has_more` 表示已有输出尚未读完，`complete` 表示进程结束，二者分别检查；启动成功不代表测试成功。
 
+收到 `complete: false` 后，用 `next_offset` 和 `wait_ms` 轮询等待。`run_command` 首次返回 `complete: true` 时即可检查退出码。收到终态后，仅在 `has_more: true` 且需要更多输出时用 `next_offset` 翻页。常规 `unittest` 验证可用 `-q`，需要逐项测试名称时用 `-v`。
+
 每个任务最多保留 1 MiB 脱敏输出。超出后保留约一半开头和一半滚动尾部，按完整 UTF-8 字符切分；不写额外日志文件。`total_bytes` 是累计产生的脱敏输出量，`captured_bytes` 是当前保留量，`dropped_bytes` 是已丢弃量。`head_end_offset` 和 `tail_start_offset` 描述保留边界，`omitted_range` 明确标记未保留的半开字节区间；它们不是连续拼接后的虚拟偏移。
 
 读取开头分页时，若发生捕获截断，会另附最新 `output_tail` 预览以及 `output_tail_offset` / `output_tail_end_offset`，使最终测试结论可见；尾部预览不会推进 `next_offset`。可使用 `tail_start_offset` 读取保留尾部，或用 `output_tail_end_offset` 等待之后的新输出。请求偏移落在丢弃区间时跳至当前尾部起点，返回 `skipped_range`，`offset` 为实际起点。滚动期间尾部起点可能变化，因此旧游标也可能触发显式跳过。绝对偏移超过 `total_bytes` 或切开保留的 UTF-8 字符会报 `INVALID_OFFSET`。

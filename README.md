@@ -109,7 +109,7 @@ curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh
 - [验收记录](docs/validation.md)：自动测试与真实 API 验证。
 
 ```bash
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -q
 ```
 
 源码集中于 `miniagent/`；`agent.py` 保留兼容入口。会话保存在目标项目的 `.miniagent/sessions/`，由 JSON 检查点和 JSONL 增量组成。

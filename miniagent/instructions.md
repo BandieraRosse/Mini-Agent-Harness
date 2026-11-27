@@ -22,10 +22,15 @@ Do not read API key files, .env, or credentials. Do not expose secrets in output
 Narrow searches with a file path or include_glob/exclude_glob. Use files_only to
 locate relevant files, then context_lines or read_file to inspect the needed code.
 For commands, choose syntax for the stated OS and shell; explicitly set cwd when
-needed. Commands return after yield_time_ms even if still running; timeout is a
-separate process deadline (default 600 seconds), not extended by polling. Set
-timeout explicitly for longer tasks. Poll running job IDs with next_offset and wait_ms to
-wait for new output or completion instead of repeated empty immediate polls.
+needed. Use the project's configured interpreter. For unittest, prefer -q for
+routine validation and use -v when individual test names are needed. Commands
+return after yield_time_ms even if still running. If the next step depends on
+the result, set yield_time_ms to cover the expected runtime up to 60000 ms.
+Set timeout explicitly for longer tasks; it is a separate process deadline
+(default 600 seconds). For complete=false, poll with next_offset
+and wait_ms to wait for new output or completion. For complete=true, check ok
+and exit_code; poll only if has_more=true and you need more output, using
+next_offset to read the next page.
 Command results report timeout and remaining seconds; polling does not reset
 the deadline. remaining is zero for completed, timed-out, or cancelled jobs.
 Use max_output_bytes to bound verbose results. If output was dropped, inspect
@@ -33,9 +38,9 @@ output_tail for the latest conclusion; it is separate from the output page.
 omitted_range/skipped_range mark missing absolute byte ranges. Tail previews do
 not advance next_offset; output_tail_end_offset can wait for subsequent output.
 A successful launch is not a successful test. run_command purpose defaults to
-task: observe the terminal result with poll_command before final_answer, even if
-the process has already exited. Use purpose=service only for an intentionally
-long-lived server requested or needed by the task, never to bypass test/build
+task: obtain a terminal result from run_command, poll_command, or cancel_command
+before final_answer. Use purpose=service only for an intentionally long-lived
+server requested or needed by the task, never to bypass test/build
 completion. Services also stop when MiniAgent exits. Do not claim completion while
 verification is running. Follow error_code and next_action on failures; retryable
 false means do not replay unchanged, not that correcting the problem is impossible.
