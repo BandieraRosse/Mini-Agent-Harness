@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .api import APIError
 from .tool_errors import tool_failure
 from .messages import MessageDisplay, classify
-from .budget import CONTEXT_TOKENS, estimate_tokens, preview_result
+from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result
 
 
 class Agent:
@@ -33,23 +33,81 @@ class Agent:
     def context_usage(self):
         return estimate_tokens([*self.request_messages(), self.tools.schemas]), self.context_tokens
 
-    def request_messages(self, active=None):
-        active = self.session.active_messages() if active is None else active
-        messages = [*self.fixed, *active]
-        if self._size([*messages, self.tools.schemas]) <= self.input_budget:
+    def tool_statistics(self):
+        """Estimate each archived call once, independently of request retries."""
+        calls = {}
+        for item in self.session.messages:
+            for call in item.get("tool_calls", ()):
+                function = call["function"]
+                calls[call["id"]] = {
+                    "name": function["name"],
+                    "arguments": estimate_tokens(function["arguments"]),
+                    "result": 0, "outcome": "unknown",
+                }
+            if item["role"] != "tool":
+                continue
+            call = calls[item["tool_call_id"]]
+            content = model_observation(item, call["name"])["content"]
+            call["result"] = estimate_tokens(content)
+            try:
+                result = json.loads(content)
+            except ValueError:
+                continue
+            if isinstance(result, dict) and result.get("error_code") != "OUTCOME_UNKNOWN":
+                call["outcome"] = "failed" if result.get("ok") is False else "ok"
+        return calls
+
+    def _model_history(self, messages, preview_count=0, limit=None):
+        names = {}
+        for index, item in enumerate(messages):
+            if item["role"] != "tool":
+                names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
+                yield item
+            else:
+                name = names.get(item["tool_call_id"])
+                projected = model_observation(item, name)
+                cap = limit
+                if index < preview_count:
+                    old_limit = 600 if name == "poll_command" else 2000
+                    cap = old_limit if cap is None else min(cap, old_limit)
+                yield preview_result(projected, cap) if cap is not None else projected
+
+    def _request_size(self, messages):
+        return self._size([*messages, self.tools.schemas])
+
+    def _preview_count(self, until, start):
+        return max(0, until - start) + bool(self.session.data["summary"])
+
+    def request_messages(self, active=None, *, preview_count=None, fit=True):
+        if active is None:
+            active = self.session.active_messages()
+            if preview_count is None:
+                preview_count = self._preview_count(self.session.data["context_preview_until"],
+                                                    self.session.data["context_start"])
+        preview_count = preview_count or 0
+        messages = [*self.fixed, *self._model_history(active, preview_count)]
+        if not fit or self._request_size(messages) <= self.input_budget:
             return messages
         # Full observations stay in the archive. Bound the batch as a whole,
         # retaining call pairing and a reference for on-demand result reads.
         for limit in (16000, 8000, 4000, 2000, 1000, 512):
-            bounded = [preview_result(item, limit) for item in messages]
-            if self._size([*bounded, self.tools.schemas]) <= self.input_budget:
+            bounded = [*self.fixed, *self._model_history(active, preview_count, limit)]
+            if self._request_size(bounded) <= self.input_budget:
                 return bounded
         return bounded
 
+    def _save_context(self, **updates):
+        previous = {key: self.session.data[key] for key in updates}
+        self.session.data.update(updates)
+        try:
+            self.session.save()
+        except BaseException:
+            self.session.data.update(previous)
+            raise
+
     def compact(self, force=False):
         self.ui.check_cancelled()
-        active = self.session.active_messages()
-        size = self._size([*self.request_messages(active), self.tools.schemas])
+        size = self._request_size(self.request_messages(fit=False))
         if not force and size <= self.input_budget:
             return False
         start = self.session.data["context_start"]
@@ -57,13 +115,27 @@ class Agent:
         cut = max(start, len(history) - 6)
         while cut > start and history[cut]["role"] == "tool":
             cut -= 1
+        old_until = self.session.data["context_preview_until"]
+        if not force:
+            # Change the cached prefix only under pressure, and keep this
+            # projection on later requests and after session restore.
+            until = max(old_until, cut)
+            candidate = self._preview_count(until, start)
+            active = self.session.active_messages()
+            fitted_size = self._request_size(self.request_messages(active, preview_count=candidate))
+            if fitted_size <= self.input_budget:
+                if until > old_until and self._request_size(
+                        self.request_messages(active, preview_count=candidate, fit=False)) < size:
+                    self._save_context(context_preview_until=until)
+                return False
+            size = fitted_size
         if cut <= start:
-            if size > self.input_budget:
+            if size > self.input_budget and self._request_size(self.request_messages()) > self.input_budget:
                 raise ValueError("Current input exceeds the context budget even after result paging. Shorten input or increase --context-tokens.")
             return False
         self.ui.notice("正在压缩较早上下文；完整记录保留在会话中。")
         source = {"previous_summary": self.session.data["summary"],
-                  "messages": [preview_result(item, 4000) for item in history[start:cut]]}
+                  "messages": list(self._model_history(history[start:cut], cut - start, 4000))}
         summary_messages = [
             {"role": "system", "content": "Summarize the supplied conversation as working memory. "
              "Use exactly five sections: Goal, Constraints, Completed work, Important findings, Next steps. "
@@ -78,11 +150,12 @@ class Agent:
         summary = response["choices"][0]["message"].get("content")
         if not summary or len(summary) > 16_000:
             raise ValueError("Compaction produced empty/oversized memory; original history preserved")
-        retained = [{"role": "user", "content": summary}, *history[cut:]]
-        if self._size([*self.request_messages(retained), self.tools.schemas]) > self.input_budget:
+        summary = self.session.redact(summary)
+        retained = [self.session.memory_message(summary), *history[cut:]]
+        until = max(cut, old_until)
+        if self._request_size(self.request_messages(retained, preview_count=1 + until - cut)) > self.input_budget:
             raise ValueError("Recent input still exceeds context budget; original history preserved.")
-        self.session.data.update(summary=self.session.redact(summary), context_start=cut)
-        self.session.save()
+        self._save_context(summary=summary, context_start=cut, context_preview_until=until)
         return True
 
     def _execute(self, call):

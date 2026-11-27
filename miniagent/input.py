@@ -32,6 +32,7 @@ COMMANDS = (
     Command("status", "查看模型、权限和会话状态"),
     Command("model", "查看或切换模型", "[名称]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
+    Command("stats", "查看会话工具用量和失败次数", "[工具名]"),
     Command("continue", "继续中断或达到轮次上限的任务，不添加新消息"),
     Command("new", "开始新会话，保留旧会话供恢复"),
     Command("settings", "配置 API 来源、URL、模型和密钥"),

@@ -87,6 +87,33 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertEqual("".join(pages), expected)
         self.assertFalse(result["truncated"])
 
+    def test_wait_for_completion_returns_tail_without_paging_and_keeps_full_log(self):
+        payload = ("你好🙂" * 120) + "\nVERDICT\n"
+        initial = self.manager.run(python_command(
+            f"import sys,time;sys.stdout.buffer.write(b'HEADER\\n');sys.stdout.buffer.flush();time.sleep(.15);"
+            f"sys.stdout.buffer.write({payload.encode()!r});sys.exit(7)"), yield_time_ms=0)
+        job_id = initial["job_id"]
+        final = self.manager.poll(job_id, wait_ms=10_000, output_mode="tail",
+                                  wait_for_completion=True, max_output_bytes=256)
+        self.assertTrue(final["complete"])
+        self.assertEqual(final["exit_code"], 7)
+        self.assertEqual(final["error_code"], "COMMAND_FAILED")
+        self.assertFalse(final["has_more"])
+        self.assertTrue(final["truncated"])
+        self.assertEqual(self.manager.completion_blockers(), [])
+        expected = ("HEADER\n" + payload).encode()
+        self.assertEqual(final["output"].encode(), expected[final["offset"]:])
+
+        both = self.manager.poll(job_id, output_mode="head_tail", max_output_bytes=256)
+        self.assertEqual(both["output"].encode(), expected[:both["next_offset"]])
+        self.assertEqual(both["output_tail"].encode(), expected[both["output_tail_offset"]:])
+        self.assertLessEqual(len((both["output"] + both["output_tail"]).encode()), 256)
+        head = self.manager.poll(job_id, output_mode="head", max_output_bytes=256)
+        self.assertNotIn("output_tail", head)
+        self.assertGreater(len(head["output"]), len(both["output"]))
+        page = self.manager.poll(job_id, offset=head["next_offset"])
+        self.assertEqual((head["output"] + page["output"]).encode(), expected)
+
     def test_default_python_encoding_handles_chinese(self):
         result = self.manager.run(python_command("print('中文输出🙂')"))
         self.assertTrue(result["ok"], result)

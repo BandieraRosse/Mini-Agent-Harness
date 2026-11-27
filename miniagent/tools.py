@@ -5,6 +5,7 @@ permissions: this module is not a security sandbox.
 """
 from __future__ import annotations
 
+import ast
 import difflib
 import errno
 import fnmatch
@@ -43,6 +44,10 @@ def _string(description: str) -> dict:
     return {"type": "string", "description": description}
 
 
+OUTPUT_MODE = {"type": "string", "enum": ["page", "head", "tail", "head_tail"],
+               "description": "Default page. Use tail for the latest output or head_tail for both ends."}
+
+
 SCHEMAS = [
     _schema("read_tool_result", "Read the full archived result behind a context-truncated result_ref; never executes the original tool again.",
             {"tool_call_id": _string("Original call ID / result_ref"),
@@ -57,20 +62,26 @@ SCHEMAS = [
              "path": _string("Directory to search, default '.'"),
              "offset": {"type": "integer", "minimum": 0},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
-    _schema("search_text", "Search literal text in UTF-8 files; narrow with path/globs. Returns bounded matches or unique paths.",
-            {"query": _string("Nonempty literal text"), "path": _string("File or directory, default '.'"),
+    _schema("search_text", "Find any of several literal terms in one scan. Supply query or queries. Results group unique lines by file.",
+            {"query": _string("Single nonempty term"), "path": _string("File or directory, default '.'"),
+             "queries": {"type": "array", "items": {"type": "string", "maxLength": 4096},
+                         "minItems": 1, "maxItems": 16, "description": "Match any term; each is literal and single-line"},
              "case_sensitive": {"type": "boolean"},
              "include_glob": _string("Include workspace-relative paths matching this glob; default '*'"),
              "exclude_glob": _string("Exclude workspace-relative paths matching this glob; default none"),
              "context_lines": {"type": "integer", "minimum": 0, "maximum": 5},
              "files_only": {"type": "boolean", "description": "Return unique files, not line matches; offset counts files"},
              "offset": {"type": "integer", "minimum": 0},
-             "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, ["query"]),
+             "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
     _schema("read_file", "Read line-numbered UTF-8 text. Continue with next_offset/next_column when truncated.",
             {"path": _string("Workspace-relative file"),
              "offset": {"type": "integer", "minimum": 1, "description": "First line, default 1"},
              "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
              "column": {"type": "integer", "minimum": 0, "description": "Character offset within first line; default 0"}}, ["path"]),
+    _schema("list_symbols", "List Python classes and function definitions with line ranges. Use read_file for source.",
+            {"path": _string("Python .py or .pyi file"),
+             "offset": {"type": "integer", "minimum": 0},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, ["path"]),
     _schema("create_file", "Create a UTF-8 file without overwriting. Shows a diff before approval. Creates missing parent directories.",
             {"path": _string("Workspace-relative new file"), "content": _string("Complete content")}, ["path", "content"]),
     _schema("replace_text", "Replace one unique exact text match. Shows diff before approval.",
@@ -86,10 +97,13 @@ SCHEMAS = [
              "background": {"type": "boolean", "description": "Compatibility shortcut for yield_time_ms=0"},
              "purpose": {"type": "string", "enum": ["task", "service"], "description": "Default task: completion must be observed before final answer. service: intentional long-lived server, never tests/builds; stops when MiniAgent exits."},
              "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "Wait before returning, default 10000; separate from process timeout"},
+             "output_mode": OUTPUT_MODE,
              "max_output_bytes": {"type": "integer", "minimum": 256, "maximum": 65536, "description": "Combined UTF-8 budget for output and output_tail, default 16384"}}, ["command"]),
-    _schema("poll_command", "Wait for a running job or page its output without rerunning. Use next_offset. After complete=true, poll only for needed output when has_more=true. output_tail is a separate latest preview.",
-            {"job_id": _string("ID from run_command"), "offset": {"type": "integer", "minimum": 0},
-             "wait_ms": {"type": "integer", "minimum": 0, "maximum": 300000, "description": "Default 1000; wait up to 300000 ms for quiet jobs, returning early on unread output or completion"},
+    _schema("poll_command", "Wait for a job or page its output using next_offset. For a test/build verdict, wait for completion with output_mode=tail.",
+            {"job_id": _string("ID from run_command"), "offset": {"type": "integer", "minimum": 0, "description": "Absolute byte offset in page mode"},
+             "wait_ms": {"type": "integer", "minimum": 0, "maximum": 300000, "description": "Default 1000; returns early on output unless waiting for completion"},
+             "wait_for_completion": {"type": "boolean", "description": "Wait for terminal state or wait_ms even if output arrives. Default false"},
+             "output_mode": OUTPUT_MODE,
              "max_output_bytes": {"type": "integer", "minimum": 256, "maximum": 65536}}, ["job_id"]),
     _schema("cancel_command", "Cancel a known running job and its child processes.",
             {"job_id": _string("ID from run_command")}, ["job_id"]),
@@ -145,7 +159,7 @@ def _glob_matches(relative: str, pattern: str) -> bool:
 
 
 class ToolRegistry:
-    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "read_tool_result"})
+    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "list_symbols", "read_tool_result"})
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None):
         self.workspace = Path(workspace).resolve(strict=True)
@@ -234,6 +248,7 @@ class ToolRegistry:
                      or (kind == "integer" and type(value) is int)
                      or (kind == "number" and type(value) in (int, float))
                      or (kind == "boolean" and type(value) is bool)
+                     or (kind == "array" and isinstance(value, list))
                      or (kind == "object" and isinstance(value, dict)))
             if not valid:
                 raise ToolError(f"{key} must be {kind}.")
@@ -375,15 +390,22 @@ class ToolRegistry:
         return {"ok": True, "files": files, "next_offset": offset + len(files),
                 "truncated": more or scan_truncated, "scan_truncated": scan_truncated}
 
-    def _search_text(self, query: str, path: str = ".", case_sensitive: bool = True,
+    def _search_text(self, query: str | None = None, path: str = ".", case_sensitive: bool = True,
                      offset: int = 0, limit: int = 100, include_glob: str = "*",
-                     exclude_glob: str = "", context_lines: int = 0, files_only: bool = False) -> dict:
-        if not query or "\n" in query or "\r" in query:
-            raise ToolError("query must be nonempty literal text on one line.")
+                     exclude_glob: str = "", context_lines: int = 0, files_only: bool = False,
+                     queries: list[str] | None = None) -> dict:
+        if (query is None) == (queries is None):
+            raise ToolError("Provide exactly one of query or queries.")
+        if queries is not None and (not 1 <= len(queries) <= 16
+                                    or any(not isinstance(term, str) or len(term) > 4096 for term in queries)):
+            raise ToolError("queries must contain 1..16 strings of at most 4096 characters each.")
+        terms = queries if queries is not None else [query]
+        if any(not term or "\n" in term or "\r" in term for term in terms):
+            raise ToolError("Search terms must be nonempty literal text on one line.")
         base = self._path(path)
         if not base.exists():
             raise ToolError("Search path does not exist.", "NOT_FOUND")
-        needle = query if case_sensitive else query.casefold()
+        needles = set(terms if case_sensitive else (term.casefold() for term in terms))
         matches = []
         count = chars = skipped = 0
         scan_truncated = more = False
@@ -401,26 +423,35 @@ class ToolRegistry:
                 skipped += 1
                 continue
             lines = content.splitlines()
+            excerpts = {}
+
+            def excerpt_for(index):
+                if index not in excerpts:
+                    text = self.redact(lines[index])
+                    excerpts[index] = {"line": index + 1, "text": _bounded_text(text, 1000),
+                                       "line_truncated": len(text) > 1000}
+                return excerpts[index]
+
             for number, line in enumerate(lines, 1):
                 self._check_cancelled()
-                if needle not in (line if case_sensitive else line.casefold()):
+                haystack = line if case_sensitive else line.casefold()
+                if not any(needle in haystack for needle in needles):
                     continue
                 count += 1
                 if count <= offset:
                     if files_only:
                         break
                     continue
-                excerpt = _bounded_text(self.redact(line), 1000)
-                item = relative if files_only else {"path": relative, "line": number, "text": excerpt,
-                                                    "line_truncated": len(self.redact(line)) > 1000}
-                item_chars = len(relative) if files_only else len(relative) + len(excerpt)
-                if context_lines and not files_only:
-                    context = [{"line": index + 1, "text": _bounded_text(self.redact(lines[index]), 1000),
-                                "line_truncated": len(self.redact(lines[index])) > 1000}
-                               for index in range(max(0, number - 1 - context_lines), min(len(lines), number + context_lines))
-                               if index != number - 1]
-                    item["context"] = context
-                    item_chars += sum(len(row["text"]) for row in context)
+                item, item_chars = relative, len(relative)
+                if not files_only:
+                    item = {"path": relative, **excerpt_for(number - 1)}
+                    item_chars += len(item["text"])
+                    if context_lines:
+                        context = [excerpt_for(index)
+                                   for index in range(max(0, number - 1 - context_lines), min(len(lines), number + context_lines))
+                                   if index != number - 1]
+                        item["context"] = context
+                        item_chars += sum(len(row["text"]) for row in context)
                 if len(matches) >= limit or chars + item_chars > MAX_OUTPUT_CHARS:
                     more = True
                     break
@@ -466,6 +497,43 @@ class ToolRegistry:
         return {"ok": True, "path": self._relative(target),
                 "content": "\n".join(output), "total_lines": len(lines), "offset": offset,
                 "next_offset": index + 1, "next_column": next_column, "truncated": index < len(lines)}
+
+    def _list_symbols(self, path: str, offset: int = 0, limit: int = 100) -> dict:
+        target = self._path(path)
+        if target.suffix.lower() not in {".py", ".pyi"}:
+            raise ToolError("Symbol listing supports Python .py and .pyi files. Use search_text or read_file for this file.")
+        _, source = self._read(target)
+        try:
+            tree = ast.parse(source, filename=self._relative(target))
+        except SyntaxError as exc:
+            raise ToolError(f"Cannot parse Python at line {exc.lineno}: {exc.msg}. Inspect the source with read_file.") from exc
+        except RecursionError as exc:
+            raise ToolError("Python source is too deeply nested to list symbols. Use read_file.") from exc
+
+        symbols = []
+        count = chars = 0
+        stack = [(ast.iter_child_nodes(tree), "")]
+        while stack:
+            self._check_cancelled()
+            children, parent = stack[-1]
+            node = next(children, None)
+            if node is None:
+                stack.pop()
+                continue
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = _bounded_text(f"{parent}.{node.name}" if parent else node.name, 1000)
+                parent = name
+                count += 1
+                if count > offset:
+                    if len(symbols) >= limit or chars + len(name) > MAX_OUTPUT_CHARS:
+                        return {"ok": True, "path": self._relative(target), "symbols": symbols,
+                                "next_offset": offset + len(symbols), "truncated": True}
+                    kind = "class" if isinstance(node, ast.ClassDef) else "function"
+                    start = node.decorator_list[0].lineno if node.decorator_list else node.lineno
+                    symbols.append([name, kind, start, node.end_lineno])
+                    chars += len(name)
+            stack.append((ast.iter_child_nodes(node), parent))
+        return {"ok": True, "path": self._relative(target), "symbols": symbols, "truncated": False}
 
     def _diff(self, path: Path, before: str, after: str) -> str:
         name = self._relative(path)
@@ -611,19 +679,23 @@ class ToolRegistry:
         return self._commit(changes)
 
     def _run_command(self, command: str, cwd: str = ".", timeout: float = 600, background: bool = False,
-                     yield_time_ms: int = 10_000, max_output_bytes: int = 16_384, purpose: str = "task") -> dict:
+                     yield_time_ms: int = 10_000, max_output_bytes: int = 16_384, purpose: str = "task",
+                     output_mode: str = "page") -> dict:
         if not command.strip():
             raise ToolError("command must not be empty.")
         self._path(cwd, directory=True)
         return self.process_manager.run(command=command, cwd=cwd, timeout=timeout, background=background,
-                                        yield_time_ms=yield_time_ms, max_output_bytes=max_output_bytes, purpose=purpose)
+                                        yield_time_ms=yield_time_ms, max_output_bytes=max_output_bytes,
+                                        purpose=purpose, output_mode=output_mode)
 
     def completion_blockers(self) -> list[dict]:
         return self.process_manager.completion_blockers()
 
     def _poll_command(self, job_id: str, offset: int = 0, wait_ms: int = 1000,
-                      max_output_bytes: int = 16_384) -> dict:
-        return self.process_manager.poll(job_id, offset=offset, wait_ms=wait_ms, max_output_bytes=max_output_bytes)
+                      max_output_bytes: int = 16_384, output_mode: str = "page",
+                      wait_for_completion: bool = False) -> dict:
+        return self.process_manager.poll(job_id, offset=offset, wait_ms=wait_ms, max_output_bytes=max_output_bytes,
+                                         output_mode=output_mode, wait_for_completion=wait_for_completion)
 
     def _cancel_command(self, job_id: str) -> dict:
         return self.process_manager.cancel(job_id)

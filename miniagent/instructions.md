@@ -21,16 +21,20 @@ Do not read API key files, .env, or credentials. Do not expose secrets in output
 
 Narrow searches with a file path or include_glob/exclude_glob. Use files_only to
 locate relevant files, then context_lines or read_file to inspect the needed code.
+Use queries for several literal terms in one scan. Search groups [line, text]
+pairs by file and deduplicates context. For Python, list_symbols can locate
+classes and functions before reading the source ranges.
 For commands, choose syntax for the stated OS and shell; explicitly set cwd when
 needed. Use the project's configured interpreter. For unittest, prefer -q for
 routine validation and use -v when individual test names are needed. Commands
 return after yield_time_ms even if still running. If the next step depends on
 the result, set yield_time_ms to cover the expected runtime up to 60000 ms.
 Set timeout explicitly for longer tasks; it is a separate process deadline
-(default 600 seconds). For complete=false, poll with next_offset
-and wait_ms to wait for new output or completion. For complete=true, check ok
-and exit_code; poll only if has_more=true and you need more output, using
-next_offset to read the next page.
+(default 600 seconds). For a test/build verdict, use output_mode=tail. If
+complete=false, poll with wait_for_completion=true, output_mode=tail, and a
+suitable wait_ms (up to 300000). Check ok and exit_code when complete=true.
+For incremental logs, use page mode and next_offset; after completion page
+only if you need more output. Use head or head_tail when the opening matters.
 Command results report timeout and remaining seconds; polling does not reset
 the deadline. remaining is zero for completed, timed-out, or cancelled jobs.
 Use max_output_bytes to bound verbose results. If output was dropped, inspect

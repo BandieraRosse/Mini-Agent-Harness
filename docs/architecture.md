@@ -49,7 +49,7 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 
 这部分参考本地 Codex `6326163`：`codex-rs/protocol/src/models.rs` 的 `MessagePhase`、`core/src/session/turn.rs` 的 `end_turn=false` 后续轮次机制，以及 `core/src/stream_events_utils.rs` 对中间消息和最终消息的区分。采用的是显式阶段与继续执行的机制；必需进程完成门槛和 Chat Completions 前缀协议是 MiniAgent 的适配实现。
 
-命令默认最多等待 10 秒即返回；未完成的进程继续运行，由 `poll_command` 等待新输出或完成，进程 `timeout` 独立计时。搜索/目录扫描检查与 UI、进程管理器共享的取消事件。工具失败通过统一 `error_code`、`retryable`、`next_action` 返回；当前没有失败承诺可以原样安全重试，恢复不重放原则保持不变。
+命令默认最多等待 10 秒即返回；未完成的进程继续运行，由 `poll_command` 等待新输出或完成，进程 `timeout` 独立计时。需要进程结论时可等待终态并一次读取尾部。搜索/目录扫描检查与 UI、进程管理器共享的取消事件。工具失败通过统一 `error_code`、`retryable`、`next_action` 返回；当前没有失败承诺可以原样安全重试，恢复不重放原则保持不变。
 
 ## 会话与恢复
 
@@ -69,7 +69,9 @@ POSIX 下检查点和新建日志文件均仅当前用户可读写。密钥不�
 
 所有模型默认按 **256,000 token** 窗口处理，由 `--context-tokens` 设置。请求预算计入固定指令、历史和工具 schema，扣除输出额度（默认 8,192）及 4,096 安全余量，默认输入预算为 243,712。标准库估算器按 ASCII 字符约 3 字符/token、其他 UTF-8 内容约 2 字节/token 计算；这不是具体模型的 tokenizer，也不保证服务端实际 token 数不越界。`/model` 不自动改变窗口。旧 `--context-chars` 仅保留为显式兼容覆盖。
 
-每次请求先检查整批工具结果：超预算时改用保留状态、退出码、job ID、首尾摘要和 `result_ref` 的预览；模型可用 `read_tool_result` 分页读取原结果，不重放工具。若预览后仍超预算，较早消息通过无工具模型请求压缩为 Goal / Constraints / Completed work / Important findings / Next steps。保留最近消息，并把切分边界调整到完整 assistant/tool 组之前，避免半组调用。
+模型请求使用精简的工具结果，成功编辑发送文件路径和修改状态，搜索按文件合并命中与上下文。终端和 `read_tool_result` 使用原始工具结果，并保留工具本身的输出上限。`/stats` 从本地档案估算每次工具调用的参数和精简结果，仅计一次，不重复累计后续请求中的历史副本。旧会话按当前格式估算，未观察到的执行结果单独计为未知。
+
+输入超预算时，优先把较早的大工具结果缩成带 `result_ref` 的首尾预览，保留状态和诊断字段。只在预算压力出现时推进并保存预览边界，后续请求及恢复沿用已预览的前缀。若还需要空间，会为本次请求缩短更多工具结果。模型可用 `read_tool_result` 分页取回归档内容。仍超预算时，较早消息通过无工具模型请求压缩为 Goal / Constraints / Completed work / Important findings / Next steps。预览与摘要边界都保留最近至少六条消息并避开完整 assistant/tool 组内部，工具调用 ID 保持配对。
 
 完整消息仍保存在会话档案中，摘要和预览仅影响下次模型请求。摘要请求也检查预算；请求失败、待摘要记录过大或结果仍太长时保留原上下文并报告问题。非常大的单次用户输入仍需要缩短；当前尚未做跨多个摘要请求的分段压缩。
 

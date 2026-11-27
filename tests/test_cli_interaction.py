@@ -83,6 +83,24 @@ class CLIInteractionTests(unittest.TestCase):
         self.assertEqual([item[0] for item in choose.call_args.args[1]],
                          ["model-before", "model-after", "__miniagent_manual_model__"])
 
+    def test_stats_is_local_and_uses_the_restored_session(self):
+        status, output, requests, _ = self.invoke(
+            "create file\nfailed write\n/quit\n",
+            [create_call("success", "sample.txt"), completion(),
+             create_call("failure", "sample.txt"), completion()], ["--verbose"])
+        self.assertEqual(status, 0)
+        self.assertIn("+created", output)
+        results = [json.loads(item["content"]) for item in requests[-1]["messages"] if item["role"] == "tool"]
+        self.assertEqual(results[0], {"ok": True, "path": "sample.txt"})
+        self.assertEqual(results[1]["error_code"], "FILE_EXISTS")
+
+        status, output, requests, _ = self.invoke("/resume latest\n/stats\n/stats create_file\n/quit\n")
+        self.assertEqual(status, 0)
+        self.assertEqual(requests, [])
+        self.assertIn("create_file  2 次 | 失败 1 | 未知 0", output)
+        self.assertIn("success  ok  参数", output)
+        self.assertIn("failure  failed  参数", output)
+
     def test_permissions_and_legacy_alias_change_actual_file_authorization(self):
         for index, (enable, disable) in enumerate((("/permissions", "/approval"), ("/approval", "/permissions"))):
             allowed, denied = f"allowed-{index}.txt", f"denied-{index}.txt"

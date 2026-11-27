@@ -390,6 +390,28 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(denied["error_code"], "PATH_DENIED")
         self.assertEqual(self.call("search_text", query="x", context_lines=6)["error_code"], "INVALID_ARGUMENT")
 
+    def test_multi_search_paginates_distinct_matches_and_rejects_invalid_terms(self):
+        self.write("multi.txt", "Alpha BETA\nunrelated\nbeta\n")
+        options = {"queries": ["alpha", "beta", "BETA"], "case_sensitive": False, "limit": 1}
+        first = self.call("search_text", **options)
+        second = self.call("search_text", offset=first["next_offset"], **options)
+        self.assertEqual([page["matches"][0]["line"] for page in (first, second)], [1, 3])
+        self.assertFalse(second["truncated"])
+        for args in ({}, {"queries": [""]}, {"queries": [1]}, {"query": "x", "queries": ["x"]}):
+            self.assertEqual(self.call("search_text", **args)["error_code"], "INVALID_ARGUMENT")
+
+    def test_python_symbol_listing_preserves_order_and_supports_source_fallback(self):
+        self.write("sample.py", "class Job:\n    @staticmethod\n    async def run():\n"
+                   "        def nested():\n            pass\n        return nested\n")
+        first = self.call("list_symbols", path="sample.py", limit=2)
+        self.assertEqual(first["symbols"], [["Job", "class", 1, 6], ["Job.run", "function", 2, 6]])
+        second = self.call("list_symbols", path="sample.py", offset=first["next_offset"])
+        self.assertEqual(second["symbols"], [["Job.run.nested", "function", 4, 5]])
+        self.assertFalse(second["truncated"])
+        self.write("bad.py", "def invalid(\n")
+        self.assertIn("line 1", self.call("list_symbols", path="bad.py")["error"])
+        self.assertTrue(self.call("read_file", path="bad.py")["ok"])
+
     def test_search_cancels_during_scan_and_next_call_can_continue(self):
         for index in range(10):
             self.write(f"{index}.py", b"needle\n")

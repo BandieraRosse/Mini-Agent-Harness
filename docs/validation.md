@@ -2,6 +2,28 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
+## Token 效率（2026-11-28）
+
+Linux / Python 3.12.3。对照基线 `854561e`，离线脚本驱动 MiniAgent 搜索两个关键词、读取目标、修改文件并运行真实子进程验证。两版均断言搜索命中行、最终文件内容、退出码与 `BUILD OK` 标记。脚本让子进程在首次轮询前结束，便于复现请求次数。基线分页读取约 20 KB 构建日志，优化版用一次尾部查询取得结论。
+
+| 指标 | 基线 | 优化后 |
+| --- | ---: | ---: |
+| 累计请求输入估算 token（含历史和工具定义） | 87,357 | 34,544（下降 60.5%） |
+| 工具结果估算 token（每次工具调用计一次） | 9,229 | 2,149（下降 76.7%） |
+| 模拟 API 请求次数 | 10 | 6 |
+| 任务完成 | 通过 | 通过 |
+
+脚本使用固定的模型响应策略，同步记录发给客户端的请求。数字可能因临时目录路径和子进程耗时略有变动。本结果覆盖该任务的上下文体积和调用链路，真实模型分词、计费、缓存命中率和自主工具选择尚未测量。
+
+使用项目虚拟环境在 Linux 完成 258 项回归，256 项通过，2 项 Windows 专属测试跳过。回归覆盖尾部等待与分页、Unicode 字节边界、多词上下文去重、编辑摘要与终端 diff、本地统计、恢复后继续任务及工具结果配对。
+
+```bash
+baseline=$(mktemp -d)
+git archive 854561e | tar -x -C "$baseline"
+PYTHONPATH="$baseline" python scripts/benchmark_token_efficiency.py
+PYTHONPATH=. python scripts/benchmark_token_efficiency.py
+```
+
 ## GPT‑6.2、Claude Opus 和模型列表滚动（2026-11-27）
 
 Linux 上，默认 CLIProxy 网关的 `/v1/models` 返回 `gpt-6.2-astra`、`gpt-6.2-sol` 和 `claude-opus-5-5-high`。在临时工作目录以只读模式分别运行 CLI，三次请求均返回 `OK`，退出码均为 0。

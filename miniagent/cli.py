@@ -318,6 +318,8 @@ def main(argv=None):
                                  (' chars (legacy override)' if args.context_chars is not None else ' estimated tokens'))
                         ui.print(f"本次运行 tokens: {ui.tokens['prompt']} in | {ui.tokens['completion']} out")
                         ui.print(ui.statistics())
+                    elif command == "/stats":
+                        show_tool_statistics(ui, agent, argument)
                     elif command == "/paste" and ui.editor:
                         ui.notice("增强输入支持 Alt+Enter/Ctrl+J 换行，也可直接粘贴多行。")
                     elif command not in {"/help", "/new", "/clear", "/sessions", "/resume", "/save", "/compact", "/permissions", "/approval"}:
@@ -355,6 +357,31 @@ def main(argv=None):
             if session is not None:
                 session.close()
             ui.close()
+
+
+def show_tool_statistics(ui, agent, name):
+    totals = {}
+    for call_id, call in agent.tool_statistics().items():
+        tool = call["name"]
+        if name and tool != name:
+            continue
+        row = totals.setdefault(tool, [0, 0, 0, 0, 0])
+        arguments, result, outcome = call["arguments"], call["result"], call["outcome"]
+        row[0] += 1
+        row[1] += outcome == "failed"
+        row[2] += outcome == "unknown"
+        row[3] += arguments
+        row[4] += result
+        if name:
+            ui.print(f"{call_id}  {outcome}  参数 {arguments:,} | 结果 {result:,}")
+    if not totals:
+        ui.notice("当前会话没有匹配的工具调用。")
+        return
+    ui.print("会话工具统计（估算 token）")
+    for tool, (count, failures, unknown, arguments, result) in sorted(
+            totals.items(), key=lambda item: (-(item[1][3] + item[1][4]), item[0])):
+        ui.print(f"{tool}  {count} 次 | 失败 {failures} | 未知 {unknown} | "
+                 f"参数 {arguments:,} | 结果 {result:,} | 合计 {arguments + result:,}")
 
 
 def show_sessions(ui, session):

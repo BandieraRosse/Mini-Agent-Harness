@@ -73,10 +73,15 @@ def _heading(record):
         }[name]
         if name == "search_text" and args.get("files_only"):
             field, noun = "files", "files"
-        query = args.get("query", args.get("pattern", "*"))
+        query = " | ".join(map(str, args["queries"])) if isinstance(args.get("queries"), list) else args.get("query", args.get("pattern", "*"))
         title = f"{label} {_short(path)}" if name == "list_directory" else f"{label} {_short(query)} in {_short(path)}"
         if record.result is not None and result.get("ok"):
             title += f" · {len(result.get(field, []))} {noun} returned"
+        return title
+    if name == "list_symbols":
+        title = f"Symbols {_short(path)}"
+        if result.get("ok"):
+            title += f" · {len(result.get('symbols', []))} returned"
         return title
     if name in {"create_file", "replace_text", "apply_patch"}:
         title = f"{'Create' if name == 'create_file' else 'Edit'} {_short(_edit_paths(record))}"
@@ -99,6 +104,8 @@ def _limitations(result, name=""):
         yield "输出达到捕获上限；已保留开头和最新尾部，中间部分未保留。"
     elif result.get("has_more"):
         yield "工具输出已分页；仍有后续输出，可继续 poll_command。"
+    elif result.get("output_mode") == "tail" and result.get("truncated"):
+        yield "仅显示最新输出；可用页模式查看前面的日志。"
     elif result.get("truncated"):
         if name == "read_file":
             yield "本次仅读取部分文件；剩余内容可继续读取。"
@@ -137,6 +144,9 @@ def _details(label, values):
 def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
     """Render one stored tool call; never redact, mutate, or discard its data."""
     result = {**(record.result or {}), **(record.live_status or {})}
+    if record.review and record.name in {"create_file", "replace_text", "apply_patch"}:
+        result.pop("diff", None)
+        result.pop("diff_truncated", None)
     failed = result.get("ok") is False or result.get("exit_code") not in (None, 0)
     running = not failed and ((record.result is None and not record.live_status) or result.get("status") == "running")
     state = "error" if failed else "running" if running else "success"

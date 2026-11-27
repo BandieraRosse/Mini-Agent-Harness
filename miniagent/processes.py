@@ -267,7 +267,8 @@ class ProcessManager:
 
     def run(self, command: str, cwd: str = ".", timeout: float = 600,
             background: bool = False, yield_time_ms: int = 10_000,
-            max_output_bytes: int = PAGE_BYTES, purpose: str = "task") -> dict:
+            max_output_bytes: int = PAGE_BYTES, purpose: str = "task",
+            output_mode: str = "page") -> dict:
         cancel_event = getattr(self, "cancel_event", None)
         if cancel_event is not None and cancel_event.is_set():
             raise KeyboardInterrupt()
@@ -275,6 +276,8 @@ class ProcessManager:
             return self._error("This process manager has been closed.", "EXECUTION_FAILED")
         if purpose not in ("task", "service"):
             return self._error("purpose must be task or service.")
+        if output_mode not in ("page", "head", "tail", "head_tail"):
+            return self._error("output_mode must be page, head, tail or head_tail.")
         if not self._output_options(yield_time_ms, max_output_bytes):
             return self._error("yield_time_ms must be 0..60000 and max_output_bytes must be 256..65536 integers.")
         if not isinstance(command, str) or not command.strip():
@@ -337,7 +340,7 @@ class ProcessManager:
             self._wait(job, 0 if background else yield_time_ms)
             if cancel_event is not None and cancel_event.is_set():
                 raise KeyboardInterrupt()
-            return self._observe(job, 0, max_output_bytes)
+            return self._observe(job, 0, max_output_bytes, output_mode)
         except BaseException as exc:
             if job is not None:
                 self._cancel(job)
@@ -446,23 +449,29 @@ class ProcessManager:
                 job.done.set()
                 job.changed.notify_all()
 
-    def _result(self, job: _Job, offset: int, max_output_bytes: int = PAGE_BYTES) -> dict:
+    def _result(self, job: _Job, offset: int, max_output_bytes: int = PAGE_BYTES,
+                output_mode: str = "page") -> dict:
         with job.lock:
             size = job.total_bytes
             if offset > size:
                 return self._error("offset exceeds the output; use next_offset from a previous result.", "INVALID_OFFSET", job_id=job.job_id)
             head_end, tail_start = len(job.output), size - len(job.tail)
             requested_offset = offset
-            if head_end <= offset < tail_start:
-                offset = tail_start
-            segment, start = (job.output, 0) if offset < head_end else (job.tail, tail_start)
-            local = offset - start
-            if local < len(segment) and segment[local] & 0xC0 == 0x80:
-                return self._error("offset splits a UTF-8 character; use next_offset from a previous result.", "INVALID_OFFSET", job_id=job.job_id)
-            # Include an independently labelled latest tail preview on head pages.
-            tail_preview = bool(job.dropped_bytes and offset < head_end)
-            page_budget = max_output_bytes // 2 if tail_preview else max_output_bytes
-            text = bytes(segment[local:local + page_budget]).decode("utf-8", errors="ignore")
+            tail_preview = output_mode == "head_tail" and size > max_output_bytes
+            if output_mode == "tail":
+                latest = job.tail if job.dropped_bytes else job.output
+                text = bytes(latest[-max_output_bytes:]).decode("utf-8", errors="ignore")
+                offset = size - len(text.encode("utf-8"))
+            else:
+                if head_end <= offset < tail_start:
+                    offset = tail_start
+                segment, start = (job.output, 0) if offset < head_end else (job.tail, tail_start)
+                local = offset - start
+                if local < len(segment) and segment[local] & 0xC0 == 0x80:
+                    return self._error("offset splits a UTF-8 character; use next_offset from a previous result.", "INVALID_OFFSET", job_id=job.job_id)
+                tail_preview |= output_mode == "page" and bool(job.dropped_bytes and offset < head_end)
+                page_budget = max_output_bytes // 2 if tail_preview else max_output_bytes
+                text = bytes(segment[local:local + page_budget]).decode("utf-8", errors="ignore")
             end = offset + len(text.encode("utf-8"))
             complete = job.done.is_set()
             status = (job.reason or "completed") if complete else "running"
@@ -474,17 +483,21 @@ class ProcessManager:
                       "elapsed": round(elapsed, 3), "timeout": job.timeout,
                       "remaining": round(max(0, job.timeout - elapsed), 3) if not complete else 0,
                       "cwd": self._safe(str(job.cwd)), "offset": offset, "next_offset": end,
-                      "has_more": end < size, "truncated": end < size or job.dropped_bytes > 0,
+                      "has_more": end < size,
+                      "truncated": (output_mode == "tail" and offset > 0) or end < size or job.dropped_bytes > 0,
                       "captured_bytes": head_end + len(job.tail), "total_bytes": size,
                       "head_end_offset": head_end, "tail_start_offset": tail_start,
                       "dropped_bytes": job.dropped_bytes,
                       "output_limit_reached": job.dropped_bytes > 0}
             if job.dropped_bytes:
                 result["omitted_range"] = {"start": head_end, "end": tail_start}
-            if offset != requested_offset:
+            if output_mode != "page":
+                result["output_mode"] = output_mode
+            if output_mode == "page" and offset != requested_offset:
                 result["skipped_range"] = {"start": requested_offset, "end": offset}
             if tail_preview:
-                preview = bytes(job.tail[-(max_output_bytes - len(text.encode('utf-8'))):]).decode("utf-8", errors="ignore")
+                latest = job.tail if job.dropped_bytes else job.output
+                preview = bytes(latest[-(max_output_bytes - (end - offset)):]).decode("utf-8", errors="ignore")
                 result.update(output_tail=preview, output_tail_offset=size - len(preview.encode("utf-8")),
                               output_tail_end_offset=size)
             if job.capture_error:
@@ -500,22 +513,33 @@ class ProcessManager:
             return result
 
     def poll(self, job_id: str, offset: int = 0, wait_ms: int = 1000,
-             max_output_bytes: int = PAGE_BYTES) -> dict:
+             max_output_bytes: int = PAGE_BYTES, output_mode: str = "page",
+             wait_for_completion: bool = False) -> dict:
         if not isinstance(job_id, str) or job_id not in self._jobs:
             return self._error("Unknown job ID in this run. Its previous outcome is uncertain; the command has not been replayed.", "UNKNOWN_JOB", uncertain=True)
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             return self._error("offset must be a nonnegative byte offset.", "INVALID_OFFSET")
         if not self._output_options(wait_ms, max_output_bytes, max_wait_ms=300_000):
             return self._error("wait_ms must be 0..300000 and max_output_bytes must be 256..65536 integers.")
+        if output_mode not in ("page", "head", "tail", "head_tail") or type(wait_for_completion) is not bool:
+            return self._error("Use output_mode page, head, tail or head_tail and a boolean wait_for_completion.")
+        if output_mode != "page" and offset:
+            return self._error("A nonzero offset requires output_mode=page.", "INVALID_OFFSET")
         job = self._jobs[job_id]
-        initial = self._result(job, offset, max_output_bytes)
-        if initial.get("error_code") == "INVALID_OFFSET":
-            return initial
-        self._wait(job, wait_ms, offset)
-        return self._observe(job, offset, max_output_bytes)
+        if output_mode == "page":
+            initial = self._result(job, offset, max_output_bytes)
+            if initial.get("error_code") == "INVALID_OFFSET":
+                return initial
+            wait_offset = offset
+        else:
+            with job.lock:
+                wait_offset = job.total_bytes
+        self._wait(job, wait_ms, None if wait_for_completion else wait_offset)
+        return self._observe(job, offset, max_output_bytes, output_mode)
 
-    def _observe(self, job: _Job, offset: int, max_output_bytes: int = PAGE_BYTES) -> dict:
-        result = self._result(job, offset, max_output_bytes)
+    def _observe(self, job: _Job, offset: int, max_output_bytes: int = PAGE_BYTES,
+                 output_mode: str = "page") -> dict:
+        result = self._result(job, offset, max_output_bytes, output_mode)
         if result.get("complete"):
             job.observed_complete = True
         return result
@@ -523,7 +547,7 @@ class ProcessManager:
     def completion_blockers(self) -> list[dict]:
         """Terminal state must have been returned by a tool, not merely reached."""
         return [{"job_id": job.job_id, "status": "running" if not job.done.is_set() else "unobserved",
-                 "next_action": "Call poll_command to observe completion and the exit code."}
+                 "next_action": "Poll with wait_for_completion=true and output_mode=tail to observe the exit code."}
                 for job in self._jobs.values() if job.purpose == "task" and not job.observed_complete]
 
     def display_status(self, job_id: str) -> dict:

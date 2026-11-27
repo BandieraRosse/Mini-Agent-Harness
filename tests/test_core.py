@@ -237,6 +237,49 @@ class AgentTests(unittest.TestCase):
             agent.compact(force=True)
         self.assertEqual(self.session.data, previous)
 
+    def test_old_large_results_keep_stable_previews_after_restore_and_continue(self):
+        result = {"ok": True, "content": "x" * 8000, "total_lines": 1}
+        self.session.append({"role": "user", "content": "original task"})
+        self.session.append(completion(None, [call("large", '{"path":"x"}', "read_file")])["choices"][0]["message"])
+        self.session.append({"role": "tool", "tool_call_id": "large", "content": json.dumps(result)})
+        for index in range(6):
+            self.session.append({"role": "user", "content": f"note {index}"})
+        self.session.data["status"] = "limit"
+        agent = self.agent(context_chars=4000)
+        self.assertFalse(agent.compact())
+        self.assertEqual(agent.client.requests, [])
+        prefix = agent.request_messages()
+        self.assertEqual(json.loads(prefix[2]["content"])["result_ref"], "large")
+        self.assertEqual(agent.tool_statistics()["large"]["result"],
+                         estimate_tokens(json.dumps(result, separators=(",", ":"))))
+        self.assertEqual(json.loads(self.session.messages[2]["content"]), result)
+        identifier = self.session.data["id"]
+        self.session.close()
+        with ProcessManager(self.workspace, self.ui.approve, self.session.redact) as manager:
+            self.session = Session(self.workspace, "deepseek", "fake-model", save=False).load(identifier)
+            self.tools = ToolRegistry(self.workspace, manager, self.ui.approve, self.session.redact)
+            agent = self.agent(completion(), context_chars=12_000)
+            self.assertEqual(agent.request_messages(), prefix)
+            self.assertTrue(agent.run())
+            self.assertEqual(agent.client.requests[0]["messages"], prefix)
+            self.assertEqual(validate_and_repair(agent.client.requests[0]["messages"]), prefix)
+            archived = self.tools.execute("read_tool_result", {"tool_call_id": "large", "limit": 24_000})
+            self.assertEqual(json.loads(archived["content"]), result)
+
+    def test_multi_search_groups_overlapping_context_for_the_model(self):
+        (self.workspace / "sample.py").write_text("before\nneedle NEST\nshared\nnest\nend\n", encoding="utf-8")
+        with ProcessManager(self.workspace, self.ui.approve, self.session.redact) as manager:
+            self.tools = ToolRegistry(self.workspace, manager, self.ui.approve, self.session.redact)
+            search = call("multi", json.dumps({"queries": ["needle", "nest", "NEEDLE"],
+                                                "case_sensitive": False, "context_lines": 2}), "search_text")
+            agent = self.agent(completion(None, [search]), completion())
+            self.assertTrue(agent.run("search"))
+        result = json.loads(agent.client.requests[-1]["messages"][-1]["content"])
+        self.assertEqual(result, {"ok": True, "truncated": False, "matches": [{
+            "path": "sample.py", "lines": [[2, "needle NEST"], [4, "nest"]],
+            "context": [[1, "before"], [3, "shared"], [5, "end"]],
+        }]})
+
 
 if __name__ == "__main__":
     unittest.main()

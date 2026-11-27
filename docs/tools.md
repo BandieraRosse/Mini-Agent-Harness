@@ -25,15 +25,16 @@
 | --- | --- |
 | `list_directory(path=".", offset=0, limit=100)` | 列出目录，目录优先。`entries` 含 `path`、`type`；用 `next_offset` 翻页。 |
 | `find_files(pattern="*", path=".", offset=0, limit=100)` | 对工作区相对路径做 glob 匹配，无斜杠的模式匹配文件名。`**` 可匹配零级或多级目录，`*?[]` 不跨目录；返回 `files`，用 `next_offset` 翻页。 |
-| `search_text(query, path=".", case_sensitive=true, offset=0, limit=100, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录；单行、非空、字面文本搜索。返回文件路径、行号、文本；`next_offset` 用于继续。 |
+| `search_text(query 或 queries, path=".", case_sensitive=true, offset=0, limit=100, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次。 |
 | `read_file(path, offset=1, limit=200, column=0)` | 返回带行号的 `content`。`offset` 从第 1 行起，`column` 从第 0 个字符起。 |
+| `list_symbols(path, offset=0, limit=100)` | 用 Python 标准库静态解析 `.py` / `.pyi`，返回 `[限定名, 类型, 起始行, 结束行]`。用 `next_offset` 翻页，再用 `read_file` 读取对应范围。语法错误时可直接读取源码。 |
 | `read_tool_result(tool_call_id, offset=0, limit=8000)` | 读取当前会话归档中的完整工具结果，不重新执行。偏移按序列化结果的字符计数；`limit` 为 1–24,000；返回 `content`、`next_offset`、`truncated`、`total_chars`。 |
 
-前三个工具的 `limit` 范围为 1–200，`read_file` 为 1–1000。读取输出最多约 24,000 个文本字符；一行过长时，使用返回的 `next_offset` **和** `next_column` 继续读取同一行。`truncated` 表示还有结果。密钥在分页之前脱敏，字符偏移对应脱敏后的文本。
+目录、查找、搜索和符号列表的 `limit` 范围为 1–200，`read_file` 为 1–1000。读取输出最多约 24,000 个文本字符；若返回非零 `next_column`，应连同 `next_offset` 继续读取同一行。`truncated` 表示还有结果，`scan_truncated` 表示需要缩小扫描范围。模型侧只在还有结果时提供下一页偏移。密钥在分页前脱敏，字符偏移对应脱敏后的文本。
 
-搜索的 `include_glob` / `exclude_glob` 使用与 `find_files` 相同的 glob 规则，始终匹配工作区相对路径，排除优先。`context_lines` 为 0–5，匹配项中的 `context` 含前后行的 `line`、`text`、`line_truncated`；上下文也脱敏并计入输出预算。`files_only=true` 时返回去重的 `files` 数组，不返回上下文，此时 `offset` 计数匹配文件；默认模式计数匹配行。目录发现、文件搜索和匹配行遍历均响应取消。使用标准库搜索，无新增 `rg` 依赖；翻页仍重新扫描，应优先缩小路径及 glob 范围。
+搜索项是非空、单行字面文本。`queries` 中每项最多 4,096 字符。`include_glob` / `exclude_glob` 使用与 `find_files` 相同的 glob 规则，始终匹配工作区相对路径，排除优先。`context_lines` 为 0–5。模型侧 `matches` 按 `path` 分组，`lines` 和可选的 `context` 均使用 `[行号, 文本]`，同一页的重叠上下文只发送一次。`truncated_lines` 列出文本被缩短的行号。`files_only=true` 返回去重的 `files`，此时偏移计数匹配文件；默认模式计数匹配行。使用标准库搜索并支持取消，翻页仍会重新扫描。
 
-文本文件必须是 UTF-8（可有 BOM），单文件上限为 2 MiB；含 NUL 的二进制内容和无效 UTF-8 会被拒绝。搜索结果每条最多约 1,000 个字符，`line_truncated` 表示该行需要用 `read_file` 查看。搜索跳过的不可读、过大或非文本文件计入 `skipped_files`。
+文本文件必须是 UTF-8（可有 BOM），单文件上限为 2 MiB；含 NUL 的二进制内容和无效 UTF-8 会被拒绝。搜索结果每行最多约 1,000 个字符，可用 `read_file` 查看完整行。搜索跳过的不可读、过大或非文本文件计入 `skipped_files`。
 
 发现文件时默认跳过 `.git`、`.miniagent`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、二进制扩展名和符号链接。每次发现最多检查 30,000 个目录项、10,000 个文件，达到上限返回 `scan_truncated: true`；此时应缩小 `path` 范围。分页期间若目录内容变化，结果顺序也可能变化。
 
@@ -82,7 +83,7 @@
 
 修改前会展示 diff 并调用权限回调。在确认模式下等待批准，在信任模式下仍展示修改。所有补丁先完整解析并检查上下文，再请求批准。歧义匹配、非法补丁或拒绝批准均不会写入文件。使用相同工作目录的 MiniAgent 在批准后取得工作目录写锁，在锁内复查所有目标的原始内容，再替换文件。其他会话已改动目标时，工具返回 `EDIT_CONFLICT` 和路径，本次补丁不会写入任何目标。模型应重新读取该文件，再按当前内容生成修改。新建文件也在这把锁内发布，目标已存在时保留原文件。等待工作目录写锁期间可用 Ctrl+C 取消。
 
-写入先在同目录暂存，再原子替换单个文件；保留原文件权限及已有 LF/CRLF 换行，新增文本沿用相应换行形式。新建文件以原子链接发布，若批准期间别人创建了同名文件则拒绝覆盖。写入结果返回文件路径和有长度上限的 diff。
+写入先在同目录暂存，再原子替换单个文件；保留原文件权限及已有 LF/CRLF 换行，新增文本沿用相应换行形式。新建文件以原子链接发布，若批准期间别人创建了同名文件则拒绝覆盖。成功时，模型收到修改状态和相关路径。当前终端可通过审批预览或 Ctrl+T 查看完整 diff；会话归档沿用 diff 长度上限，恢复时超长 diff 显示为截断。
 
 锁只协调以同一目录启动、支持此机制的 MiniAgent 内置文件工具。Shell 命令、编辑器、旧版 MiniAgent 和从不同根目录启动的实例仍可独立写入。读取和测试也可能观察到其他会话正在修改的内容。
 
@@ -94,17 +95,22 @@
 
 | 工具及参数 | 行为 |
 | --- | --- |
-| `run_command(command, cwd=".", timeout=600, background=false, yield_time_ms=10000, max_output_bytes=16384, purpose="task")` | 等待命令完成或达到 `yield_time_ms` 后返回。未完成时携带运行中的 `job_id`；`background=true` 等价于本次等待为 0。`timeout` 为大于 0 且不超过 86,400 的秒数，默认 600 秒（10 分钟），独立限制进程总运行时间；轮询不会延长这个期限，长任务应在启动时显式设置。 |
-| `poll_command(job_id, offset=0, wait_ms=1000, max_output_bytes=16384)` | 查询原任务，不会重复执行。已有未读输出立即返回，否则等待新输出、结束或 `wait_ms` 到期。用返回的 `next_offset` 继续读取；偏移为经过脱敏后的绝对 UTF-8 字节位置。 |
+| `run_command(command, cwd=".", timeout=600, background=false, yield_time_ms=10000, max_output_bytes=16384, purpose="task", output_mode="page")` | 等待完成或达到 `yield_time_ms`，未完成时返回 `job_id`。`background=true` 等价于本次等待为 0。`timeout` 独立限制进程的总运行时间，范围为大于 0 且不超过 86,400 秒。 |
+| `poll_command(job_id, offset=0, wait_ms=1000, max_output_bytes=16384, output_mode="page", wait_for_completion=false)` | 查询已有任务。用 `wait_for_completion=true` 等终态或等待到期，即使中途有输出。默认页模式在有未读输出时立即返回。 |
 | `cancel_command(job_id)` | 取消进程及其子进程。任务状态返回 `cancelled`，未完成的命令为 `ok: false`。 |
 
 结果包含 `output`、`exit_code`、`elapsed`、`timeout`、`remaining`、`cwd`、`job_id`、`status`、`complete`、`next_offset` 和截断标志。`elapsed` 为已运行秒数，`timeout` 为启动时设置的总运行时限，`remaining` 为距离该期限的剩余秒数（最少为 0，终态统一为 0）；轮询不会重置期限，终态耗时不再增长。运行中 `exit_code` 为 `null`；`status` 为 `running`、`completed`、`timed_out` 或 `cancelled`。非零退出码、超时和取消都会令 `ok` 为 `false`；超时错误明确说明总运行时限已到且进程树已终止。
 
 Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profile 并设置 UTF-8）；两者均不可用时才回退 cmd。POSIX 从 PATH 查找 `sh`，找不到时回退 `/bin/sh`，不依赖登录 Shell；这也允许使用 Termux 自己的解释器。实际可执行文件路径会传入模型的运行环境上下文。
 
-`yield_time_ms` 为 0–60,000 的整数毫秒，默认 10,000，仅控制首次调用的等待时间；`wait_ms` 为 0–300,000 的整数毫秒，默认 1,000，仅控制本次轮询等待时间，有未读输出或任务结束时提前返回。两者到期都不会终止进程，进程总运行期限由 `timeout` 独立控制。`max_output_bytes` 为 256–65,536，默认 16 KiB，限制本次 `output` 和 `output_tail` 的合计 UTF-8 字节数（元数据不计入）。等待可取消；轮询时取消会终止对应任务的进程树。`has_more` 表示已有输出尚未读完，`complete` 表示进程结束，二者分别检查；启动成功不代表测试成功。
+`yield_time_ms` 为 0–60,000 的整数毫秒，默认 10,000；`wait_ms` 为 0–300,000 的整数毫秒，默认 1,000。两者到期都不会终止进程，总运行期限由 `timeout` 独立控制。`max_output_bytes` 为 256–65,536，默认 16 KiB，限制本次 `output` 和 `output_tail` 的合计 UTF-8 字节数。等待可取消，轮询时取消会终止对应任务的进程树。
 
-收到 `complete: false` 后，用 `next_offset` 和 `wait_ms` 轮询等待。`run_command` 首次返回 `complete: true` 时即可检查退出码。收到终态后，仅在 `has_more: true` 且需要更多输出时用 `next_offset` 翻页。常规 `unittest` 验证可用 `-q`，需要逐项测试名称时用 `-v`。
+编译或测试可用 `output_mode="tail"` 读取最新结论。若 `complete: false`，用 `wait_for_completion=true`、`output_mode="tail"` 和合适的 `wait_ms` 等待终态，再检查 `ok` 和 `exit_code`。常规 `unittest` 验证使用 `-q`，需要逐项测试名称时使用 `-v`。
+
+- `page` 是默认模式。用 `next_offset` 逐页读取保留的日志，非零 `offset` 仅用于此模式。收到终态后，按需读取剩余输出。
+- `head` 只返回开头。 `head_tail` 超出单次预算时分别在 `output`、`output_tail` 给出首尾，`next_offset` 仍紧跟开头页。
+- `tail` 在 `output` 返回最新片段，`offset` 是片段的实际起点。此时 `has_more: false` 只表示片段之后没有输出；要查看前面的日志可改用页模式。
+- 快照模式的轮询在有新输出或任务结束时提前返回。立即读取当前快照可用 `wait_ms=0`，等待终态可用 `wait_for_completion=true`。
 
 每个任务最多保留 1 MiB 脱敏输出。超出后保留约一半开头和一半滚动尾部，按完整 UTF-8 字符切分；不写额外日志文件。`total_bytes` 是累计产生的脱敏输出量，`captured_bytes` 是当前保留量，`dropped_bytes` 是已丢弃量。`head_end_offset` 和 `tail_start_offset` 描述保留边界，`omitted_range` 明确标记未保留的半开字节区间；它们不是连续拼接后的虚拟偏移。
 

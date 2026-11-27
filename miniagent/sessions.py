@@ -131,7 +131,7 @@ class Session:
             "version": 1, "id": datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8],
             "workspace": str(self.workspace), "provider": provider, "model": model,
             "created_at": now(), "updated_at": now(), "messages": [],
-            "summary": "", "context_start": 0, "status": "idle",
+            "summary": "", "context_start": 0, "context_preview_until": 0, "status": "idle",
         }
 
     @property
@@ -219,9 +219,12 @@ class Session:
     def active_messages(self):
         history = self.messages[self.data["context_start"]:]
         if self.data["summary"]:
-            return [{"role": "user", "content": "Memory of earlier work (inspect actual state before acting):\n"
-                     + self.data["summary"]}, *history]
+            return [self.memory_message(self.data["summary"]), *history]
         return list(history)
+
+    @staticmethod
+    def memory_message(summary):
+        return {"role": "user", "content": "Memory of earlier work (inspect actual state before acting):\n" + summary}
 
     def repair(self):
         self.data["messages"] = validate_and_repair(self.messages)
@@ -290,12 +293,15 @@ class Session:
             raise ValueError("Session belongs to another workspace")
         messages = validate_and_repair(data.get("messages"))
         start = data.get("context_start", 0)
-        if (type(start) is not int or not 0 <= start <= len(messages)
-                or not isinstance(data.get("summary", ""), str)
-                or start < len(messages) and messages[start]["role"] == "tool"):
+        preview_until = data.get("context_preview_until", start)
+        if (not isinstance(data.get("summary", ""), str)
+                or any(type(index) is not int or not 0 <= index <= len(messages)
+                       or (index < len(messages) and messages[index]["role"] == "tool")
+                       for index in (start, preview_until))):
             raise ValueError("Invalid session context boundary")
         data["messages"] = messages
         data["context_start"] = start
+        data["context_preview_until"] = max(start, preview_until)
         data.setdefault("summary", "")
         if data.get("status") == "running":
             data["status"] = "interrupted"
