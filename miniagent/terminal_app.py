@@ -14,8 +14,9 @@ from prompt_toolkit.key_binding.bindings.mouse import load_mouse_bindings
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
-from prompt_toolkit.layout.containers import Float, FloatContainer
+from prompt_toolkit.layout.containers import ConditionalContainer, Float, FloatContainer
 from prompt_toolkit.layout.dimension import Dimension
+from prompt_toolkit.layout.margins import ScrollbarMargin
 from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import BeforeInput, ConditionalProcessor, PasswordProcessor
 from prompt_toolkit.layout.screen import Char
@@ -55,6 +56,7 @@ def build_app(terminal, styles):
                           terminal._request['kind'] in {'read', 'ask'})) | following
     secret = Condition(lambda: bool(terminal._request and terminal._request.get('secret')))
     reading = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'read')) | following
+    choosing = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'choose'))
     completer = ConditionalCompleter(terminal.completer, reading)
     register_completion_bindings(editing, completer)
 
@@ -270,14 +272,18 @@ def build_app(terminal, styles):
     @bindings.add('pageup', eager=True)
     @bindings.add('pagedown', eager=True)
     def scroll(event):
-        page = max(1, body.render_info.window_height - 1) if body.render_info else 12
-        scroll_by(-page if event.key_sequence[-1].key == 'pageup' else page)
+        info = (menu_window if choosing() else body).render_info
+        page = max(1, info.window_height - 1) if info else 12
+        direction = -1 if event.key_sequence[-1].key == 'pageup' else 1
+        if choosing():
+            move_menu(direction * page)
+        else:
+            scroll_by(direction * page)
 
     @bindings.add(Keys.ScrollUp, eager=True)
     @bindings.add(Keys.ScrollDown, eager=True)
     def wheel(event):
-        # Some inputs report wheels without coordinates. Override the toolkit
-        # fallback that feeds Up/Down into history and menu bindings.
+        # Wheel events without coordinates default to the transcript.
         scroll_by(-3 if event.key_sequence[-1].key == Keys.ScrollUp else 3)
 
     mouse_bindings = load_mouse_bindings()
@@ -307,15 +313,8 @@ def build_app(terminal, styles):
             button &= ~28
             if button in {64, 65} and (data.startswith('M') or data.endswith('M')):
                 direction = -3 if button == 64 else 3
-        if direction is not None:
-            # Route wheels before hit testing, including input borders and
-            # completion menus. Leave clicks/selection to the toolkit.
-            scroll_by(direction)
-            return None
-        # Continue a drag outside the transcript, including beyond the top or
-        # bottom of its viewport. Keep scrolling until the mouse returns or
-        # the button is released, so selection can span arbitrary pages.
-        if selection['dragging']:
+        over_menu = direction is not None and choosing()
+        if over_menu or selection['dragging']:
             data = event.data[2:]
             if key == Keys.WindowsMouseEvent:
                 pieces = event.data.split(';')
@@ -328,12 +327,24 @@ def build_app(terminal, styles):
             elif data.startswith('M'):
                 button, x, y = (ord(c) - 32 for c in data[1:])
                 released = button & 3 == 3
-                y -= 1 + event.app.renderer.rows_above_layout
             else:
                 button, x, y = map(int, data.lstrip('<')[:-1].split(';'))
                 released = data.endswith('m') or (not data.startswith('<') and button & 3 == 3)
+            if key == Keys.Vt100MouseEvent:
+                x -= 1
                 y -= 1 + event.app.renderer.rows_above_layout
-            position = event.app.renderer._last_screen.visible_windows_to_write_positions.get(body)
+            positions = event.app.renderer._last_screen.visible_windows_to_write_positions
+        if direction is not None:
+            position = positions.get(menu_window) if over_menu else None
+            if (position and position.xpos <= x < position.xpos + position.width
+                    and position.ypos <= y < position.ypos + position.height):
+                move_menu(direction)
+            else:
+                scroll_by(direction)
+            return None
+        # Continue a transcript drag beyond its viewport to extend the selection.
+        if selection['dragging']:
+            position = positions.get(body)
             if position:
                 edge = -1 if y < position.ypos else 1 if y >= position.ypos + position.height else 0
                 selection['edge'] = edge
@@ -398,7 +409,11 @@ def build_app(terminal, styles):
         if available() and not buffer.text:
             finish(error=EOFError())
 
-    choosing = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'choose'))
+    def move_menu(step):
+        request = terminal._request
+        previous = request['index']
+        request['index'] = max(0, min(previous + step, len(request['options']) - 1))
+        menu_window.vertical_scroll = max(0, menu_window.vertical_scroll + request['index'] - previous)
 
     @bindings.add('up', filter=choosing, eager=True)
     @bindings.add('down', filter=choosing, eager=True)
@@ -437,9 +452,16 @@ def build_app(terminal, styles):
         request = terminal._request
         if not request or request['kind'] != 'choose':
             return ''
-        return terminal._safe(request['label'] + '\n' + '\n'.join(
+        return terminal._safe('\n'.join(
             ('› ' if index == request['index'] else '  ') + label
             for index, (_, label) in enumerate(request['options'])))
+
+    def menu_cursor():
+        return Point(0, terminal._request['index']) if choosing() else Point(0, 0)
+
+    menu_window = Window(FormattedTextControl(menu, get_cursor_position=menu_cursor, show_cursor=False),
+                         height=lambda: Dimension(max=max(1, app.output.get_size().rows // 2)),
+                         dont_extend_height=True, wrap_lines=False, right_margins=[ScrollbarMargin()])
 
     def footer():
         if selected_text():
@@ -453,7 +475,7 @@ def build_app(terminal, styles):
         else:
             state = '等待输入'
         if choosing():
-            return ' ↑↓ 选择 · Enter 确认 · Esc 取消 · PgUp/PgDn 翻页'
+            return ' ↑↓ 选择 · PgUp/PgDn 翻页 · 滚轮滚动 · Enter 确认 · Esc 取消'
         cancel_hint = ('Ctrl+C / Esc 中断' if terminal._busy else
                        'Ctrl+C / Esc 取消' if terminal._request and terminal._request['kind'] != 'read' else
                        'Ctrl+C 清空输入' if buffer.text else 'Ctrl+C 退出')
@@ -462,10 +484,11 @@ def build_app(terminal, styles):
         return f' {state}{queued}{follow_hint} · {cancel_hint} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
     root = FloatContainer(HSplit([
-        Window(FormattedTextControl(lambda: f' MiniAgent · {terminal.model}'), height=1),
         body,
-        Window(FormattedTextControl(menu), dont_extend_height=True),
-        Frame(composer),
+        ConditionalContainer(Window(FormattedTextControl(
+            lambda: terminal._safe((terminal._request or {}).get('label', ''))), height=1), filter=choosing),
+        ConditionalContainer(menu_window, filter=choosing),
+        ConditionalContainer(Frame(composer), filter=~choosing),
         Window(FormattedTextControl(terminal.statistics), dont_extend_height=True,
                wrap_lines=True, style='class:stats'),
         Window(FormattedTextControl(footer), height=1, style='class:toolbar'),
@@ -479,6 +502,7 @@ def build_app(terminal, styles):
     terminal._input_buffer = buffer
     app.transcript_window = body
     app.composer_window = composer
+    app.menu_window = menu_window
     app.transcript_selection = selection
     return app
 

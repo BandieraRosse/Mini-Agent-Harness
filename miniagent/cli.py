@@ -114,7 +114,6 @@ def main(argv=None):
                 return DisconnectedClient(settings)
             return ChatClient(settings, key)
         client = make_client(config)
-        ui.model = config.model
         known_models = default_models(config)
         if ui.completer is not None:
             ui.completer.choices["model"] = lambda: known_models
@@ -168,7 +167,6 @@ def main(argv=None):
                     preferences.save(config)
                     client = make_client(config)
                     agent.client = client
-                    ui.model = config.model
                     session.data.update(provider=config.provider, model=config.model)
             except (APIError, ValueError, OSError, EOFError) as error:
                 ui.error(str(error))
@@ -276,7 +274,6 @@ def main(argv=None):
                                 session = Session(workspace, config.provider, config.model, save=not args.no_save, redact=redact)
                                 agent.client, agent.session, agent.tools = client, session, registry
                                 registry.bind_session(session)
-                                ui.model = config.model
                                 known_models[:] = default_models(config)
                                 ui.clear_history()
                                 ui.notice(f"已切换来源: {config.provider}/{config.model}；已新建会话，下次请求时验证凭据。")
@@ -299,7 +296,6 @@ def main(argv=None):
                         preferences.save(updated_config)
                         config, client = updated_config, updated_client
                         agent.client = client
-                        ui.model = config.model
                         if config.model not in known_models:
                             known_models.append(config.model)
                         session.data.update(provider=config.provider, model=config.model)

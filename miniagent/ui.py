@@ -57,7 +57,6 @@ class Terminal:
         self.stream_record = None
         self.stream_redactor = None
         self.streaming = False
-        self.model = ''
         self.tokens = {'prompt': 0, 'cached': 0, 'completion': 0, 'reasoning': 0}
         self.usage_missing = set()
         self.context_provider = None
@@ -157,7 +156,6 @@ class Terminal:
         self.print('› ' + text, '36')
 
     def round(self, number, model):
-        self.model = model
         self._append(TextRecord(f'\n[{model} · 第 {number} 轮]\n', 'notice', True))
 
     def work_summary(self, elapsed):

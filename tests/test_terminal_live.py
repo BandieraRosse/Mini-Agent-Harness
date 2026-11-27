@@ -87,6 +87,24 @@ class LiveTerminalTests(unittest.TestCase):
     def wait(self, event):
         self.assertTrue(event.wait(3), "expected terminal state was not reached")
 
+    def test_startup_banner_is_the_only_miniagent_line(self):
+        with self.terminal() as env:
+            banner = 'MiniAgent test-version · deepseek/test-model'
+            env.ui.print(banner, '36')
+            frames = []
+            rendered = threading.Event()
+
+            def capture(app, text):
+                if banner in text:
+                    screen = app.renderer.last_rendered_screen
+                    frames.append([''.join(row[x].char for x in sorted(row))
+                                   for row in screen.data_buffer.values()])
+                    rendered.set()
+
+            self.observe(env.ui, capture)
+            env.ui.run_action(lambda: self.wait(rendered))
+            self.assertEqual([line.strip() for line in frames[0] if 'MiniAgent' in line], [banner])
+
     def test_running_task_accepts_followups_and_preserves_unsubmitted_draft(self):
         with self.terminal() as env:
             queued = threading.Event()
@@ -452,6 +470,55 @@ class LiveTerminalTests(unittest.TestCase):
             self.assertEqual(env.ui.choose("选择模型", options), "second")
             env.pipe.send_text("\x1b")
             self.assertIsNone(env.ui.choose("选择会话", options))
+
+    def test_long_picker_scrolls_to_keep_keyboard_and_mouse_selection_visible(self):
+        with self.terminal() as env:
+            options = [(f"model-{i}", f"模型 {i}") for i in range(80)]
+            frames = {}
+            reached = {name: threading.Event() for name in ("initial", "arrows", "page", "wheel", "back")}
+            stage = ["initial", 0]
+
+            def rendered(app, text):
+                request = env.ui._request
+                name, index = stage
+                if not request or request['kind'] != 'choose' or request['index'] != index:
+                    return
+                info = app.menu_window.render_info
+                if info is None or index not in info.displayed_lines:
+                    return
+                frames[name] = (info.window_height, info.vertical_scroll, env.ui._scroll_line)
+                reached[name].set()
+
+            self.observe(env.ui, rendered)
+
+            def keys():
+                self.wait(reached['initial'])
+                height = frames['initial'][0]
+                self.assertLess(height, len(options))
+                page = max(1, height - 1)
+                app = env.ui._app
+                for name, index, key in [('arrows', height + 1, '\x1b[B' * (height + 1)),
+                                         ('page', height + 1 + page, '\x1b[6~')]:
+                    stage[:] = [name, index]
+                    env.pipe.send_text(key)
+                    self.wait(reached[name])
+                position = app.renderer._last_screen.visible_windows_to_write_positions[app.menu_window]
+                stage[:] = ['wheel', height + 1 + page + 3]
+                env.pipe.send_text(f'\x1b[<65;{position.xpos + 1};{position.ypos + 1}M')
+                self.wait(reached['wheel'])
+                stage[:] = ['back', height + 4]
+                env.pipe.send_text('\x1b[5~')
+                self.wait(reached['back'])
+                env.pipe.send_text('\r')
+
+            env.send(keys)
+            selected = env.ui.choose('选择模型', options)
+            self.assertEqual(selected, f"model-{frames['initial'][0] + 4}")
+            self.assertGreater(frames['arrows'][1], frames['initial'][1])
+            self.assertGreater(frames['page'][1], frames['arrows'][1])
+            self.assertGreater(frames['wheel'][1], frames['page'][1])
+            self.assertLess(frames['back'][1], frames['wheel'][1])
+            self.assertTrue(all(frame[2] == frames['initial'][2] for frame in frames.values()))
 
     def test_paging_changes_transcript_without_moving_input_cursor(self):
         with self.terminal() as env:
