@@ -38,7 +38,11 @@
 
 文本文件必须是 UTF-8（可有 BOM），单文件上限为 2 MiB；含 NUL 的二进制内容和无效 UTF-8 会被拒绝。搜索结果每行最多约 1,000 个字符，可用 `read_file` 查看完整行。搜索跳过的不可读、过大或非文本文件计入 `skipped_files`。
 
-发现文件时默认跳过 `.git`、`.miniagent`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、二进制扩展名和符号链接。`find_files` 和 `search_text` 遇到受保护的子路径时会跳过该项并继续扫描。显式指定受保护的 `path` 会返回 `PATH_DENIED`。每次发现最多检查 30,000 个目录项、10,000 个文件，达到上限返回 `scan_truncated: true`；此时应缩小 `path` 范围。分页期间若目录内容变化，结果顺序也可能变化。
+发现文件时默认跳过 `.git`、`.miniagent`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、二进制扩展名、符号链接和 Windows 目录联接（junction）。`find_files` 和 `search_text` 遇到受保护的子路径时会跳过该项，无法枚举的子目录计入 `skipped_directories`，扫描继续进行。显式指定受保护的 `path` 会返回 `PATH_DENIED`，指定无法枚举的目录会返回 I/O 错误。
+
+每次发现最多检查 30,000 个目录项、10,000 个文件。超出上限时会保留已检查范围内的结果，并返回 `scan_truncated: true`，此时应缩小 `path` 范围。目录遍历复用枚举时取得的文件类型等信息。`search_text` 遇到 `Project/**/*.py` 这类带固定目录前缀的 `include_glob` 时会跳过无关子目录。默认没有路径过滤时，只为要返回的匹配计算相对路径。
+
+搜索先检查文件大小，并在全文没有关键词时跳过逐行处理。区分大小写的单词搜索在无需上下文、文件使用 LF 或 CRLF 换行时直接定位命中行。分页期间若目录内容变化，结果顺序也可能变化。
 
 ## 文件修改
 

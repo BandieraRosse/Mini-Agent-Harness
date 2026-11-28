@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
-from miniagent.tools import MAX_OUTPUT_CHARS, ToolRegistry
+from miniagent.tools import MAX_FILE_BYTES, MAX_OUTPUT_CHARS, ToolRegistry
 
 
 class FakeProcesses:
@@ -319,6 +319,88 @@ class ToolTests(unittest.TestCase):
                     self.assertEqual(found["files"], ["src/main.py"])
                     denied = self.call(name, path=".config/miniagent", **args)
                     self.assertEqual(denied["error_code"], "PATH_DENIED")
+
+    def test_search_continues_after_an_unreadable_subdirectory(self):
+        self.write("blocked/private.txt", "needle")
+        self.write("readable/public.txt", "needle")
+        scandir = os.scandir
+
+        def checked_scandir(path):
+            if Path(path) == self.root / "blocked":
+                raise PermissionError(errno.EACCES, "Access denied", path)
+            return scandir(path)
+
+        with mock.patch("miniagent.tools.os.scandir", side_effect=checked_scandir):
+            result = self.call("search_text", query="needle", files_only=True)
+            denied = self.call("search_text", query="needle", path="blocked")
+        self.assertEqual(result["files"], ["readable/public.txt"])
+        self.assertEqual(result["skipped_directories"], 1)
+        self.assertEqual(result["skipped_files"], 0)
+        self.assertFalse(result["scan_truncated"])
+        self.assertEqual(denied["error_code"], "IO_ERROR")
+
+    def test_search_keeps_matches_from_a_directory_at_the_entry_limit(self):
+        for index in range(4):
+            self.write(f"{index}.txt", "needle")
+        with mock.patch("miniagent.tools.MAX_SCAN_ENTRIES", 2):
+            result = self.call("search_text", query="needle", files_only=True)
+        self.assertEqual(len(result["files"]), 2)
+        self.assertEqual(result["files"], sorted(result["files"]))
+        self.assertTrue(result["truncated"])
+        self.assertTrue(result["scan_truncated"])
+
+    def test_search_prunes_directories_outside_the_glob_prefix(self):
+        for index in range(6):
+            self.write(f"AppData/cache/{index}.py", "needle")
+        self.write("Project/src/main.py", "needle")
+        self.write("note", "needle")
+        options = dict(query="needle", include_glob=r".\Project\src\**\*.py", files_only=True)
+        with mock.patch("miniagent.tools.MAX_SCAN_ENTRIES", 5):
+            from_root = self.call("search_text", **options)
+            from_subdir = self.call("search_text", path="Project/src", **options)
+        for result in (from_root, from_subdir):
+            self.assertEqual(result["files"], ["Project/src/main.py"])
+            self.assertFalse(result["scan_truncated"])
+        result = self.call("search_text", query="needle", include_glob="note/**", files_only=True)
+        self.assertEqual(result["files"], ["note"])
+
+    def test_search_default_defers_relative_path_conversion_until_a_match(self):
+        self.write("miss.txt", "unrelated")
+        self.write("hit.txt", "needle")
+        with mock.patch.object(self.registry, "_relative", wraps=self.registry._relative) as relative:
+            result = self.call("search_text", query="needle")
+        self.assertEqual([row["path"] for row in result["matches"]], ["hit.txt"])
+        relative.assert_called_once_with(self.root / "hit.txt")
+
+    def test_search_direct_line_lookup_preserves_numbering_and_pagination(self):
+        self.write("mixed.txt", b"before\r\nneedle needle\r\n\nmore\r\nneedle last")
+        options = dict(query="needle", path="mixed.txt", limit=1)
+        first = self.call("search_text", **options)
+        second = self.call("search_text", offset=first["next_offset"], **options)
+        self.assertEqual([(page["matches"][0]["line"], page["matches"][0]["text"])
+                          for page in (first, second)], [(2, "needle needle"), (5, "needle last")])
+        self.assertTrue(first["truncated"])
+        self.assertFalse(second["truncated"])
+
+    def test_search_preserves_unicode_casefold_and_line_boundaries(self):
+        self.write("unicode.txt", "Straße\u2028weiter")
+        options = {"case_sensitive": False, "path": "unicode.txt"}
+        result = self.call("search_text", query="STRASSE", **options)
+        self.assertEqual([(row["line"], row["text"]) for row in result["matches"]], [(1, "Straße")])
+        result = self.call("search_text", query="STRASSE\u2028WEITER", files_only=True, **options)
+        self.assertEqual(result["files"], [])
+        self.write("special.txt", "before\rneedle\u2028needle\vafter")
+        result = self.call("search_text", query="needle", path="special.txt")
+        self.assertEqual([(row["line"], row["text"]) for row in result["matches"]],
+                         [(2, "needle"), (3, "needle")])
+
+    def test_search_rejects_oversized_files_before_opening_them(self):
+        with (self.root / "large.log").open("wb") as handle:
+            handle.truncate(MAX_FILE_BYTES + 1)
+        with mock.patch.object(Path, "open", side_effect=AssertionError("oversized file opened")):
+            result = self.call("search_text", query="needle")
+        self.assertEqual(result["matches"], [])
+        self.assertEqual(result["skipped_files"], 1)
 
     def test_output_limits_and_binary_rejection(self):
         self.write("many.txt", ("match " + "a" * 2000 + "\n") * 500)

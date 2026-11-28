@@ -117,6 +117,8 @@ def _limitations(result, name=""):
         yield "工具返回的 diff 已截断。"
     if result.get("skipped_files"):
         yield f"跳过 {result['skipped_files']} 个无法读取的文件。"
+    if result.get("skipped_directories"):
+        yield f"跳过 {result['skipped_directories']} 个无法扫描的目录。"
     if result.get("partial_write"):
         yield "部分文件已写入：" + ", ".join(result.get("applied_files", []))
 

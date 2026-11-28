@@ -63,7 +63,7 @@ def model_observation(message, name):
                 result.pop("next_column", None)
         if not result.get("truncated"):
             result.pop("next_offset", None)
-        for key in ("scan_truncated", "skipped_files"):
+        for key in ("scan_truncated", "skipped_files", "skipped_directories"):
             if not result.get(key):
                 result.pop(key, None)
     return {**message, "content": json.dumps(result, ensure_ascii=False, separators=(",", ":"))}
@@ -89,7 +89,8 @@ def preview_result(message, limit):
             "exit_code", "status", "complete", "job_id", "purpose",
             "elapsed", "timeout", "remaining",
             "partial_write", "applied_files", "uncertain", "interrupted", "denied", "declined", "next_offset",
-            "has_more", "output_mode", "next_column", "truncated", "scan_truncated", "skipped_files")
+            "has_more", "output_mode", "next_column", "truncated", "scan_truncated", "skipped_files",
+            "skipped_directories")
     result = {key: value[key] for key in keep if isinstance(value, dict) and key in value}
     result.update(result_ref=message["tool_call_id"], context_truncated=True,
                   preview=content[:limit // 2] + "\n[... omitted ...]\n" + content[-limit // 2:])

@@ -125,9 +125,11 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("Read before retrying", text)
         self.assertIn("diff 已截断", text)
         scan = ToolRecord("search_text", {"query": "word"}, {
-            "ok": True, "matches": [], "scan_truncated": True, "skipped_files": 2})
-        self.assertIn("扫描上限", rendered(scan))
-        self.assertIn("跳过 2", rendered(scan))
+            "ok": True, "matches": [], "scan_truncated": True, "skipped_files": 2, "skipped_directories": 1})
+        text = rendered(scan)
+        self.assertIn("扫描上限", text)
+        self.assertIn("跳过 2 个无法读取的文件", text)
+        self.assertIn("跳过 1 个无法扫描的目录", text)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ permissions: this module is not a security sandbox.
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass
 import difflib
 import errno
 import fnmatch
@@ -31,7 +32,16 @@ BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".pdf", ".z
                    ".gz", ".tar", ".7z", ".exe", ".dll", ".so", ".pyc", ".pyo",
                    ".mp3", ".mp4", ".woff", ".woff2", ".ttf", ".sqlite", ".db",
                    ".bin", ".class", ".o", ".obj", ".a", ".lib", ".dylib", ".bmp"}
+_REPARSE_NAME_SURROGATE = 0x20000000
+# Line boundaries recognized by str.splitlines() besides CR and LF.
+_OTHER_LINE_BREAKS = "\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 _HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?\Z")
+
+
+@dataclass
+class _ScanState:
+    truncated: bool = False
+    skipped_directories: int = 0
 
 
 def _schema(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -156,6 +166,34 @@ def _glob_matches(relative: str, pattern: str) -> bool:
         if not states:
             return False
     return len(components) in states
+
+
+def _glob_directory_prefix(pattern: str) -> tuple[str, ...]:
+    """Return the leading literal directories of a workspace-relative glob."""
+    pattern = pattern.replace("\\", "/")
+    if "/" not in pattern:
+        return ()
+    components = [part for part in pattern.split("/") if part != "."]
+    prefix = []
+    for part in components[:-1]:
+        if not part or any(char in part for char in "*?["):
+            break
+        prefix.append(part)
+    return tuple(prefix)
+
+
+def _literal_matching_lines(content: str, needle: str):
+    """Locate each matching line in a file with only LF or CRLF breaks."""
+    start = number = 0
+    while (found := content.find(needle, start)) != -1:
+        number += content.count("\n", start, found) + 1
+        line_start = max(start, content.rfind("\n", start, found) + 1)
+        line_end = content.find("\n", found)
+        if line_end == -1:
+            yield number, content[line_start:]
+            return
+        yield number, content[line_start:line_end].removesuffix("\r")
+        start = line_end + 1
 
 
 class ToolRegistry:
@@ -292,8 +330,14 @@ class ToolRegistry:
         return path.relative_to(self.workspace).as_posix()
 
     def _read(self, path: Path) -> tuple[bytes, str]:
-        if not path.is_file():
+        try:
+            info = path.stat()
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise ToolError("File does not exist or is not a regular file.", "NOT_FOUND") from exc
+        if not stat.S_ISREG(info.st_mode):
             raise ToolError("File does not exist or is not a regular file.", "NOT_FOUND")
+        if info.st_size > MAX_FILE_BYTES:
+            raise ToolError(f"File exceeds {MAX_FILE_BYTES} bytes; use a bounded shell read.", "UNSUPPORTED_FILE")
         with path.open("rb") as handle:
             data = handle.read(MAX_FILE_BYTES + 1)
         if len(data) > MAX_FILE_BYTES:
@@ -305,42 +349,69 @@ class ToolRegistry:
                 and entry.name.lower() not in IGNORED_DIRS
                 and (entry.is_dir() or entry.suffix.lower() not in BINARY_SUFFIXES))
 
-    def _walk(self, base: Path):
-        """Deterministic bounded discovery; yields a sentinel if scanning was capped."""
+    def _walk(self, base: Path, scan: _ScanState, directory_prefix: tuple[str, ...] = ()):
+        """Discover files in name order within each directory."""
+        from .config import user_directory
+
+        protected_dir = user_directory().resolve()
+        workspace_depth = len(self.workspace.parts) if directory_prefix else 0
         pending = [base]
         scanned = found = 0
         while pending:
             self._check_cancelled()
             folder = pending.pop()
             entries = []
-            with os.scandir(folder) as iterator:
-                for item in iterator:
-                    self._check_cancelled()
-                    scanned += 1
-                    if scanned > MAX_SCAN_ENTRIES:
-                        yield None
-                        return
-                    entries.append(Path(item.path))
+            try:
+                with os.scandir(folder) as iterator:
+                    for item in iterator:
+                        self._check_cancelled()
+                        if scanned >= MAX_SCAN_ENTRIES:
+                            scan.truncated = True
+                            break
+                        scanned += 1
+                        entries.append(item)
+            except OSError:
+                if folder == base:
+                    raise
+                scan.skipped_directories += 1
             directories = []
-            for entry in sorted(entries, key=lambda p: p.name.lower()):
+            for item in sorted(entries, key=lambda entry: entry.name.lower()):
                 self._check_cancelled()
-                if not self._safe_entry(entry):
+                name = item.name
+                if name.lower() in IGNORED_DIRS or ":" in name or _protected((name,)):
                     continue
                 try:
-                    resolved = self._path(str(entry))
-                    if resolved.is_dir():
-                        directories.append(resolved)
-                    elif resolved.is_file() and resolved.suffix.lower() not in BINARY_SUFFIXES:
+                    if item.is_symlink():
+                        continue
+                    entry = Path(item.path)
+                    if entry == protected_dir:
+                        continue
+                    # Windows directory enumeration also supplies the reparse tag.
+                    # Name surrogates (including junctions) can redirect traversal.
+                    if os.name == "nt" and (tag := item.stat(follow_symlinks=False).st_reparse_tag):
+                        if tag & _REPARSE_NAME_SURROGATE:
+                            continue
+                        entry = self._path(str(entry))
+                    if item.is_dir(follow_symlinks=False):
+                        if directory_prefix:
+                            parts = entry.parts[workspace_depth:]
+                            depth = min(len(parts), len(directory_prefix))
+                            if parts[:depth] != directory_prefix[:depth]:
+                                continue
+                        directories.append(entry)
+                    elif entry.suffix.lower() not in BINARY_SUFFIXES and item.is_file(follow_symlinks=False):
                         found += 1
                         if found > MAX_SCAN_FILES:
-                            yield None
+                            scan.truncated = True
                             return
-                        yield resolved
+                        yield entry
                 except OSError:
                     continue
                 except ToolError as exc:
                     if exc.code != "PATH_DENIED":
                         raise
+            if scan.truncated:
+                return
             pending.extend(reversed(directories))
 
     def _list_directory(self, path: str = ".", offset: int = 0, limit: int = 100) -> dict:
@@ -374,11 +445,9 @@ class ToolRegistry:
         base = self._path(path, directory=True)
         files = []
         total = chars = 0
-        scan_truncated = more = False
-        for entry in self._walk(base):
-            if entry is None:
-                scan_truncated = True
-                break
+        scan = _ScanState()
+        more = False
+        for entry in self._walk(base, scan):
             relative = self._relative(entry)
             if not _glob_matches(relative, pattern):
                 continue
@@ -391,7 +460,8 @@ class ToolRegistry:
             files.append(relative)
             chars += len(relative)
         return {"ok": True, "files": files, "next_offset": offset + len(files),
-                "truncated": more or scan_truncated, "scan_truncated": scan_truncated}
+                "truncated": more or scan.truncated, "scan_truncated": scan.truncated,
+                "skipped_directories": scan.skipped_directories}
 
     def _search_text(self, query: str | None = None, path: str = ".", case_sensitive: bool = True,
                      offset: int = 0, limit: int = 100, include_glob: str = "*",
@@ -409,53 +479,68 @@ class ToolRegistry:
         if not base.exists():
             raise ToolError("Search path does not exist.", "NOT_FOUND")
         needles = set(terms if case_sensitive else (term.casefold() for term in terms))
+        literal = next(iter(needles)) if case_sensitive and len(needles) == 1 and not context_lines else None
+        filter_paths = include_glob != "*" or bool(exclude_glob)
+        directory_prefix = _glob_directory_prefix(include_glob)
         matches = []
         count = chars = skipped = 0
-        scan_truncated = more = False
-        for entry in self._walk(base) if base.is_dir() else [base]:
+        scan = _ScanState()
+        more = False
+        for entry in self._walk(base, scan, directory_prefix) if base.is_dir() else [base]:
             self._check_cancelled()
-            if entry is None:
-                scan_truncated = True
-                break
-            relative = self._relative(entry)
-            if not _glob_matches(relative, include_glob) or (exclude_glob and _glob_matches(relative, exclude_glob)):
-                continue
+            relative = None
+            if filter_paths:
+                relative = self._relative(entry)
+                if not _glob_matches(relative, include_glob) or (exclude_glob and _glob_matches(relative, exclude_glob)):
+                    continue
             try:
                 _, content = self._read(entry)
             except (OSError, ToolError):
                 skipped += 1
                 continue
-            lines = content.splitlines()
+            self._check_cancelled()
+            searchable = content if case_sensitive else content.casefold()
+            if not any(needle in searchable for needle in needles):
+                continue
+            lines = []
+            if (literal is not None and not any(char in content for char in _OTHER_LINE_BREAKS)
+                    and ("\r" not in content or content.count("\r") == content.count("\r\n"))):
+                matching_lines = _literal_matching_lines(content, literal)
+            else:
+                lines = content.splitlines()
+                matching_lines = self._matching_lines(lines, needles, case_sensitive)
             excerpts = {}
 
-            def excerpt_for(index):
+            def excerpt_for(index, line):
                 if index not in excerpts:
-                    text = self.redact(lines[index])
+                    text = self.redact(line)
                     excerpts[index] = {"line": index + 1, "text": _bounded_text(text, 1000),
                                        "line_truncated": len(text) > 1000}
                 return excerpts[index]
 
-            for number, line in enumerate(lines, 1):
+            for number, line in matching_lines:
                 self._check_cancelled()
-                haystack = line if case_sensitive else line.casefold()
-                if not any(needle in haystack for needle in needles):
-                    continue
                 count += 1
                 if count <= offset:
                     if files_only:
                         break
                     continue
+                if len(matches) >= limit:
+                    more = True
+                    break
+                if relative is None:
+                    relative = self._relative(entry)
                 item, item_chars = relative, len(relative)
                 if not files_only:
-                    item = {"path": relative, **excerpt_for(number - 1)}
+                    item = {"path": relative, **excerpt_for(number - 1, line)}
                     item_chars += len(item["text"])
                     if context_lines:
-                        context = [excerpt_for(index)
+                        context = [excerpt_for(index, lines[index])
                                    for index in range(max(0, number - 1 - context_lines), min(len(lines), number + context_lines))
                                    if index != number - 1]
                         item["context"] = context
                         item_chars += sum(len(row["text"]) for row in context)
-                if len(matches) >= limit or chars + item_chars > MAX_OUTPUT_CHARS:
+                if chars + item_chars > MAX_OUTPUT_CHARS:
                     more = True
                     break
                 matches.append(item)
@@ -465,8 +550,15 @@ class ToolRegistry:
             if more:
                 break
         return {"ok": True, "files" if files_only else "matches": matches, "next_offset": offset + len(matches),
-                "truncated": more or scan_truncated, "scan_truncated": scan_truncated,
-                "skipped_files": skipped}
+                "truncated": more or scan.truncated, "scan_truncated": scan.truncated,
+                "skipped_files": skipped, "skipped_directories": scan.skipped_directories}
+
+    def _matching_lines(self, lines: list[str], needles: set[str], case_sensitive: bool):
+        for number, line in enumerate(lines, 1):
+            self._check_cancelled()
+            haystack = line if case_sensitive else line.casefold()
+            if any(needle in haystack for needle in needles):
+                yield number, line
 
     def _read_file(self, path: str, offset: int = 1, limit: int = 200, column: int = 0) -> dict:
         target = self._path(path)
