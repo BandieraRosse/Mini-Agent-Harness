@@ -7,7 +7,9 @@ import os
 import re
 import sys
 import threading
+from time import monotonic
 
+from . import __version__
 from .input import SlashCompleter, help_text
 from .presentation import ToolRecord, tool_fragments
 from .security import StreamRedactor
@@ -60,6 +62,7 @@ class Terminal:
         self.tokens = {'prompt': 0, 'cached': 0, 'completion': 0, 'reasoning': 0}
         self.usage_missing = set()
         self.context_provider = None
+        self._header = None
         self._app = None
         self._lock = threading.RLock()
         self._cancel_event = None
@@ -73,6 +76,7 @@ class Terminal:
         self._ui_error = None
         self._request = None
         self._busy = False
+        self._action_started_at = None
         self._accept_followups = False
         self._pending_inputs = []
         self._cancel = None
@@ -100,6 +104,24 @@ class Terminal:
 
     def _safe(self, text):
         return terminal_text(self.redact(text))
+
+    def set_header(self, workspace, provider, model, *, save):
+        initial = self._header is None
+        title = f'MiniAgent {__version__} · {provider}/{model}'
+        saving = '开启' if save else '关闭'
+        self._header = title, workspace, saving
+        if self.editor is None and initial:
+            self.print(title, '36')
+            self.notice(f'目录: {workspace} | 权限: {self.approval} | 保存: {saving}')
+        elif self._app is not None:
+            self._app.invalidate()
+
+    def header(self):
+        if self._header is None:
+            return []
+        title, workspace, saving = self._header
+        return [('class:user', self._safe(title) + '\n'),
+                ('class:notice', self._safe(f'权限: {self.approval} | 保存: {saving} | 目录: {workspace}'))]
 
     @staticmethod
     def _input_lexer():
@@ -256,10 +278,9 @@ class Terminal:
                 else:
                     counts[key] = None
                     self.usage_missing.add(key)
-            labels = [('prompt', 'input'), ('cached', '缓存 input'), ('completion', 'output'), ('reasoning', 'reasoning')]
-            text = '  本次调用: ' + ' · '.join(
-                f'{label} {counts[key]:,}' if counts[key] is not None else f'{label} 未知'
-                for key, label in labels) + '\n\n'
+            shown = {key: f'{value:,}' if value is not None else '未知' for key, value in counts.items()}
+            text = (f'  模型用量 · 输入 {shown["prompt"]}（缓存 {shown["cached"]}）'
+                    f' · 输出 {shown["completion"]}（推理 {shown["reasoning"]}）\n\n')
             self._append(TextRecord(text, 'notice'))
         if self.editor is None:
             self._write([('class:notice', text)])
@@ -373,6 +394,7 @@ class Terminal:
                     self._approval = None
                 self._changed()
 
+        self._action_started_at = monotonic()
         self._busy, self._cancel = True, cancel
         self._accept_followups = allow_input
         try:
@@ -395,6 +417,7 @@ class Terminal:
                         self.current_tool = None
                     self._cancel_event, self._approval, self._cancel = None, None, None
                     self._stopping, self._busy = False, False
+                    self._action_started_at = None
                     self._accept_followups = False
                     self._changed()
                 if client is not None:

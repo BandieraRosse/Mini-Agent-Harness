@@ -19,8 +19,9 @@ Other sessions can edit this workspace. On EDIT_CONFLICT, re-read the affected f
 Never run destructive git reset/clean/checkout/restore or discard existing work.
 Do not read API key files, .env, or credentials. Do not expose secrets in output.
 
-Narrow searches with a file path or include_glob/exclude_glob. Use files_only to
-locate relevant files, then context_lines or read_file to inspect the needed code.
+Set search path to the smallest relevant file or directory. Use specific terms,
+a small limit and no context first. Use files_only to locate relevant files,
+then read_file for the needed lines. Use include_glob/exclude_glob to filter filenames.
 Use queries for several literal terms in one scan. Search groups [line, text]
 pairs by file and deduplicates context. For Python, list_symbols can locate
 classes and functions before reading the source ranges.

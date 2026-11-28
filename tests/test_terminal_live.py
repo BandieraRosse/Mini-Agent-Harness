@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from miniagent.security import Redactor
+from miniagent.tool_errors import tool_failure
 from miniagent.ui import Terminal
 
 
@@ -87,23 +88,58 @@ class LiveTerminalTests(unittest.TestCase):
     def wait(self, event):
         self.assertTrue(event.wait(3), "expected terminal state was not reached")
 
-    def test_startup_banner_is_the_only_miniagent_line(self):
-        with self.terminal() as env:
-            banner = 'MiniAgent test-version · deepseek/test-model'
-            env.ui.print(banner, '36')
-            frames = []
-            rendered = threading.Event()
+    def test_header_updates_in_place_after_slash_commands(self):
+        from miniagent.cli import main
+
+        with self.terminal() as env, tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            initial, switched, updated, cleared = [threading.Event() for _ in range(4)]
+            url_prompt, provider_changed = threading.Event(), threading.Event()
 
             def capture(app, text):
-                if banner in text:
-                    screen = app.renderer.last_rendered_screen
-                    frames.append([''.join(row[x].char for x in sorted(row))
-                                   for row in screen.data_buffer.values()])
-                    rendered.set()
+                request = env.ui._request
+                if request and request['kind'] == 'ask' and '兼容 API 地址' in request['label']:
+                    url_prompt.set()
+                screen = app.renderer.last_rendered_screen
+                if screen is None or not request or request['kind'] != 'read':
+                    return
+                title, status = [''.join(cell.char for _, cell in sorted(screen.data_buffer[y].items()))
+                                 for y in (0, 1)]
+                if 'MiniAgent' not in title or '保存: 关闭' not in status or 'MiniAgent' in text:
+                    return
+                if 'deepseek/model-before' in title and '权限: ask' in status:
+                    initial.set()
+                if 'deepseek/model-after' in title and '权限: ask' in status and '已切换模型' in text:
+                    switched.set()
+                if 'deepseek/model-after' in title and '权限: read-only' in status:
+                    if '已切换模型' in text:
+                        updated.set()
+                    if '已新建内存会话' in text and '已切换模型' not in text:
+                        cleared.set()
+                if 'openai/' in title and '权限: read-only' in status and '已切换来源' in text:
+                    provider_changed.set()
 
             self.observe(env.ui, capture)
-            env.ui.run_action(lambda: self.wait(rendered))
-            self.assertEqual([line.strip() for line in frames[0] if 'MiniAgent' in line], [banner])
+
+            def keys():
+                self.wait(initial)
+                env.pipe.send_text('/model model-after\r')
+                self.wait(switched)
+                env.pipe.send_text('/permissions read-only\r')
+                self.wait(updated)
+                env.pipe.send_text('/clear\r')
+                self.wait(cleared)
+                env.pipe.send_text('/provider openai\r')
+                self.wait(url_prompt)
+                env.pipe.send_text('\r')
+                self.wait(provider_changed)
+                env.pipe.send_text('/quit\r')
+
+            env.send(keys)
+            with patch('miniagent.cli.Terminal', return_value=env.ui), \
+                    patch('miniagent.config.user_directory', return_value=workspace / 'profile'):
+                self.assertEqual(main(['-C', directory, '--provider', 'deepseek', '--model', 'model-before',
+                                       '--no-save', '--no-update-check']), 0)
 
     def test_running_task_accepts_followups_and_preserves_unsubmitted_draft(self):
         with self.terminal() as env:
@@ -132,6 +168,43 @@ class LiveTerminalTests(unittest.TestCase):
                 env.pipe.send_text('\r')
             env.send(submit_draft)
             self.assertEqual(env.ui.read(), '未提交草稿')
+
+    def test_footer_updates_elapsed_during_work_and_hides_it_during_approval_and_idle(self):
+        with self.terminal() as env:
+            model_ticked, approval, tool, idle = [threading.Event() for _ in range(4)]
+
+            def rendered(app, text):
+                screen = app.renderer.last_rendered_screen
+                footer = ''.join(cell.char for _, cell in sorted(screen.data_buffer[max(screen.data_buffer)].items()))
+                if '正在请求模型' in footer and ' · 0s' not in footer:
+                    self.assertRegex(footer, r'正在请求模型 · [1-9]\d*s')
+                    model_ticked.set()
+                elif '等待审批' in footer:
+                    self.assertNotRegex(footer, r'等待审批 · \d+s')
+                    approval.set()
+                elif '正在执行工具' in footer and approval.is_set():
+                    self.assertRegex(footer, r'正在执行工具 · [1-9]\d*s')
+                    tool.set()
+                elif '等待输入' in footer:
+                    self.assertNotRegex(footer, r'等待输入 · \d+s')
+                    idle.set()
+
+            self.observe(env.ui, rendered)
+
+            def action():
+                self.wait(model_ticked)
+                env.ui.tool('replace_text', {'path': 'file.txt', 'old_text': 'a', 'new_text': 'b'})
+                self.assertTrue(env.ui.approve('file', 'preview'))
+                self.wait(tool)
+                env.ui.result({'ok': True})
+
+            def keys():
+                self.wait(approval)
+                env.pipe.send_text('y')
+
+            env.send(keys)
+            env.ui.run_action(action)
+            self.wait(idle)
 
     def test_cancel_keeps_queued_followup_for_next_interactive_turn(self):
         with self.terminal() as env:
@@ -736,6 +809,35 @@ class LiveTerminalTests(unittest.TestCase):
             env.ui.close()
             self.assertFalse(app.is_running)
             self.assertIsNone(env.ui._ui_thread)
+
+    def test_failed_tool_and_model_usage_appear_once_in_live_and_saved_output(self):
+        with self.terminal() as env:
+            rendered = threading.Event()
+            failure = 'Search needle in . · 失败'
+            usage = '模型用量 · 输入 100（缓存 未知） · 输出 20（推理 未知）'
+
+            def inspect(app, text):
+                if usage in text:
+                    self.assertEqual(text.count(failure), 1)
+                    self.assertEqual(text.count(usage), 1)
+                    self.assertLess(text.index(failure), text.index(usage))
+                    rendered.set()
+
+            def action():
+                env.ui.tool('search_text', {'query': 'needle'})
+                env.ui.result(tool_failure('PATH_DENIED', 'Protected path'))
+                env.ui.usage({'prompt_tokens': 100, 'completion_tokens': 20})
+                self.wait(rendered)
+
+            self.observe(env.ui, inspect)
+            env.ui.run_action(action)
+            self.assertEqual(env.output.getvalue(), '')
+            env.ui.close()
+            env.ui.close()
+            output = env.output.getvalue()
+            self.assertEqual(output.count(failure), 1)
+            self.assertEqual(output.count(usage), 1)
+            self.assertLess(output.index(failure), output.index(usage))
 
     def test_idle_resize_reflows_records_and_keeps_input_focused(self):
         from prompt_toolkit.data_structures import Size

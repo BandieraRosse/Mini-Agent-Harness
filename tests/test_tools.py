@@ -307,6 +307,19 @@ class ToolTests(unittest.TestCase):
         listing = self.call("list_directory")
         self.assertFalse(any(item["path"] in {".git", "build", ".miniagent", ".env", "image.png"} for item in listing["entries"]))
 
+    def test_recursive_discovery_skips_user_configuration_inside_workspace(self):
+        self.write("src/main.py", "needle")
+        self.write(".config/miniagent/hidden.py", "needle")
+        with mock.patch("miniagent.config.user_directory", return_value=self.root / ".config/miniagent"):
+            for name, args in (("find_files", {"pattern": "*.py"}),
+                               ("search_text", {"query": "needle", "files_only": True})):
+                with self.subTest(tool=name):
+                    found = self.call(name, **args)
+                    self.assertTrue(found["ok"], found)
+                    self.assertEqual(found["files"], ["src/main.py"])
+                    denied = self.call(name, path=".config/miniagent", **args)
+                    self.assertEqual(denied["error_code"], "PATH_DENIED")
+
     def test_output_limits_and_binary_rejection(self):
         self.write("many.txt", ("match " + "a" * 2000 + "\n") * 500)
         result = self.call("search_text", query="match", limit=200)

@@ -338,6 +338,9 @@ class ToolRegistry:
                         yield resolved
                 except OSError:
                     continue
+                except ToolError as exc:
+                    if exc.code != "PATH_DENIED":
+                        raise
             pending.extend(reversed(directories))
 
     def _list_directory(self, path: str = ".", offset: int = 0, limit: int = 100) -> dict:

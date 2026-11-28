@@ -291,12 +291,12 @@ class Agent:
                 unclassified = 0
                 display.finish(message)
                 self.ui.end_stream()
-                self.ui.usage(response.get("usage") or {})
                 dispatch = self.execute_calls(calls)
                 try:
                     self._observe_calls(dispatch)
                 finally:
                     dispatch.close()
+                    self.ui.usage(response.get("usage") or {})
             self.session.data["status"] = "limit"
             self.session.save()
             self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可用 /continue 或补充指令继续；未自动重放任何操作。")

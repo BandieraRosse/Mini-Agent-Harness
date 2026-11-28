@@ -65,16 +65,25 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(agent.context_usage(),
                          (estimate_tokens([*agent.request_messages(), self.tools.schemas]), 256000))
 
-    def test_usage_is_shown_after_reply_and_before_tools(self):
-        response = completion('working', [call('a')])
+    def test_usage_is_shown_once_after_each_reply_and_its_tool_results(self):
+        response = completion('working', [call('a'), call('b')])
         response['usage'] = {'prompt_tokens': 100, 'completion_tokens': 20}
         agent = self.agent(response, completion('done'))
         observed = []
         self.ui.end_stream.side_effect = lambda: observed.append('reply')
         self.ui.usage.side_effect = lambda usage: observed.append(('usage', usage))
-        self.tools.execute.side_effect = lambda *args: observed.append('tool') or {'ok': True}
+        self.ui.result.side_effect = lambda result: observed.append('result')
         agent.run('work')
-        self.assertEqual(observed[:3], ['reply', ('usage', response['usage']), 'tool'])
+        self.assertEqual(observed, ['reply', 'result', 'result', ('usage', response['usage']),
+                                    'reply', ('usage', {})])
+
+    def test_usage_is_shown_when_tool_execution_is_interrupted(self):
+        response = completion(None, [call('a')])
+        response['usage'] = {'prompt_tokens': 100, 'completion_tokens': 20}
+        self.tools.execute.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.agent(response).run('work')
+        self.ui.usage.assert_called_once_with(response['usage'])
 
     def test_final_text_reaches_ui_while_request_is_still_streaming(self):
         agent = self.agent()

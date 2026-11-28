@@ -106,9 +106,9 @@ class UITests(unittest.TestCase):
         self.assertIn('75.0%', terminal.statistics())
         self.assertIn('192,000/256,000', terminal.statistics())
         text = ''.join(text for _, text in terminal.fragments())
-        self.assertEqual(text.count('本次调用:'), 2)
-        self.assertIn('reasoning 20', text)
-        self.assertIn('reasoning 0', text)
+        self.assertEqual(text.count('模型用量'), 2)
+        self.assertIn('输入 100（缓存 60） · 输出 30（推理 20）', text)
+        self.assertIn('输入 50（缓存 0） · 输出 10（推理 0）', text)
 
     def test_missing_usage_is_unknown_and_context_cannot_be_negative(self):
         terminal = Terminal(Redactor(), plain=True)
@@ -118,7 +118,8 @@ class UITests(unittest.TestCase):
             terminal.usage({'prompt_tokens': 12, 'completion_tokens': 5})
         self.assertIn('0.0%', terminal.statistics())
         self.assertIn('input 12+未知', terminal.statistics())
-        self.assertIn('缓存 input 未知', ''.join(text for _, text in terminal.fragments()))
+        self.assertIn('输入 12（缓存 未知） · 输出 5（推理 未知）',
+                      ''.join(text for _, text in terminal.fragments()))
 
     def test_message_spacing_in_live_and_restored_transcripts(self):
         terminal = Terminal(Redactor(), plain=True)

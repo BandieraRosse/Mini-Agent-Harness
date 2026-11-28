@@ -34,9 +34,11 @@
 
 搜索项是非空、单行字面文本。`queries` 中每项最多 4,096 字符。`include_glob` / `exclude_glob` 使用与 `find_files` 相同的 glob 规则，始终匹配工作区相对路径，排除优先。`context_lines` 为 0–5。模型侧 `matches` 按 `path` 分组，`lines` 和可选的 `context` 均使用 `[行号, 文本]`，同一页的重叠上下文只发送一次。`truncated_lines` 列出文本被缩短的行号。`files_only=true` 返回去重的 `files`，此时偏移计数匹配文件；默认模式计数匹配行。使用标准库搜索并支持取消，翻页仍会重新扫描。
 
+搜索已知文件或目录时，直接设置 `path` 缩小扫描范围。先用具体关键词、较小的 `limit` 和默认的 `context_lines=0` 定位，再用 `read_file` 查看需要的行。路径未知时可用 `files_only=true` 先定位文件。
+
 文本文件必须是 UTF-8（可有 BOM），单文件上限为 2 MiB；含 NUL 的二进制内容和无效 UTF-8 会被拒绝。搜索结果每行最多约 1,000 个字符，可用 `read_file` 查看完整行。搜索跳过的不可读、过大或非文本文件计入 `skipped_files`。
 
-发现文件时默认跳过 `.git`、`.miniagent`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、二进制扩展名和符号链接。每次发现最多检查 30,000 个目录项、10,000 个文件，达到上限返回 `scan_truncated: true`；此时应缩小 `path` 范围。分页期间若目录内容变化，结果顺序也可能变化。
+发现文件时默认跳过 `.git`、`.miniagent`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、二进制扩展名和符号链接。`find_files` 和 `search_text` 遇到受保护的子路径时会跳过该项并继续扫描。显式指定受保护的 `path` 会返回 `PATH_DENIED`。每次发现最多检查 30,000 个目录项、10,000 个文件，达到上限返回 `scan_truncated: true`；此时应缩小 `path` 范围。分页期间若目录内容变化，结果顺序也可能变化。
 
 ## 文件修改
 

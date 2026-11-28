@@ -84,8 +84,10 @@ def main(argv=None):
         if args.list_sessions:
             show_sessions(ui, session)
             return 0
-        ui.print(f"MiniAgent {__version__} · {config.provider}/{config.model}", "36")
-        ui.notice(f"目录: {workspace} | 权限: {ui.approval} | 保存: {'关闭' if args.no_save else '开启'}")
+        def update_header():
+            ui.set_header(workspace, config.provider, config.model, save=not args.no_save)
+
+        update_header()
         ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · / 查看命令")
         selected = None
         interactive = not (args.task or args.prompt)
@@ -99,6 +101,7 @@ def main(argv=None):
                 preferences.save(selected)
                 config = selected
                 session.data.update(provider=config.provider, model=config.model)
+                update_header()
         fixed = fixed_messages(workspace)
         redact = Redactor()
         key = None
@@ -168,6 +171,7 @@ def main(argv=None):
                     client = make_client(config)
                     agent.client = client
                     session.data.update(provider=config.provider, model=config.model)
+                    update_header()
             except (APIError, ValueError, OSError, EOFError) as error:
                 ui.error(str(error))
 
@@ -282,6 +286,7 @@ def main(argv=None):
                                 session.close()
                                 session = Session(workspace, config.provider, config.model, save=not args.no_save, redact=redact)
                                 agent.client, agent.session, agent.tools = client, session, registry
+                                update_header()
                                 registry.bind_session(session)
                                 known_models[:] = default_models(config)
                                 ui.clear_history()
@@ -305,6 +310,7 @@ def main(argv=None):
                         preferences.save(updated_config)
                         config, client = updated_config, updated_client
                         agent.client = client
+                        update_header()
                         if config.model not in known_models:
                             known_models.append(config.model)
                         session.data.update(provider=config.provider, model=config.model)

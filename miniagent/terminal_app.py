@@ -1,6 +1,7 @@
 """One persistent renderer; transcript scrolling never owns keyboard focus."""
 import asyncio
 import threading
+from time import monotonic
 
 from prompt_toolkit import Application
 from prompt_toolkit.buffer import Buffer
@@ -39,7 +40,7 @@ class UnifiedApplication(Application):
             return
         while True:
             await asyncio.sleep(interval)
-            self.refresh_jobs()
+            self.refresh_status()
             rendered_size = self.renderer._last_size
             if rendered_size is not None and self.output.get_size() != rendered_size:
                 self._on_resize()
@@ -463,9 +464,29 @@ def build_app(terminal, styles):
                          height=lambda: Dimension(max=max(1, app.output.get_size().rows // 2)),
                          dont_extend_height=True, wrap_lines=False, right_margins=[ScrollbarMargin()])
 
+    rendered_seconds = None
+
+    def elapsed_seconds():
+        started_at = terminal._action_started_at
+        if started_at is None or not terminal._busy or terminal._approval is not None:
+            return None
+        return int(monotonic() - started_at)
+
+    def refresh_status():
+        terminal.refresh_jobs()
+        if rendered_seconds is not None:
+            seconds = elapsed_seconds()
+            if seconds is not None and seconds != rendered_seconds:
+                app.invalidate()
+
     def footer():
-        if selected_text():
-            return f' 已选中 {len(selected_text())} 字符 · Ctrl+C 复制并取消选择 · Esc 取消选择 · PgUp/PgDn 跨页'
+        nonlocal rendered_seconds
+        rendered_seconds = None
+        selected = selected_text()
+        if selected:
+            return f' 已选中 {len(selected)} 字符 · Ctrl+C 复制并取消选择 · Esc 取消选择 · PgUp/PgDn 跨页'
+        if choosing():
+            return ' ↑↓ 选择 · PgUp/PgDn 翻页 · 滚轮滚动 · Enter 确认 · Esc 取消'
         if terminal._stopping:
             state = '正在停止…'
         elif terminal._approval:
@@ -474,8 +495,9 @@ def build_app(terminal, styles):
             state = '正在执行工具' if terminal.current_tool else '正在请求模型'
         else:
             state = '等待输入'
-        if choosing():
-            return ' ↑↓ 选择 · PgUp/PgDn 翻页 · 滚轮滚动 · Enter 确认 · Esc 取消'
+        rendered_seconds = elapsed_seconds()
+        if rendered_seconds is not None:
+            state += f' · {rendered_seconds}s'
         cancel_hint = ('Ctrl+C / Esc 中断' if terminal._busy else
                        'Ctrl+C / Esc 取消' if terminal._request and terminal._request['kind'] != 'read' else
                        'Ctrl+C 清空输入' if buffer.text else 'Ctrl+C 退出')
@@ -484,6 +506,9 @@ def build_app(terminal, styles):
         return f' {state}{queued}{follow_hint} · {cancel_hint} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
     root = FloatContainer(HSplit([
+        ConditionalContainer(Window(FormattedTextControl(terminal.header), height=Dimension(max=4),
+                                    dont_extend_height=True, wrap_lines=True),
+                             filter=Condition(lambda: terminal._header is not None)),
         body,
         ConditionalContainer(Window(FormattedTextControl(
             lambda: terminal._safe((terminal._request or {}).get('label', ''))), height=1), filter=choosing),
@@ -498,7 +523,7 @@ def build_app(terminal, styles):
                       min_redraw_interval=0.03,
                       input=terminal.editor.app.input, output=terminal.editor.app.output)
 
-    app.refresh_jobs = terminal.refresh_jobs
+    app.refresh_status = refresh_status
     terminal._input_buffer = buffer
     app.transcript_window = body
     app.composer_window = composer
