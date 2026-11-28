@@ -4,7 +4,7 @@
 
 工具定义来自 `miniagent/tools.py` 的 `SCHEMAS`，使用 Chat Completions function calling 格式。所有调用通过 `ToolRegistry.execute(name, arguments)` 返回 JSON 对象；`ok: false` 表示失败，细节来自 `error` 或命令的 `output`、`exit_code`。参数拼写、类型、范围错误也返回工具结果，Agent 可以据此修正调用。
 
-失败结果统一包含 `error_code`、`error`、`retryable`、`next_action`。`retryable` 指能否原样重试；当前统一为 `false`，不影响修正参数、重新读取文件或排查失败后继续工作。保留 `denied`、`declined`、`partial_write`、`uncertain` 等原字段以便兼容。
+归档的失败结果包含 `error_code`、`error`、`retryable`、`next_action`。模型侧的普通命令失败通过 `error_code`、退出码和输出表达。`retryable` 指能否原样重试，当前统一为 `false`，仍可修正参数、重新读取文件或排查失败后继续工作。归档保留 `denied`、`declined`、`partial_write`、`uncertain` 等原字段。
 
 | 错误码 | 恢复方式 |
 | --- | --- |
@@ -101,26 +101,28 @@
 
 | 工具及参数 | 行为 |
 | --- | --- |
-| `run_command(command, cwd=".", timeout=600, background=false, yield_time_ms=10000, max_output_bytes=16384, purpose="task", output_mode="page")` | 等待完成或达到 `yield_time_ms`，未完成时返回 `job_id`。`background=true` 等价于本次等待为 0。`timeout` 独立限制进程的总运行时间，范围为大于 0 且不超过 86,400 秒。 |
-| `poll_command(job_id, offset=0, wait_ms=1000, max_output_bytes=16384, output_mode="page", wait_for_completion=false)` | 查询已有任务。用 `wait_for_completion=true` 等终态或等待到期，即使中途有输出。默认页模式在有未读输出时立即返回。 |
+| `run_command(command, cwd=".", timeout=600, background=false, yield_time_ms=10000, max_output_bytes?, purpose="task", output_mode?)` | 等待完成或达到 `yield_time_ms`，未完成时返回 `job_id`。`background=true` 等价于本次等待为 0。`timeout` 独立限制进程的总运行时间，范围为大于 0 且不超过 86,400 秒。 |
+| `poll_command(job_id, offset?, wait_ms?, max_output_bytes?, output_mode?, wait_for_completion?)` | 只传 `job_id` 时最多等 30 秒，按返回时的状态选择日志预算和视图。显式传 `offset` 或 `output_mode` 时默认查看日志，可用 `wait_for_completion` 覆盖等待行为。 |
 | `cancel_command(job_id)` | 取消进程及其子进程。任务状态返回 `cancelled`，未完成的命令为 `ok: false`。 |
 
-结果包含 `output`、`exit_code`、`elapsed`、`timeout`、`remaining`、`cwd`、`job_id`、`status`、`complete`、`next_offset` 和截断标志。`elapsed` 为已运行秒数，`timeout` 为启动时设置的总运行时限，`remaining` 为距离该期限的剩余秒数（最少为 0，终态统一为 0）；轮询不会重置期限，终态耗时不再增长。运行中 `exit_code` 为 `null`；`status` 为 `running`、`completed`、`timed_out` 或 `cancelled`。非零退出码、超时和取消都会令 `ok` 为 `false`；超时错误明确说明总运行时限已到且进程树已终止。
+模型结果包含 `output`、`ok`、`complete`，终态带上可用的 `exit_code`。任务仍在运行或日志可继续读取时，模型收到 `job_id` 和适用的游标。普通失败带 `error_code`，超时、取消或捕获故障带额外诊断。终端和归档还保留 `elapsed`、`timeout`、`remaining`、`cwd`、`status` 等字段。`elapsed` 为已运行秒数，`timeout` 为启动时设置的总运行时限，`remaining` 为距离该期限的剩余秒数（最少为 0，终态统一为 0）。轮询不会重置期限，终态耗时不再增长。非零退出码、超时和取消都会令 `ok` 为 `false`。
 
 Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profile 并设置 UTF-8）；两者均不可用时才回退 cmd。POSIX 从 PATH 查找 `sh`，找不到时回退 `/bin/sh`，不依赖登录 Shell；这也允许使用 Termux 自己的解释器。实际可执行文件路径会传入模型的运行环境上下文。
 
-`yield_time_ms` 为 0–60,000 的整数毫秒，默认 10,000；`wait_ms` 为 0–300,000 的整数毫秒，默认 1,000。两者到期都不会终止进程，总运行期限由 `timeout` 独立控制。`max_output_bytes` 为 256–65,536，默认 16 KiB，限制本次 `output` 和 `output_tail` 的合计 UTF-8 字节数。等待可取消，轮询时取消会终止对应任务的进程树。
+`yield_time_ms` 为 0–60,000 的整数毫秒，默认 10,000。`wait_ms` 为 0–300,000 的整数毫秒，等待终态时默认 30,000，查看日志时默认 1,000。两者到期都不会终止进程，总运行期限由 `timeout` 独立控制。等待可取消，轮询时取消会终止对应任务的进程树。
 
-编译或测试可用 `output_mode="tail"` 读取最新结论。若 `complete: false`，用 `wait_for_completion=true`、`output_mode="tail"` 和合适的 `wait_ms` 等待终态，再检查 `ok` 和 `exit_code`。常规 `unittest` 验证使用 `-q`，需要逐项测试名称时使用 `-v`。
+`max_output_bytes` 限制本次 `output` 和 `output_tail` 合计的 UTF-8 字节数，可显式设为 256–65,536。省略时按返回时的任务状态确定预算。运行中默认给最新 **2 KiB**。成功终态默认给 **4 KiB**，长日志首尾各约 2 KiB。失败终态默认给 **8 KiB**，长日志约 2 KiB 开头和 6 KiB 尾部。预算以内的默认视图返回完整日志。显式指定输出视图保留该视图的含义，分页仍可读取其余已捕获内容。
 
-- `page` 是默认模式。用 `next_offset` 逐页读取保留的日志，非零 `offset` 仅用于此模式。收到终态后，按需读取剩余输出。
-- `head` 只返回开头。 `head_tail` 超出单次预算时分别在 `output`、`output_tail` 给出首尾，`next_offset` 仍紧跟开头页。
-- `tail` 在 `output` 返回最新片段，`offset` 是片段的实际起点。此时 `has_more: false` 只表示片段之后没有输出；要查看前面的日志可改用页模式。
+编译或测试若返回 `complete: false`，用 `poll_command(job_id)` 等待终态，再检查 `ok` 和 `exit_code`。需要调整等待上限时传 `wait_ms`。常规 `unittest` 验证使用 `-q`，需要逐项测试名称时使用 `-v`。
+
+- `page` 按 `next_offset` 逐页读取保留的日志。只要显式传 `offset`，包括 `0`，且未指定其他视图，就选用页模式。收到终态后，按需读取剩余输出。
+- `head` 只返回开头。`head_tail` 超出单次预算时分别在 `output`、`output_tail` 给出首尾，`next_offset` 仍紧跟开头页。
+- `tail` 在 `output` 返回最新片段。若报告 `truncated`，可传 `offset=0` 从开头分页。
 - 快照模式的轮询在有新输出或任务结束时提前返回。立即读取当前快照可用 `wait_ms=0`，等待终态可用 `wait_for_completion=true`。
 
 每个任务最多保留 1 MiB 脱敏输出。超出后保留约一半开头和一半滚动尾部，按完整 UTF-8 字符切分；不写额外日志文件。`total_bytes` 是累计产生的脱敏输出量，`captured_bytes` 是当前保留量，`dropped_bytes` 是已丢弃量。`head_end_offset` 和 `tail_start_offset` 描述保留边界，`omitted_range` 明确标记未保留的半开字节区间；它们不是连续拼接后的虚拟偏移。
 
-读取开头分页时，若发生捕获截断，会另附最新 `output_tail` 预览以及 `output_tail_offset` / `output_tail_end_offset`，使最终测试结论可见；尾部预览不会推进 `next_offset`。可使用 `tail_start_offset` 读取保留尾部，或用 `output_tail_end_offset` 等待之后的新输出。请求偏移落在丢弃区间时跳至当前尾部起点，返回 `skipped_range`，`offset` 为实际起点。滚动期间尾部起点可能变化，因此旧游标也可能触发显式跳过。绝对偏移超过 `total_bytes` 或切开保留的 UTF-8 字符会报 `INVALID_OFFSET`。
+读取开头分页时，若发生捕获截断，会另附最新 `output_tail`，尾部预览不会推进 `next_offset`。运行中返回的 `output_tail_end_offset` 可用于等待预览后的新输出。终端和归档还提供 `output_tail_offset` 和 `tail_start_offset`。请求偏移落在丢弃区间时跳至当前尾部起点，`skipped_range` 标记跳过的字节区间。滚动期间尾部起点可能变化，因此旧游标也可能触发显式跳过。绝对偏移超过 `total_bytes` 或切开保留的 UTF-8 字符会报 `INVALID_OFFSET`。
 
 `purpose` 只能为 `task` 或 `service`。默认 `task` 必须返回终态结果才能接受本轮最终答复，已经退出但尚未查询的任务也阻塞收尾。`service` 仅用于明确需要持续运行的服务器等，不能用于测试/构建以绕过等待；它不阻塞收尾，但仍受 timeout 和会话生命周期约束，退出时不会作为守护进程保留。
 

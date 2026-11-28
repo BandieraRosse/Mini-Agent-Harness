@@ -32,6 +32,34 @@ def _group_matches(matches):
     return groups
 
 
+def _command_observation(result):
+    if "complete" not in result:
+        return result
+    running = not result["complete"]
+    has_more = result.get("has_more")
+    truncated = result.get("truncated")
+    keys = ["ok", "complete", "exit_code", "output", "output_tail", "error_code"]
+    if result.get("error_code") not in (None, "COMMAND_FAILED"):
+        keys.extend(("error", "next_action", "uncertain", "interrupted", "denied", "declined"))
+    if result.get("status") in ("timed_out", "cancelled"):
+        keys.append("status")
+    if result.get("status") == "timed_out":
+        keys.append("timeout")
+    if running or has_more or truncated or result.get("skipped_range"):
+        keys.append("job_id")
+    if running and result.get("purpose") == "service":
+        keys.append("purpose")
+    if running or has_more:
+        keys.append("next_offset")
+    if running and "output_tail" in result:
+        keys.append("output_tail_end_offset")
+    if has_more:
+        keys.append("has_more")
+    if truncated:
+        keys.extend(("truncated", "omitted_range", "skipped_range"))
+    return {key: result[key] for key in keys if key in result and result[key] is not None}
+
+
 def model_observation(message, name):
     """Project the local observation onto the fields needed by the model."""
     if name not in EDIT_TOOLS | COMMAND_TOOLS | DISCOVERY_TOOLS:
@@ -40,17 +68,15 @@ def model_observation(message, name):
         result = json.loads(message["content"])
     except ValueError:
         return message
-    if not isinstance(result, dict) or result.get("ok") is not True:
+    if not isinstance(result, dict):
         return message
-    if name in EDIT_TOOLS:
+    if name in COMMAND_TOOLS:
+        result = _command_observation(result)
+    elif result.get("ok") is not True:
+        return message
+    elif name in EDIT_TOOLS:
         result.pop("diff", None)
         result.pop("diff_truncated", None)
-    elif name in COMMAND_TOOLS:
-        if not result.get("output_limit_reached"):
-            for key in ("captured_bytes", "head_end_offset", "tail_start_offset", "dropped_bytes", "output_limit_reached"):
-                result.pop(key, None)
-        if name == "poll_command":
-            result.pop("cwd", None)
     else:
         if name == "search_text" and "matches" in result:
             try:
@@ -89,7 +115,8 @@ def preview_result(message, limit):
             "exit_code", "status", "complete", "job_id", "purpose",
             "elapsed", "timeout", "remaining",
             "partial_write", "applied_files", "uncertain", "interrupted", "denied", "declined", "next_offset",
-            "has_more", "output_mode", "next_column", "truncated", "scan_truncated", "skipped_files",
+            "has_more", "output_mode", "omitted_range", "skipped_range", "output_tail_end_offset",
+            "next_column", "truncated", "scan_truncated", "skipped_files",
             "skipped_directories")
     result = {key: value[key] for key in keep if isinstance(value, dict) and key in value}
     result.update(result_ref=message["tool_call_id"], context_truncated=True,

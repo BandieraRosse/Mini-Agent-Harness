@@ -50,14 +50,14 @@ class ProcessManagerTests(unittest.TestCase):
         self.approvals.append((kind, details))
         return True
 
-    def wait_for(self, job_id, predicate, limit=5):
+    def wait_for(self, job_id, predicate, limit=5, *, output_mode="page"):
         deadline = time.monotonic() + limit
         while time.monotonic() < deadline:
-            result = self.manager.poll(job_id)
+            result = self.manager.poll(job_id, output_mode=output_mode)
             if predicate(result):
                 return result
             time.sleep(0.02)
-        self.fail(f"Job did not reach expected state: {self.manager.poll(job_id)}")
+        self.fail(f"Job did not reach expected state: {self.manager.display_status(job_id)}")
 
     def test_foreground_output_exit_code_and_cwd(self):
         (self.workspace / "nested").mkdir()
@@ -76,13 +76,16 @@ class ProcessManagerTests(unittest.TestCase):
 
     def test_output_paging_preserves_unicode(self):
         expected = "你好🙂" * 6000
+        page_bytes = 16 * 1024
         result = self.manager.run(python_command(
-            "import sys;sys.stdout.buffer.write(('你好🙂'*6000).encode('utf-8'))"))
+            "import sys;sys.stdout.buffer.write(('你好🙂'*6000).encode('utf-8'))"),
+            output_mode="page", max_output_bytes=page_bytes)
         self.assertTrue(result["has_more"])
+        self.assertGreater(len(result["output"].encode()), 4 * 1024)
         pages = [result["output"]]
         while result["has_more"]:
-            result = self.manager.poll(result["job_id"], result["next_offset"])
-            self.assertLessEqual(len(result["output"].encode()), processes.PAGE_BYTES)
+            result = self.manager.poll(result["job_id"], result["next_offset"], max_output_bytes=page_bytes)
+            self.assertLessEqual(len(result["output"].encode()), page_bytes)
             pages.append(result["output"])
         self.assertEqual("".join(pages), expected)
         self.assertFalse(result["truncated"])
@@ -90,11 +93,10 @@ class ProcessManagerTests(unittest.TestCase):
     def test_wait_for_completion_returns_tail_without_paging_and_keeps_full_log(self):
         payload = ("你好🙂" * 120) + "\nVERDICT\n"
         initial = self.manager.run(python_command(
-            f"import sys,time;sys.stdout.buffer.write(b'HEADER\\n');sys.stdout.buffer.flush();time.sleep(.15);"
-            f"sys.stdout.buffer.write({payload.encode()!r});sys.exit(7)"), yield_time_ms=0)
+            "import sys,time;sys.stdout.buffer.write(b'HEADER\\n');sys.stdout.buffer.flush();time.sleep(.15);"
+            "sys.stdout.buffer.write((('你好🙂'*120)+'\\nVERDICT\\n').encode());sys.exit(7)"), yield_time_ms=0)
         job_id = initial["job_id"]
-        final = self.manager.poll(job_id, wait_ms=10_000, output_mode="tail",
-                                  wait_for_completion=True, max_output_bytes=256)
+        final = self.manager.poll(job_id, output_mode="tail", wait_for_completion=True, max_output_bytes=256)
         self.assertTrue(final["complete"])
         self.assertEqual(final["exit_code"], 7)
         self.assertEqual(final["error_code"], "COMMAND_FAILED")
@@ -113,6 +115,31 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertGreater(len(head["output"]), len(both["output"]))
         page = self.manager.poll(job_id, offset=head["next_offset"])
         self.assertEqual((head["output"] + page["output"]).encode(), expected)
+
+    def test_default_poll_waits_past_already_read_output(self):
+        started = self.manager.run(python_command(
+            "from pathlib import Path;import time;print('HEADER');print('x'*20000);print('ready',flush=True);"
+            "\nwhile not Path('finish').exists(): time.sleep(.01)\nprint('done')"), yield_time_ms=0)
+        job_id = started["job_id"]
+        ready = self.wait_for(job_id, lambda result: "ready" in result["output"], output_mode="tail")
+        self.assertFalse(ready["complete"])
+        live = self.manager.poll(job_id, wait_ms=0)
+        self.assertEqual(live["output"], ready["output"])
+        self.assertEqual(len(live["output"].encode()), 2 * 1024)
+        self.assertTrue(live["truncated"])
+        self.assertTrue(self.manager.poll(job_id, offset=0)["output"].startswith("HEADER"))
+        timer = threading.Timer(.1, lambda: (self.workspace / "finish").touch())
+        timer.start()
+        try:
+            final = self.manager.poll(job_id)
+        finally:
+            timer.join()
+        self.assertTrue(final["complete"])
+        self.assertEqual(final["exit_code"], 0)
+        self.assertTrue(final["output"].startswith("HEADER"))
+        self.assertIn("done", final["output_tail"])
+        self.assertEqual(len(final["output"].encode()), 2 * 1024)
+        self.assertEqual(len(final["output_tail"].encode()), 2 * 1024)
 
     def test_default_python_encoding_handles_chinese(self):
         result = self.manager.run(python_command("print('中文输出🙂')"))
@@ -134,7 +161,7 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertTrue(result["output_limit_reached"])
         self.assertEqual(result["captured_bytes"], processes.MAX_CAPTURE_BYTES)
         self.assertEqual(result["dropped_bytes"], 2000000 - processes.MAX_CAPTURE_BYTES)
-        self.assertLessEqual(len(result["output"]), processes.PAGE_BYTES)
+        self.assertLessEqual(len(result["output"] + result["output_tail"]), 4 * 1024)
         self.assertTrue(result["output_tail"].endswith("DONE"))
         self.assertEqual(result["total_bytes"], 2000000)
         omitted = result["omitted_range"]
@@ -155,7 +182,7 @@ class ProcessManagerTests(unittest.TestCase):
         expected = "HEADER\n" + "你好🙂" * 300 + self.secret + "FINAL"
         with mock.patch.object(processes, "MAX_CAPTURE_BYTES", 512):
             self.manager._append(job, expected)
-            first = self.manager.poll(job.job_id, max_output_bytes=256)
+            first = self.manager.poll(job.job_id, offset=0, max_output_bytes=256)
             self.assertTrue(first["output"].startswith("HEADER"))
             self.assertTrue(first["output_tail"].endswith("[REDACTED]FINAL"))
             old_cursor = first["tail_start_offset"]
@@ -164,7 +191,7 @@ class ProcessManagerTests(unittest.TestCase):
             self.assertIn("skipped_range", result)
             source = (self.manager._safe(expected) + "世界🙂" * 100 + "LATEST").encode()
             self.assertEqual(source[result["offset"]:result["next_offset"]].decode(), result["output"])
-            head = self.manager.poll(job.job_id, max_output_bytes=256)
+            head = self.manager.poll(job.job_id, offset=0, max_output_bytes=256)
             self.assertLessEqual(len(head["output"].encode()) + len(head["output_tail"].encode()), 256)
             self.assertLessEqual(head["captured_bytes"], 512)
             self.assertEqual(head["total_bytes"], len(source))
@@ -310,7 +337,7 @@ class ProcessManagerTests(unittest.TestCase):
         source = (f"import sys,time;secret={self.secret!r};"
                   "sys.stdout.write('A'*4090+secret[:4]);sys.stdout.flush();time.sleep(.05);"
                   "sys.stdout.write(secret[4:]+'!');sys.stdout.flush()")
-        result = self.manager.run(python_command(source))
+        result = self.manager.run(python_command(source), max_output_bytes=8192)
         self.assertTrue(result["ok"])
         self.assertEqual(result["output"], "A" * 4090 + "[REDACTED]!")
         self.assertNotIn(self.secret, json.dumps(result))

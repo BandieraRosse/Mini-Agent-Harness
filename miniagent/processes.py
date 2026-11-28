@@ -25,7 +25,9 @@ from .tool_errors import tool_failure
 
 
 MAX_CAPTURE_BYTES = 1024 * 1024
-PAGE_BYTES = 16 * 1024
+RUNNING_OUTPUT_BYTES = 2 * 1024
+SUCCESS_OUTPUT_BYTES = 4 * 1024
+FAILURE_OUTPUT_BYTES = 8 * 1024
 MAX_JOBS = 32
 
 
@@ -202,9 +204,10 @@ class ProcessManager:
         return tool_failure(code, self._safe(message), **extra)
 
     @staticmethod
-    def _output_options(wait_ms: int, max_output_bytes: int, max_wait_ms: int = 60_000) -> bool:
+    def _output_options(wait_ms: int, max_output_bytes: int | None, max_wait_ms: int = 60_000) -> bool:
         return (type(wait_ms) is int and 0 <= wait_ms <= max_wait_ms
-                and type(max_output_bytes) is int and 256 <= max_output_bytes <= 65_536)
+                and (max_output_bytes is None
+                     or type(max_output_bytes) is int and 256 <= max_output_bytes <= 65_536))
 
     def _wait(self, job: _Job, wait_ms: int, offset: int | None = None) -> None:
         deadline = time.monotonic() + wait_ms / 1000
@@ -267,8 +270,8 @@ class ProcessManager:
 
     def run(self, command: str, cwd: str = ".", timeout: float = 600,
             background: bool = False, yield_time_ms: int = 10_000,
-            max_output_bytes: int = PAGE_BYTES, purpose: str = "task",
-            output_mode: str = "page") -> dict:
+            max_output_bytes: int | None = None, purpose: str = "task",
+            output_mode: str | None = None) -> dict:
         cancel_event = getattr(self, "cancel_event", None)
         if cancel_event is not None and cancel_event.is_set():
             raise KeyboardInterrupt()
@@ -276,7 +279,7 @@ class ProcessManager:
             return self._error("This process manager has been closed.", "EXECUTION_FAILED")
         if purpose not in ("task", "service"):
             return self._error("purpose must be task or service.")
-        if output_mode not in ("page", "head", "tail", "head_tail"):
+        if output_mode not in (None, "page", "head", "tail", "head_tail"):
             return self._error("output_mode must be page, head, tail or head_tail.")
         if not self._output_options(yield_time_ms, max_output_bytes):
             return self._error("yield_time_ms must be 0..60000 and max_output_bytes must be 256..65536 integers.")
@@ -449,12 +452,22 @@ class ProcessManager:
                 job.done.set()
                 job.changed.notify_all()
 
-    def _result(self, job: _Job, offset: int, max_output_bytes: int = PAGE_BYTES,
-                output_mode: str = "page") -> dict:
+    def _result(self, job: _Job, offset: int, max_output_bytes: int | None = None,
+                output_mode: str | None = None) -> dict:
         with job.lock:
             size = job.total_bytes
             if offset > size:
                 return self._error("offset exceeds the output; use next_offset from a previous result.", "INVALID_OFFSET", job_id=job.job_id)
+            complete = job.done.is_set()
+            status = (job.reason or "completed") if complete else "running"
+            code = job.process.returncode if complete else None
+            ok = job.capture_error is None and status not in {"timed_out", "cancelled"} and code in (None, 0)
+            if max_output_bytes is None:
+                max_output_bytes = RUNNING_OUTPUT_BYTES
+                if complete:
+                    max_output_bytes = SUCCESS_OUTPUT_BYTES if ok else FAILURE_OUTPUT_BYTES
+            if output_mode is None:
+                output_mode = "head_tail" if complete else "tail"
             head_end, tail_start = len(job.output), size - len(job.tail)
             requested_offset = offset
             tail_preview = output_mode == "head_tail" and size > max_output_bytes
@@ -470,14 +483,13 @@ class ProcessManager:
                 if local < len(segment) and segment[local] & 0xC0 == 0x80:
                     return self._error("offset splits a UTF-8 character; use next_offset from a previous result.", "INVALID_OFFSET", job_id=job.job_id)
                 tail_preview |= output_mode == "page" and bool(job.dropped_bytes and offset < head_end)
-                page_budget = max_output_bytes // 2 if tail_preview else max_output_bytes
+                page_budget = max_output_bytes
+                if tail_preview:
+                    page_budget //= 4 if output_mode == "head_tail" and not ok else 2
                 text = bytes(segment[local:local + page_budget]).decode("utf-8", errors="ignore")
             end = offset + len(text.encode("utf-8"))
-            complete = job.done.is_set()
-            status = (job.reason or "completed") if complete else "running"
-            code = job.process.returncode if complete else None
             elapsed = (job.ended if job.ended is not None else time.monotonic()) - job.started
-            result = {"ok": job.capture_error is None and status not in {"timed_out", "cancelled"} and (code in (None, 0)),
+            result = {"ok": ok,
                       "job_id": job.job_id, "status": status, "complete": complete, "purpose": job.purpose,
                       "output": self._safe(text), "exit_code": code,
                       "elapsed": round(elapsed, 3), "timeout": job.timeout,
@@ -512,22 +524,31 @@ class ProcessManager:
                 result.update(self._error(f"Command exited with code {code}.", "COMMAND_FAILED"))
             return result
 
-    def poll(self, job_id: str, offset: int = 0, wait_ms: int = 1000,
-             max_output_bytes: int = PAGE_BYTES, output_mode: str = "page",
-             wait_for_completion: bool = False) -> dict:
+    def poll(self, job_id: str, offset: int | None = None, wait_ms: int | None = None,
+             max_output_bytes: int | None = None, output_mode: str | None = None,
+             wait_for_completion: bool | None = None) -> dict:
         if not isinstance(job_id, str) or job_id not in self._jobs:
             return self._error("Unknown job ID in this run. Its previous outcome is uncertain; the command has not been replayed.", "UNKNOWN_JOB", uncertain=True)
+        # Explicit cursors and views keep their streaming behavior by default.
+        if wait_for_completion is None:
+            wait_for_completion = offset is None and output_mode is None
+        if output_mode is None and (offset is not None or not wait_for_completion):
+            output_mode = "page"
+        if offset is None:
+            offset = 0
+        if wait_ms is None:
+            wait_ms = 30_000 if wait_for_completion else 1000
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             return self._error("offset must be a nonnegative byte offset.", "INVALID_OFFSET")
         if not self._output_options(wait_ms, max_output_bytes, max_wait_ms=300_000):
             return self._error("wait_ms must be 0..300000 and max_output_bytes must be 256..65536 integers.")
-        if output_mode not in ("page", "head", "tail", "head_tail") or type(wait_for_completion) is not bool:
+        if output_mode not in (None, "page", "head", "tail", "head_tail") or type(wait_for_completion) is not bool:
             return self._error("Use output_mode page, head, tail or head_tail and a boolean wait_for_completion.")
         if output_mode != "page" and offset:
             return self._error("A nonzero offset requires output_mode=page.", "INVALID_OFFSET")
         job = self._jobs[job_id]
         if output_mode == "page":
-            initial = self._result(job, offset, max_output_bytes)
+            initial = self._result(job, offset, max_output_bytes, output_mode)
             if initial.get("error_code") == "INVALID_OFFSET":
                 return initial
             wait_offset = offset
@@ -537,8 +558,8 @@ class ProcessManager:
         self._wait(job, wait_ms, None if wait_for_completion else wait_offset)
         return self._observe(job, offset, max_output_bytes, output_mode)
 
-    def _observe(self, job: _Job, offset: int, max_output_bytes: int = PAGE_BYTES,
-                 output_mode: str = "page") -> dict:
+    def _observe(self, job: _Job, offset: int, max_output_bytes: int | None = None,
+                 output_mode: str | None = None) -> dict:
         result = self._result(job, offset, max_output_bytes, output_mode)
         if result.get("complete"):
             job.observed_complete = True
@@ -547,7 +568,7 @@ class ProcessManager:
     def completion_blockers(self) -> list[dict]:
         """Terminal state must have been returned by a tool, not merely reached."""
         return [{"job_id": job.job_id, "status": "running" if not job.done.is_set() else "unobserved",
-                 "next_action": "Poll with wait_for_completion=true and output_mode=tail to observe the exit code."}
+                 "next_action": "Call poll_command with this job_id to observe the exit code."}
                 for job in self._jobs.values() if job.purpose == "task" and not job.observed_complete]
 
     def display_status(self, job_id: str) -> dict:

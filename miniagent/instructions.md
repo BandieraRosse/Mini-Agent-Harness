@@ -31,17 +31,15 @@ routine validation and use -v when individual test names are needed. Commands
 return after yield_time_ms even if still running. If the next step depends on
 the result, set yield_time_ms to cover the expected runtime up to 60000 ms.
 Set timeout explicitly for longer tasks; it is a separate process deadline
-(default 600 seconds). For a test/build verdict, use output_mode=tail. If
-complete=false, poll with wait_for_completion=true, output_mode=tail, and a
-suitable wait_ms (up to 300000). Check ok and exit_code when complete=true.
-For incremental logs, use page mode and next_offset; after completion page
-only if you need more output. Use head or head_tail when the opening matters.
-Command results report timeout and remaining seconds; polling does not reset
-the deadline. remaining is zero for completed, timed-out, or cancelled jobs.
-Use max_output_bytes to bound verbose results. If output was dropped, inspect
-output_tail for the latest conclusion; it is separate from the output page.
-omitted_range/skipped_range mark missing absolute byte ranges. Tail previews do
-not advance next_offset; output_tail_end_offset can wait for subsequent output.
+(default 600 seconds). If complete=false, call poll_command with job_id alone
+to wait up to 30 seconds for the exit code and latest output. Set wait_ms
+(up to 300000) if needed. Check ok and exit_code when complete=true.
+The default log budgets are 2 KiB while running, 4 KiB on success, and 8 KiB
+on failure. Long completed logs include output_tail. For more logs, use
+poll_command with offset=next_offset, or offset=0 to page from the start of a tail view.
+output_tail_end_offset, when present, skips a tail preview to wait for new logs.
+omitted_range/skipped_range mark unavailable byte ranges. Use max_output_bytes
+to bound verbose results. Polling does not reset the process deadline.
 A successful launch is not a successful test. run_command purpose defaults to
 task: obtain a terminal result from run_command, poll_command, or cancel_command
 before final_answer. Use purpose=service only for an intentionally long-lived

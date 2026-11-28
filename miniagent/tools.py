@@ -55,7 +55,9 @@ def _string(description: str) -> dict:
 
 
 OUTPUT_MODE = {"type": "string", "enum": ["page", "head", "tail", "head_tail"],
-               "description": "Default page. Use tail for the latest output or head_tail for both ends."}
+               "description": "Choose a log view. Use page with offset to read retained output in order."}
+OUTPUT_BUDGET = {"type": "integer", "minimum": 256, "maximum": 65536,
+                 "description": "Combined UTF-8 log budget. Defaults to 2048 running, 4096 on success, 8192 on failure."}
 
 
 SCHEMAS = [
@@ -101,20 +103,20 @@ SCHEMAS = [
     _schema("apply_patch", "Edit existing files using unique exact context, without line numbers: *** Begin Patch, *** Update File: path, @@, space/minus/plus lines, *** End Patch. Strict unified diff also supported. All files are preflighted; ambiguous context fails. Use create_file for new files.",
             {"patch": _string("Context patch (preferred) or strict unified diff; no renames/additions/deletions")},
             ["patch"]),
-    _schema("run_command", "Run an approved shell command with user permissions. Returns when complete or yield_time_ms elapses. Check exit_code when complete=true; poll for completion when complete=false.",
+    _schema("run_command", "Run a shell command. Shows recent output while running and both ends of long completed logs. If complete=false, pass job_id to poll_command.",
             {"command": _string("Shell command"), "cwd": _string("Workspace-relative directory, default '.'"),
              "timeout": {"type": "number", "minimum": 0, "maximum": 86400, "description": "Total process lifetime in positive seconds, default 600; termination deadline is not extended by polling. Set explicitly for long tasks"},
              "background": {"type": "boolean", "description": "Compatibility shortcut for yield_time_ms=0"},
              "purpose": {"type": "string", "enum": ["task", "service"], "description": "Default task: completion must be observed before final answer. service: intentional long-lived server, never tests/builds; stops when MiniAgent exits."},
              "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "Wait before returning, default 10000; separate from process timeout"},
              "output_mode": OUTPUT_MODE,
-             "max_output_bytes": {"type": "integer", "minimum": 256, "maximum": 65536, "description": "Combined UTF-8 budget for output and output_tail, default 16384"}}, ["command"]),
-    _schema("poll_command", "Wait for a job or page its output using next_offset. For a test/build verdict, wait for completion with output_mode=tail.",
-            {"job_id": _string("ID from run_command"), "offset": {"type": "integer", "minimum": 0, "description": "Absolute byte offset in page mode"},
-             "wait_ms": {"type": "integer", "minimum": 0, "maximum": 300000, "description": "Default 1000; returns early on output unless waiting for completion"},
-             "wait_for_completion": {"type": "boolean", "description": "Wait for terminal state or wait_ms even if output arrives. Default false"},
+             "max_output_bytes": OUTPUT_BUDGET}, ["command"]),
+    _schema("poll_command", "Pass job_id alone to wait up to 30 seconds for completion. Long completed logs show both ends. Specify offset or output_mode to read logs instead.",
+            {"job_id": _string("ID from run_command"), "offset": {"type": "integer", "minimum": 0, "description": "Absolute byte offset for paging, usually next_offset"},
+             "wait_ms": {"type": "integer", "minimum": 0, "maximum": 300000, "description": "Wait limit. Defaults to 30000 for completion, 1000 for logs; 0 returns immediately"},
+             "wait_for_completion": {"type": "boolean", "description": "Override whether to keep waiting after output arrives"},
              "output_mode": OUTPUT_MODE,
-             "max_output_bytes": {"type": "integer", "minimum": 256, "maximum": 65536}}, ["job_id"]),
+             "max_output_bytes": OUTPUT_BUDGET}, ["job_id"]),
     _schema("cancel_command", "Cancel a known running job and its child processes.",
             {"job_id": _string("ID from run_command")}, ["job_id"]),
 ]
@@ -774,8 +776,8 @@ class ToolRegistry:
         return self._commit(changes)
 
     def _run_command(self, command: str, cwd: str = ".", timeout: float = 600, background: bool = False,
-                     yield_time_ms: int = 10_000, max_output_bytes: int = 16_384, purpose: str = "task",
-                     output_mode: str = "page") -> dict:
+                     yield_time_ms: int = 10_000, max_output_bytes: int | None = None, purpose: str = "task",
+                     output_mode: str | None = None) -> dict:
         if not command.strip():
             raise ToolError("command must not be empty.")
         self._path(cwd, directory=True)
@@ -786,9 +788,9 @@ class ToolRegistry:
     def completion_blockers(self) -> list[dict]:
         return self.process_manager.completion_blockers()
 
-    def _poll_command(self, job_id: str, offset: int = 0, wait_ms: int = 1000,
-                      max_output_bytes: int = 16_384, output_mode: str = "page",
-                      wait_for_completion: bool = False) -> dict:
+    def _poll_command(self, job_id: str, offset: int | None = None, wait_ms: int | None = None,
+                      max_output_bytes: int | None = None, output_mode: str | None = None,
+                      wait_for_completion: bool | None = None) -> dict:
         return self.process_manager.poll(job_id, offset=offset, wait_ms=wait_ms, max_output_bytes=max_output_bytes,
                                          output_mode=output_mode, wait_for_completion=wait_for_completion)
 
