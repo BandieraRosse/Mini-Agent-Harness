@@ -26,7 +26,7 @@ class TurnLifecycleTests(unittest.TestCase):
         self.addCleanup(self.manager.close)
         self.tools = ToolRegistry(self.root, self.manager, lambda *args: True, lambda value: value)
         self.session = Session(self.root, "custom", "fake", save=False)
-        self.ui = Mock(take_pending_inputs=Mock(return_value=[]))
+        self.ui = Mock(take_pending_inputs=Mock(return_value=[]), has_pending_inputs=Mock(return_value=False))
 
     def agent(self, *responses, **kwargs):
         return Agent(ScriptedClient(responses), self.session, self.tools, [], self.ui, **kwargs)
@@ -71,17 +71,58 @@ class TurnLifecycleTests(unittest.TestCase):
     def test_untagged_text_never_silently_finishes(self):
         untagged = completion("I will inspect the files")
         untagged["choices"][0]["message"].pop("phase")
-        agent = self.agent(untagged, untagged, untagged)
+        retry = completion("I still need to inspect the files")
+        retry["choices"][0]["message"].pop("phase")
+        agent = self.agent(untagged, retry)
         self.assertFalse(agent.run("work"))
+        self.assertEqual(len(agent.client.requests), 2)
         self.assertEqual(self.session.data["status"], "stalled")
-        self.ui.stream.assert_not_called()
+        self.assertEqual([entry.args[0] for entry in self.ui.stream.call_args_list],
+                         ["I will inspect the files", "I still need to inspect the files"])
+        self.assertTrue(self.session.messages[-1]["phase_missing"])
 
-    def test_untagged_draft_repair_displays_answer_only_once(self):
+    def test_untagged_reply_repair_displays_answer_only_once(self):
         draft = completion('Same answer')
         draft['choices'][0]['message'].pop('phase')
-        self.assertTrue(self.agent(draft, completion('[final_answer] Same answer')).run('answer'))
+        agent = self.agent(draft, completion('[final_answer] Same answer'))
+        self.assertTrue(agent.run('answer'))
         self.assertEqual(''.join(c.args[0] for c in self.ui.stream.call_args_list), 'Same answer')
         self.assertTrue(self.session.messages[1]['phase_missing'])
+        self.assertTrue(self.session.messages[-1]['phase_confirmation'])
+        self.assertEqual(self.session.messages[-1]['phase'], 'final_answer')
+
+    def test_followup_during_untagged_reply_goes_directly_to_next_request(self):
+        draft = completion('C and Vulkan project advice')
+        draft['choices'][0]['message'].pop('phase')
+        agent = self.agent(draft, completion('[final_answer] Windows and PowerShell advice'))
+        self.ui.take_pending_inputs.side_effect = [[], ['面向 Windows，用 PowerShell'], [], []]
+        self.assertTrue(agent.run('大型 C 和 Vulkan 项目'))
+        self.assertEqual(len(agent.client.requests), 2)
+        prior, reminder, followup = agent.client.requests[1]['messages'][-3:]
+        self.assertEqual(prior['content'], 'C and Vulkan project advice')
+        self.assertTrue(prior['phase_missing'])
+        self.assertIn('address them directly', reminder['content'])
+        self.assertNotIn('If there are no further user requirements', reminder['content'])
+        self.assertEqual(followup, {'role': 'user', 'content': '面向 Windows，用 PowerShell'})
+        self.assertEqual([entry.args[0] for entry in self.ui.stream.call_args_list],
+                         ['C and Vulkan project advice', 'Windows and PowerShell advice'])
+
+    def test_untagged_replies_prioritize_required_job_result_over_phase_repair(self):
+        job = self.manager.run(python_command("raise SystemExit(3)"), yield_time_ms=0)
+        self.assertTrue(self.manager._jobs[job["job_id"]].done.wait(5))
+        draft = completion('The required job still needs checking')
+        draft['choices'][0]['message'].pop('phase')
+        poll = call("poll", json.dumps({"job_id": job["job_id"]}), "poll_command")
+        agent = self.agent(draft, draft, completion(None, [poll]), completion('Verification failed'))
+        self.assertTrue(agent.run('verify'))
+        for request in agent.client.requests[1:3]:
+            reminder = request['messages'][-1]['content']
+            self.assertIn('observe these required job results', reminder)
+            self.assertIn(job['job_id'], reminder)
+            self.assertNotIn('reissue the reply with its phase', reminder)
+        tool_result = agent.client.requests[-1]['messages'][-1]
+        self.assertEqual(tool_result['tool_call_id'], 'poll')
+        self.assertEqual(json.loads(tool_result['content'])['exit_code'], 3)
 
     def test_untagged_tool_text_is_admitted_without_replaying_tools(self):
         response = completion('Checking', [call('read', '{"path":"."}', 'list_directory')])
@@ -137,6 +178,95 @@ class TurnLifecycleTests(unittest.TestCase):
         self.manager.run(python_command("import time;time.sleep(10)"), yield_time_ms=0, purpose="service")
         self.assertTrue(self.agent(completion("Server running during this session")).run("start server"))
 
+    def test_wait_budget_pauses_and_resumes_original_job_after_another_prompt(self):
+        command = python_command("from pathlib import Path;import time;"
+                                 "\nwhile not Path('finish').exists(): time.sleep(.01)\nraise SystemExit(3)")
+        launch = call('launch', json.dumps({'command': command, 'yield_time_ms': 0}), 'run_command')
+        agent = self.agent(completion(None, [launch]), completion('premature'),
+                           completion('separate answer'), completion('original failure'))
+        with patch('miniagent.core.INTERACTIVE_WAIT_MS', 50):
+            self.assertFalse(agent.run('verify', interactive=True))
+        self.assertEqual(self.session.data['status'], 'waiting_jobs')
+        self.assertEqual(len(agent.client.requests), 2)
+        job = self.manager.completion_blockers()[0]
+        self.assertEqual(job['status'], 'running')
+        self.assertTrue(agent.run('separate question', interactive=True))
+        self.assertTrue(agent.can_continue)
+        (self.root / 'finish').touch()
+        self.assertTrue(agent.run(interactive=True))
+        result = agent.client.requests[-1]['messages'][-1]
+        observed = json.loads(result['content'])
+        self.assertEqual(observed['exit_code'], 3)
+        self.assertEqual(len(self.manager._jobs), 1)
+        self.assertFalse(agent.can_continue)
+        self.assertEqual(validate_and_repair(self.session.messages), self.session.messages)
+
+    def test_followup_wakes_wait_without_stopping_the_process(self):
+        started = self.manager.run(python_command('import time; time.sleep(10)'), background=True)
+        job_id = started['job_id']
+        pending = threading.Event()
+        ready = threading.Event()
+        def take():
+            if pending.is_set():
+                pending.clear()
+                return ['stop that test']
+            return []
+
+        def wait_for_followup():
+            ready.set()
+            return pending.is_set()
+
+        self.ui.take_pending_inputs.side_effect = take
+        self.ui.has_pending_inputs.side_effect = wait_for_followup
+        poll = call('poll', json.dumps({'job_id': job_id, 'wait_for_completion': True}), 'poll_command')
+        cancel = call('cancel', json.dumps({'job_id': job_id}), 'cancel_command')
+        agent = self.agent(completion(None, [poll]), completion(None, [cancel]), completion('stopped'))
+
+        def submit():
+            if ready.wait(3):
+                pending.set()
+
+        worker = threading.Thread(target=submit)
+        worker.start()
+        try:
+            self.assertTrue(agent.run('wait for test', interactive=True))
+        finally:
+            worker.join()
+        tool, followup = agent.client.requests[1]['messages'][-2:]
+        self.assertEqual(tool['tool_call_id'], 'poll')
+        self.assertFalse(json.loads(tool['content'])['complete'])
+        self.assertEqual(followup['content'], 'stop that test')
+
+    def test_noninteractive_waits_for_job_and_observes_timeout(self):
+        command = python_command('import time; time.sleep(10)')
+        launch = call('launch', json.dumps({'command': command, 'timeout': .15, 'yield_time_ms': 0}), 'run_command')
+        agent = self.agent(completion(None, [launch]), completion('premature'), completion('timed out'))
+        self.assertTrue(agent.run('verify', interactive=False))
+        result = json.loads(agent.client.requests[-1]['messages'][-1]['content'])
+        self.assertEqual(result['status'], 'timed_out')
+
+    def test_explicit_wait_can_outlast_the_interactive_budget(self):
+        started = self.manager.run(python_command('import time; time.sleep(.2); print("finished")'),
+                                   background=True)
+        poll = call('poll', json.dumps({'job_id': started['job_id'], 'wait_for_completion': True}),
+                    'poll_command')
+        agent = self.agent(completion(None, [poll]), completion('verified'))
+        with patch('miniagent.core.INTERACTIVE_WAIT_MS', 10):
+            self.assertTrue(agent.run('wait for the result', interactive=True))
+        result = json.loads(agent.client.requests[-1]['messages'][-1]['content'])
+        self.assertTrue(result['complete'])
+        self.assertIn('finished', result['output'])
+
+    def test_launch_only_can_finish_while_job_is_live(self):
+        command = python_command('import time; time.sleep(10)')
+        run = call('launch', json.dumps({'command': command, 'purpose': 'launch'}), 'run_command')
+        agent = self.agent(completion(None, [run]), completion('started'))
+        self.assertTrue(agent.run('start only', interactive=True))
+        result = json.loads(agent.client.requests[-1]['messages'][-1]['content'])
+        self.assertEqual(result['purpose'], 'launch')
+        self.assertFalse(result['complete'])
+        self.assertEqual(self.manager.completion_blockers(), [])
+
     def test_marker_split_and_native_end_turn_are_explicit(self):
         pieces = []
         display = MessageDisplay(pieces.append)
@@ -160,14 +290,14 @@ class TurnLifecycleTests(unittest.TestCase):
             display.finish({'content': '第一段 second'})
             self.assertEqual(''.join(pieces), '第一段 second')
 
-    def test_untagged_stream_waits_for_native_metadata(self):
+    def test_untagged_stream_waits_for_complete_response(self):
         for metadata in ({'phase': 'final_answer'}, {'phase': 'commentary'}, {}):
             pieces = []
             display = MessageDisplay(pieces.append, stream_final=True)
             display.feed('answer')
             self.assertEqual(pieces, [])
             display.finish({'content': 'answer', **metadata})
-            self.assertEqual(''.join(pieces), 'answer' if metadata else '')
+            self.assertEqual(''.join(pieces), 'answer')
 
     def test_blocked_final_stream_remains_hidden(self):
         pieces = []

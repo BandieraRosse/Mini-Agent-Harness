@@ -28,23 +28,25 @@ classes and functions before reading the source ranges.
 For commands, choose syntax for the stated OS and shell; explicitly set cwd when
 needed. Use the project's configured interpreter. For unittest, prefer -q for
 routine validation and use -v when individual test names are needed. Commands
-return after yield_time_ms even if still running. If the next step depends on
-the result, set yield_time_ms to cover the expected runtime up to 60000 ms.
-Set timeout explicitly for longer tasks; it is a separate process deadline
-(default 600 seconds). If complete=false, call poll_command with job_id alone
-to wait up to 30 seconds for the exit code and latest output. Set wait_ms
-(up to 300000) if needed. Check ok and exit_code when complete=true.
+return after yield_time_ms even if still running. Use the default initial wait
+unless other work can run in parallel. Set timeout explicitly for longer tasks;
+it is a separate process deadline (default 600 seconds). When the next step needs
+the result, poll_command with job_id alone waits locally within the current turn's
+budget and returns new output. Interactive turns can pause for /continue when
+their wait budget expires. For an explicit request to wait until completion, use
+wait_for_completion=true without wait_ms. Check ok and exit_code when complete=true.
 The default log budgets are 2 KiB while running, 4 KiB on success, and 8 KiB
-on failure. Long completed logs include output_tail. For more logs, use
-poll_command with offset=next_offset, or offset=0 to page from the start of a tail view.
+on failure. To inspect earlier or omitted portions of a preview, use an explicit
+output_mode (such as tail or head_tail) or page with offset=0 and next_offset.
 output_tail_end_offset, when present, skips a tail preview to wait for new logs.
 omitted_range/skipped_range mark unavailable byte ranges. Use max_output_bytes
 to bound verbose results. Polling does not reset the process deadline.
 A successful launch is not a successful test. run_command purpose defaults to
 task: obtain a terminal result from run_command, poll_command, or cancel_command
 before final_answer. Use purpose=service only for an intentionally long-lived
-server requested or needed by the task, never to bypass test/build
-completion. Services also stop when MiniAgent exits. Do not claim completion while
+server requested or needed by the task. Use purpose=launch only when the user
+explicitly asks to start without waiting, and report the job ID and launch status.
+Both stop when MiniAgent exits. Do not claim completion while
 verification is running. Follow error_code and next_action on failures; retryable
 false means do not replay unchanged, not that correcting the problem is impossible.
 

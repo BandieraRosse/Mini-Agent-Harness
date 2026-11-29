@@ -166,6 +166,7 @@ class _Job:
         self.total_bytes = 0
         self.purpose = "task"
         self.observed_complete = False
+        self.poll_offset = 0
         self.dropped_bytes = 0
         self.reason: str | None = None
         self.capture_error: str | None = None
@@ -194,6 +195,9 @@ class ProcessManager:
         self.secrets = tuple(sorted({s for s in secrets if s}, key=len, reverse=True))
         self._jobs: dict[str, _Job] = {}
         self._closed = False
+        self.turn_wait_ms: float | None = None
+        self.wait_for_tasks = False
+        self.followup_pending: Callable[[], bool] | None = None
 
     def _safe(self, value: str) -> str:
         for secret in self.secrets:
@@ -209,22 +213,36 @@ class ProcessManager:
                 and (max_output_bytes is None
                      or type(max_output_bytes) is int and 256 <= max_output_bytes <= 65_536))
 
-    def _wait(self, job: _Job, wait_ms: int, offset: int | None = None) -> None:
-        deadline = time.monotonic() + wait_ms / 1000
+    def _wait(self, job: _Job, wait_ms: float, offset: int | None = None,
+              *, budgeted: bool = True) -> None:
+        started = time.monotonic()
+        budget = self.turn_wait_ms if budgeted else None
+        if budget is not None:
+            wait_ms = min(wait_ms, budget)
+        try:
+            self._wait_until(job, started + wait_ms / 1000, offset)
+        finally:
+            if budget is not None and wait_ms > 0:
+                self.turn_wait_ms = max(0, budget - (time.monotonic() - started) * 1000)
+
+    def _wait_until(self, job: _Job, deadline: float, offset: int | None) -> None:
+        followup = self.followup_pending
         while True:
             event = getattr(self, "cancel_event", None)
             if event is not None and event.is_set():
                 self._cancel(job)
                 raise KeyboardInterrupt()
+            if followup is not None and followup():
+                return
             with job.changed:
                 if job.done.is_set() or (offset is not None and job.total_bytes > offset):
                     return
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return
-                # Output and completion wake the condition immediately. A plain
-                # external cancellation Event needs a bounded fallback check.
-                job.changed.wait(min(0.25, remaining) if event is not None else remaining)
+                # Output and completion signal the condition. Cancellation
+                # and queued input are checked at bounded intervals.
+                job.changed.wait(min(0.25, remaining) if event is not None or followup is not None else remaining)
 
     def _environment(self) -> dict[str, str]:
         current_secrets = (*self.secrets, *getattr(self.redact, "secrets", ()))
@@ -277,8 +295,8 @@ class ProcessManager:
             raise KeyboardInterrupt()
         if self._closed:
             return self._error("This process manager has been closed.", "EXECUTION_FAILED")
-        if purpose not in ("task", "service"):
-            return self._error("purpose must be task or service.")
+        if purpose not in ("task", "service", "launch"):
+            return self._error("purpose must be task, service or launch.")
         if output_mode not in (None, "page", "head", "tail", "head_tail"):
             return self._error("output_mode must be page, head, tail or head_tail.")
         if not self._output_options(yield_time_ms, max_output_bytes):
@@ -310,7 +328,7 @@ class ProcessManager:
             raise KeyboardInterrupt()
         if len(self._jobs) >= MAX_JOBS:
             oldest = next((key for key, job in self._jobs.items()
-                           if job.done.is_set() and (job.observed_complete or job.purpose == "service")), None)
+                           if job.done.is_set() and (job.observed_complete or job.purpose != "task")), None)
             if oldest is None:
                 return self._error(f"All {MAX_JOBS} job slots are active; cancel or wait for a job first.", "JOB_LIMIT")
             del self._jobs[oldest]
@@ -340,10 +358,12 @@ class ProcessManager:
             on_started = getattr(self, 'on_started', None)
             if on_started is not None:
                 on_started(job_id)
-            self._wait(job, 0 if background else yield_time_ms)
+            self._wait(job, 0 if background or purpose == "launch" else yield_time_ms)
             if cancel_event is not None and cancel_event.is_set():
                 raise KeyboardInterrupt()
-            return self._observe(job, 0, max_output_bytes, output_mode)
+            result = self._observe(job, 0, max_output_bytes, output_mode)
+            job.poll_offset = result.get("output_tail_end_offset", result.get("next_offset", 0))
+            return result
         except BaseException as exc:
             if job is not None:
                 self._cancel(job)
@@ -453,7 +473,7 @@ class ProcessManager:
                 job.changed.notify_all()
 
     def _result(self, job: _Job, offset: int, max_output_bytes: int | None = None,
-                output_mode: str | None = None) -> dict:
+                output_mode: str | None = None, *, incremental: bool = False) -> dict:
         with job.lock:
             size = job.total_bytes
             if offset > size:
@@ -482,7 +502,8 @@ class ProcessManager:
                 local = offset - start
                 if local < len(segment) and segment[local] & 0xC0 == 0x80:
                     return self._error("offset splits a UTF-8 character; use next_offset from a previous result.", "INVALID_OFFSET", job_id=job.job_id)
-                tail_preview |= output_mode == "page" and bool(job.dropped_bytes and offset < head_end)
+                tail_preview |= (output_mode == "page" and not incremental
+                                 and bool(job.dropped_bytes and offset < head_end))
                 page_budget = max_output_bytes
                 if tail_preview:
                     page_budget //= 4 if output_mode == "head_tail" and not ok else 2
@@ -529,15 +550,22 @@ class ProcessManager:
              wait_for_completion: bool | None = None) -> dict:
         if not isinstance(job_id, str) or job_id not in self._jobs:
             return self._error("Unknown job ID in this run. Its previous outcome is uncertain; the command has not been replayed.", "UNKNOWN_JOB", uncertain=True)
+        job = self._jobs[job_id]
+        incremental = offset is None and output_mode is None
+        until_exit = (wait_ms is None and job.purpose == "task"
+                      and (wait_for_completion is True or self.wait_for_tasks and incremental
+                           and wait_for_completion is None))
         # Explicit cursors and views keep their streaming behavior by default.
         if wait_for_completion is None:
-            wait_for_completion = offset is None and output_mode is None
-        if output_mode is None and (offset is not None or not wait_for_completion):
+            wait_for_completion = incremental
+        if output_mode is None:
             output_mode = "page"
         if offset is None:
-            offset = 0
+            offset = job.poll_offset if incremental else 0
         if wait_ms is None:
-            wait_ms = 30_000 if wait_for_completion else 1000
+            wait_ms = 5_000 if wait_for_completion else 1000
+            if wait_for_completion and self.turn_wait_ms is not None and job.purpose == "task":
+                wait_ms = math.ceil(self.turn_wait_ms)
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             return self._error("offset must be a nonnegative byte offset.", "INVALID_OFFSET")
         if not self._output_options(wait_ms, max_output_bytes, max_wait_ms=300_000):
@@ -546,21 +574,28 @@ class ProcessManager:
             return self._error("Use output_mode page, head, tail or head_tail and a boolean wait_for_completion.")
         if output_mode != "page" and offset:
             return self._error("A nonzero offset requires output_mode=page.", "INVALID_OFFSET")
-        job = self._jobs[job_id]
         if output_mode == "page":
-            initial = self._result(job, offset, max_output_bytes, output_mode)
-            if initial.get("error_code") == "INVALID_OFFSET":
-                return initial
+            if not incremental:
+                initial = self._result(job, offset, max_output_bytes, output_mode)
+                if initial.get("error_code") == "INVALID_OFFSET":
+                    return initial
             wait_offset = offset
         else:
             with job.lock:
                 wait_offset = job.total_bytes
-        self._wait(job, wait_ms, None if wait_for_completion else wait_offset)
-        return self._observe(job, offset, max_output_bytes, output_mode)
+        if until_exit:
+            # Allow bounded cleanup of the process tree and output reader
+            # after the process deadline.
+            wait_ms = max(0, (job.started + job.timeout - time.monotonic()) * 1000) + 5000
+        self._wait(job, wait_ms, None if wait_for_completion else wait_offset, budgeted=not until_exit)
+        result = self._observe(job, offset, max_output_bytes, output_mode, incremental=incremental)
+        if incremental:
+            job.poll_offset = result.get("next_offset", job.poll_offset)
+        return result
 
     def _observe(self, job: _Job, offset: int, max_output_bytes: int | None = None,
-                 output_mode: str | None = None) -> dict:
-        result = self._result(job, offset, max_output_bytes, output_mode)
+                 output_mode: str | None = None, *, incremental: bool = False) -> dict:
+        result = self._result(job, offset, max_output_bytes, output_mode, incremental=incremental)
         if result.get("complete"):
             job.observed_complete = True
         return result
@@ -607,12 +642,12 @@ class ProcessManager:
         else:
             job.done.wait(timeout=5)
 
-    def cancel(self, job_id: str) -> dict:
+    def cancel(self, job_id: str, *, observe: bool = True) -> dict:
         if not isinstance(job_id, str) or job_id not in self._jobs:
             return self._error("Unknown job ID in this run. No process was cancelled; its previous outcome is uncertain.", "UNKNOWN_JOB", uncertain=True)
         job = self._jobs[job_id]
         self._cancel(job)
-        return self._observe(job, 0)
+        return self._observe(job, 0) if observe else self._result(job, 0)
 
     def close(self) -> None:
         self._closed = True

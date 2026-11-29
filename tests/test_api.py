@@ -53,9 +53,9 @@ class APITests(unittest.TestCase):
                         self.assertEqual(targets, ['localhost:8000' if base_url.startswith('http:') else 'api.example.test'])
 
     @staticmethod
-    def stream_chunk(delta, finish=None):
+    def stream_chunk(delta, finish=None, **choice_fields):
         return ('data: ' + json.dumps({'choices': [{
-            'index': 0, 'delta': delta, 'finish_reason': finish,
+            'index': 0, 'delta': delta, 'finish_reason': finish, **choice_fields,
         }]}) + '\n\n').encode()
 
     def test_terminal_marker_at_eof_without_blank_line(self):
@@ -81,6 +81,39 @@ class APITests(unittest.TestCase):
                 self.assertIn('finish_reason=' + (finish or 'missing/unknown'), message)
                 self.assertNotIn('private-command', message)
                 self.assertNotIn('secret-token', message)
+
+    def test_gateway_finish_reasons_gate_tool_calls_and_text(self):
+        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        call = {'id': 'call-1', 'type': 'function',
+                'function': {'name': 'read_file', 'arguments': '{"path":"example.txt"}'}}
+        for finish, native, error in (
+            ('tool_calls', 'max_tokens', 'reached its token limit'),
+            ('tool_calls', 'MALFORMED_FUNCTION_CALL', 'did not finish successfully'),
+            ('stop', 'safety', 'did not finish successfully'),
+            ('max_tokens', None, 'reached its token limit'),
+            ('tool_calls', 'stop', None),
+            ('tool_calls', None, None),
+        ):
+            for stream in (True, False):
+                with self.subTest(finish=finish, native=native, stream=stream):
+                    metadata = {} if native is None else {'native_finish_reason': native}
+                    if finish == 'tool_calls':
+                        delta = {'tool_calls': [dict(call, index=0) if stream else call]}
+                    else:
+                        delta = {'content': '[final_answer]\nReady'}
+                    if stream:
+                        raw = (self.stream_chunk(delta) + self.stream_chunk({}, finish, **metadata)
+                               + b'data: [DONE]\n\n')
+                    else:
+                        choice = {'finish_reason': finish, 'message': {'role': 'assistant', **delta}, **metadata}
+                        raw = json.dumps({'choices': [choice]}).encode()
+                    with patch.object(client._opener, 'open', return_value=io.BytesIO(raw)):
+                        if error:
+                            with self.assertRaisesRegex(APIError, error):
+                                client.complete([], stream=stream)
+                        else:
+                            message = client.complete([], stream=stream)['choices'][0]['message']
+                            self.assertEqual(message['tool_calls'], [call])
 
     def test_unterminated_gateway_error_is_reported_instead_of_generic_eof(self):
         client = ChatClient(Config(max_retries=0), 'secret-token')

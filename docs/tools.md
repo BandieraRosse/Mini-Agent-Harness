@@ -102,16 +102,16 @@
 | 工具及参数 | 行为 |
 | --- | --- |
 | `run_command(command, cwd=".", timeout=600, background=false, yield_time_ms=10000, max_output_bytes?, purpose="task", output_mode?)` | 等待完成或达到 `yield_time_ms`，未完成时返回 `job_id`。`background=true` 等价于本次等待为 0。`timeout` 独立限制进程的总运行时间，范围为大于 0 且不超过 86,400 秒。 |
-| `poll_command(job_id, offset?, wait_ms?, max_output_bytes?, output_mode?, wait_for_completion?)` | 只传 `job_id` 时最多等 30 秒，按返回时的状态选择日志预算和视图。显式传 `offset` 或 `output_mode` 时默认查看日志，可用 `wait_for_completion` 覆盖等待行为。 |
+| `poll_command(job_id, offset?, wait_ms?, max_output_bytes?, output_mode?, wait_for_completion?)` | 只传 `job_id` 时等待终态并返回增量日志。显式传 `offset` 或 `output_mode` 时默认查看保留日志，可用 `wait_for_completion` 覆盖等待行为。 |
 | `cancel_command(job_id)` | 取消进程及其子进程。任务状态返回 `cancelled`，未完成的命令为 `ok: false`。 |
 
 模型结果包含 `output`、`ok`、`complete`，终态带上可用的 `exit_code`。任务仍在运行或日志可继续读取时，模型收到 `job_id` 和适用的游标。普通失败带 `error_code`，超时、取消或捕获故障带额外诊断。终端和归档还保留 `elapsed`、`timeout`、`remaining`、`cwd`、`status` 等字段。`elapsed` 为已运行秒数，`timeout` 为启动时设置的总运行时限，`remaining` 为距离该期限的剩余秒数（最少为 0，终态统一为 0）。轮询不会重置期限，终态耗时不再增长。非零退出码、超时和取消都会令 `ok` 为 `false`。
 
 Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profile 并设置 UTF-8）；两者均不可用时才回退 cmd。POSIX 从 PATH 查找 `sh`，找不到时回退 `/bin/sh`，不依赖登录 Shell；这也允许使用 Termux 自己的解释器。实际可执行文件路径会传入模型的运行环境上下文。
 
-`yield_time_ms` 为 0–60,000 的整数毫秒，默认 10,000。`wait_ms` 为 0–300,000 的整数毫秒，等待终态时默认 30,000，查看日志时默认 1,000。两者到期都不会终止进程，总运行期限由 `timeout` 独立控制。等待可取消，轮询时取消会终止对应任务的进程树。
+`yield_time_ms` 为 0–60,000 的整数毫秒，默认 10,000。`wait_ms` 为 0–300,000 的整数毫秒，0 表示立即返回，查看日志默认 1,000。交互式必需任务的默认终态轮询使用本轮剩余等待预算。非交互式必需任务默认等到退出。其他默认终态轮询最多等 5 秒。用户明确要求等到退出时，可以传 `wait_for_completion=true` 并省略 `wait_ms`，由原进程 `timeout` 限制总时长。等待窗口用完时，进程继续运行。Ctrl+C 可中断等待和终止进程树。
 
-`max_output_bytes` 限制本次 `output` 和 `output_tail` 合计的 UTF-8 字节数，可显式设为 256–65,536。省略时按返回时的任务状态确定预算。运行中默认给最新 **2 KiB**。成功终态默认给 **4 KiB**，长日志首尾各约 2 KiB。失败终态默认给 **8 KiB**，长日志约 2 KiB 开头和 6 KiB 尾部。预算以内的默认视图返回完整日志。显式指定输出视图保留该视图的含义，分页仍可读取其余已捕获内容。
+`max_output_bytes` 限制本次 `output` 和 `output_tail` 合计的 UTF-8 字节数，可显式设为 256–65,536。省略时运行中为 **2 KiB**，成功终态为 **4 KiB**，失败终态为 **8 KiB**。`run_command` 默认提供运行中尾部或结束时的首尾快照。默认 `poll_command` 从该次启动结果或上次默认轮询的末尾继续读取。没有新输出时 `output` 为空，状态和退出码仍会返回。可以随时指定 `output_mode=tail`、`output_mode=head_tail` 或按 `offset` 单独查看已保留的日志，各自不推进默认轮询的游标。
 
 编译或测试若返回 `complete: false`，用 `poll_command(job_id)` 等待终态，再检查 `ok` 和 `exit_code`。需要调整等待上限时传 `wait_ms`。常规 `unittest` 验证使用 `-q`，需要逐项测试名称时使用 `-v`。
 
@@ -124,10 +124,10 @@ Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profil
 
 读取开头分页时，若发生捕获截断，会另附最新 `output_tail`，尾部预览不会推进 `next_offset`。运行中返回的 `output_tail_end_offset` 可用于等待预览后的新输出。终端和归档还提供 `output_tail_offset` 和 `tail_start_offset`。请求偏移落在丢弃区间时跳至当前尾部起点，`skipped_range` 标记跳过的字节区间。滚动期间尾部起点可能变化，因此旧游标也可能触发显式跳过。绝对偏移超过 `total_bytes` 或切开保留的 UTF-8 字符会报 `INVALID_OFFSET`。
 
-`purpose` 只能为 `task` 或 `service`。默认 `task` 必须返回终态结果才能接受本轮最终答复，已经退出但尚未查询的任务也阻塞收尾。`service` 仅用于明确需要持续运行的服务器等，不能用于测试/构建以绕过等待；它不阻塞收尾，但仍受 timeout 和会话生命周期约束，退出时不会作为守护进程保留。
+默认 `purpose=task` 必须返回终态结果才能接受本轮最终答复。`service` 用于持续运行的服务。`launch` 仅用于用户明确要求启动后立即返回的任务，首次等待时间为 0。服务和仅启动的任务可在当前会话的后续回合中继续运行，也受 `timeout` 和会话生命周期约束。
 
-最多保留 32 个任务槽位，必要时仅回收终态已经返回的任务或已结束的服务，避免丢失尚未读取的必需任务结果。进程、输出和任务 ID 均只存在于当前运行中。
+最多保留 32 个任务槽位，必要时首先回收可回收的旧槽位。默认任务需先返回终态才可回收，服务和仅启动的任务结束后即可回收。进程、输出和任务 ID 均只存在于当前运行中。
 
-等待通过条件变量接收输出和任务完成通知，安静任务无需每 50 毫秒检查状态。绑定外部取消事件时最多每 250 毫秒检查一次取消标志；输出和完成通知仍立即唤醒等待。
+等待通过条件变量接收输出和任务完成通知。有外部取消事件或允许追加输入时，最多每 250 毫秒检查一次这两个信号。追加输入只结束本次等待，进程继续运行。
 
 任务 ID 只在当前进程内有效；恢复历史会话不会自动重放命令，未知 ID 返回 `uncertain: true`。命令在执行前展示命令内容与目录并经过权限回调。路径检查用于减少操作失误，Shell 仍具有当前操作系统用户的权限，不是沙箱。

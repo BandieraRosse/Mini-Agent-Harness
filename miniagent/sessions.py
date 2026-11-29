@@ -83,6 +83,8 @@ def validate_and_repair(messages):
             raise ValueError('Invalid stored completion state')
         if 'phase_missing' in message and (message['role'] != 'assistant' or type(message['phase_missing']) is not bool):
             raise ValueError('Invalid stored phase repair state')
+        if 'phase_confirmation' in message and (message['role'] != 'assistant' or type(message['phase_confirmation']) is not bool):
+            raise ValueError('Invalid stored phase confirmation')
         result.append(message)
         index += 1
         calls = message.get("tool_calls") or []
@@ -303,7 +305,7 @@ class Session:
         data["context_start"] = start
         data["context_preview_until"] = max(start, preview_until)
         data.setdefault("summary", "")
-        if data.get("status") == "running":
+        if data.get("status") in ("running", "waiting_jobs"):
             data["status"] = "interrupted"
         elif data.get("status") not in ("interrupted", "limit"):
             data["status"] = "resumed"

@@ -3,12 +3,21 @@
 import json
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from .api import APIError
 from .tool_errors import tool_failure
-from .messages import MessageDisplay, classify
+from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE, MessageDisplay, classify
 from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result
+
+
+PHASE_REMINDER = (
+    "The previous reply was shown with its phase unconfirmed. Use [commentary] or [final_answer] "
+    "as appropriate. Do not repeat completed operations. If the user supplied more requirements, "
+    "address them directly instead of reissuing the previous reply."
+)
+INTERACTIVE_WAIT_MS = 30_000
 
 
 class Agent:
@@ -18,6 +27,8 @@ class Agent:
         self.fixed, self.ui = fixed, ui
         self.max_rounds, self.context_chars = max_rounds, context_chars
         self.context_tokens = context_tokens
+        self._waiting_jobs = set()
+        self._waiting_owner = None
         if hasattr(tools, "bind_session"):
             tools.bind_session(session)
 
@@ -203,45 +214,108 @@ class Agent:
 
     @property
     def can_continue(self):
-        return bool(self.session.messages) and self.session.data["status"] in {"interrupted", "limit"}
+        return bool(self._suspended_jobs() or self.session.messages
+                    and self.session.data["status"] in {"interrupted", "limit", "waiting_jobs"})
 
-    def run(self, prompt=None):
+    def _suspended_jobs(self):
+        if self._waiting_owner != (self.session, getattr(self.tools, 'process_manager', None)):
+            self._waiting_jobs.clear()
+        return self._waiting_jobs
+
+    def _completion_blockers(self):
+        if not hasattr(self.tools, 'completion_blockers'):
+            return []
+        suspended = self._suspended_jobs()
+        return [job for job in self.tools.completion_blockers() if job['job_id'] not in suspended]
+
+    def _pause_for_jobs(self, jobs):
+        self._waiting_owner = (self.session, self.tools.process_manager)
+        self._waiting_jobs.update(job['job_id'] for job in jobs)
+        self.session.data['status'] = 'waiting_jobs'
+        self.session.save()
+        descriptions = []
+        for job in jobs:
+            status = self.tools.process_manager.display_status(job['job_id'])
+            label = '已退出，待检查' if status.get('complete') else '仍在运行'
+            descriptions.append(f"{job['job_id']} {label}（{status.get('elapsed', 0):g} 秒）")
+        self.ui.notice('等待任务结果 · ' + '、'.join(descriptions) + ' · /continue 继续')
+        return False
+
+    def _poll_jobs(self, jobs):
+        calls = [{"id": "runtime_" + uuid.uuid4().hex, "type": "function", "function": {
+            "name": "poll_command", "arguments": json.dumps({"job_id": job['job_id']})}}
+            for job in jobs]
+        self.session.append({"role": "assistant", "content": None, "tool_calls": calls})
+        dispatch = self.execute_calls(calls)
+        try:
+            self._observe_calls(dispatch)
+        finally:
+            dispatch.close()
+
+    def run(self, prompt=None, *, interactive=None):
         if prompt is None and not self.can_continue:
             raise ValueError("当前会话没有可继续的任务。")
         started = time.monotonic()
+        manager = self.tools.process_manager if interactive is not None else None
+        if manager is not None:
+            manager.turn_wait_ms = INTERACTIVE_WAIT_MS if interactive else None
+            manager.wait_for_tasks = not interactive
+            manager.followup_pending = self.ui.has_pending_inputs if interactive or self.ui.editor else None
         try:
-            return self._run(prompt)
+            return self._run(prompt, managed_wait=manager is not None)
         finally:
+            if manager is not None:
+                manager.turn_wait_ms = None
+                manager.wait_for_tasks = False
+                manager.followup_pending = None
             self.ui.work_summary(time.monotonic() - started)
 
-    def _append_pending_inputs(self):
+    def _append_pending_inputs(self, *, runtime_note=None):
         take = getattr(self.ui, 'take_pending_inputs', None)
         pending = take() if take is not None else []
+        if pending and runtime_note:
+            self.session.append({"role": "user", "content": "MiniAgent runtime: " + runtime_note})
         for prompt in pending:
             self.ui.user(prompt)
             self.session.append({'role': 'user', 'content': prompt})
         return bool(pending)
 
-    def _run(self, prompt):
+    def _run(self, prompt, *, managed_wait=False):
         self.ui.check_cancelled()
         if hasattr(self.tools, "bind_session"):
             self.tools.bind_session(self.session)
         self.session.data["status"] = "running"
         if prompt is not None:
             self.ui.user(prompt)
+            if self._suspended_jobs():
+                self.session.append({'role': 'user', 'content': 'MiniAgent runtime: Earlier waiting jobs '
+                                     'remain paused. Address the new input as its own request.'})
             self.session.append({"role": "user", "content": prompt})
-        unclassified = 0
+        phase_repair_text = None
         try:
+            if prompt is None and self._suspended_jobs():
+                resumed = sorted(self._suspended_jobs())
+                self._waiting_jobs.clear()
+                self.session.append({'role': 'user', 'content': 'MiniAgent runtime: Resume the earlier '
+                                     'work waiting for these job results: ' + ', '.join(resumed)})
+                self._poll_jobs([{'job_id': job_id} for job_id in resumed])
             for number in range(1, self.max_rounds + 1):
                 self.ui.check_cancelled()
-                self._append_pending_inputs()
+                followup = self._append_pending_inputs()
+                repair_text = None if followup else phase_repair_text
+                phase_repair_text = None
+                pending_jobs = self._completion_blockers()
+                if (managed_wait and not followup and self.tools.process_manager.turn_wait_ms == 0
+                        and any(job['status'] == 'running' for job in pending_jobs)):
+                    return self._pause_for_jobs(pending_jobs)
                 self.compact()
                 self.ui.round(number, self.client.config.model)
-                pending_jobs = self.tools.completion_blockers() if hasattr(self.tools, 'completion_blockers') else []
                 display = MessageDisplay(self.ui.stream, stream_final=not pending_jobs)
+                # A standalone repair may return the same text with a phase.
+                # Wait for the whole reply before deciding whether to display it.
                 response = self.client.complete(
                     self.request_messages(), self.tools.schemas,
-                    on_text=display.feed,
+                    on_text=display.feed if repair_text is None else None,
                 )
                 self.ui.check_cancelled()
                 choice = response["choices"][0]
@@ -253,19 +327,26 @@ class Agent:
                 previous_ids = {call["id"] for item in self.session.messages for call in item.get("tool_calls", [])}
                 if len(ids) != len(set(ids)) or any(not item or item in previous_ids for item in ids):
                     raise APIError("Duplicate/missing tool call IDs; no tools executed")
-                blockers = self.tools.completion_blockers() if not calls and hasattr(self.tools, "completion_blockers") else []
-                if message.get('phase') == 'final_answer' and blockers:
+                blockers = self._completion_blockers() if not calls else []
+                phase = message.get("phase")
+                final = phase == "final_answer"
+                if final and blockers:
                     message['completion_deferred'] = True
-                if not message.get('phase'):
+                if not phase:
                     message['phase_missing'] = True
+                confirms_previous_text = (
+                    bool(repair_text) and phase is not None and not calls and not blockers
+                    and message.get("content") == repair_text
+                )
+                if confirms_previous_text:
+                    message["phase_confirmation"] = True
                 self.session.append(message)
                 if not calls:
-                    final = message.get("phase") == "final_answer"
-                    if message.get("phase"):
-                        unclassified = 0
-                    display.finish(message, admitted=not final or not blockers)
+                    display.finish(message, admitted=not confirms_previous_text and (not final or not blockers))
                     self.ui.end_stream()
                     self.ui.usage(response.get("usage") or {})
+                    if confirms_previous_text:
+                        self.ui.notice(PHASE_CONFIRMED_NOTICE)
                     if final and not blockers:
                         if number < self.max_rounds and self._append_pending_inputs():
                             continue
@@ -275,20 +356,30 @@ class Agent:
                     if final:
                         self.ui.notice("必需任务尚未完成或结果未被观察，继续检查后再收尾。")
                         continuation = "Final answer deferred. Required job results must be observed: " + json.dumps(blockers)
-                    elif message.get("phase") == "commentary":
+                    elif phase == "commentary":
                         continuation = "Continue the current task after your commentary. Use tools as needed; finish with [final_answer] only when ready."
                     else:
-                        unclassified += 1
-                        self.ui.notice("回复缺少阶段标记，正在自动纠正；未展示该草稿。")
-                        continuation = "Your message has no explicit phase and its draft was hidden. Reissue it with [commentary] or [final_answer] as appropriate. Do not repeat completed operations merely to repair formatting. No final answer has been accepted."
+                        self.ui.notice(PHASE_UNCONFIRMED_NOTICE)
+                        if blockers:
+                            continuation = (PHASE_REMINDER + " Before ending, observe these required job results: "
+                                            + json.dumps(blockers))
+                        elif number < self.max_rounds and self._append_pending_inputs(runtime_note=PHASE_REMINDER):
+                            continue
+                        elif repair_text is not None:
+                            self.session.data["status"] = "stalled"
+                            self.session.save()
+                            self.ui.notice("自动纠正后仍缺少阶段标记，任务未标记完成。")
+                            return False
+                        elif number == self.max_rounds:
+                            break
+                        else:
+                            phase_repair_text = message.get("content") or ""
+                            continuation = (PHASE_REMINDER + " If there are no further user requirements, "
+                                            "reissue the reply with its phase.")
                     self.session.append({"role": "user", "content": "MiniAgent runtime: " + continuation})
-                    if unclassified >= 3:
-                        self.session.data["status"] = "stalled"
-                        self.session.save()
-                        self.ui.notice("模型连续缺少消息阶段标记；已停止，任务未标记完成。")
-                        return False
+                    if managed_wait and blockers and (final or phase is None):
+                        self._poll_jobs(blockers)
                     continue
-                unclassified = 0
                 display.finish(message)
                 self.ui.end_stream()
                 dispatch = self.execute_calls(calls)
@@ -297,6 +388,10 @@ class Agent:
                 finally:
                     dispatch.close()
                     self.ui.usage(response.get("usage") or {})
+            if managed_wait and (jobs := self._completion_blockers()):
+                if self.tools.process_manager.turn_wait_ms is not None:
+                    return self._pause_for_jobs(jobs)
+                self._poll_jobs(jobs)
             self.session.data["status"] = "limit"
             self.session.save()
             self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可用 /continue 或补充指令继续；未自动重放任何操作。")

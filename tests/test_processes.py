@@ -124,7 +124,7 @@ class ProcessManagerTests(unittest.TestCase):
         ready = self.wait_for(job_id, lambda result: "ready" in result["output"], output_mode="tail")
         self.assertFalse(ready["complete"])
         live = self.manager.poll(job_id, wait_ms=0)
-        self.assertEqual(live["output"], ready["output"])
+        self.assertTrue(live["output"].startswith("HEADER"))
         self.assertEqual(len(live["output"].encode()), 2 * 1024)
         self.assertTrue(live["truncated"])
         self.assertTrue(self.manager.poll(job_id, offset=0)["output"].startswith("HEADER"))
@@ -136,10 +136,25 @@ class ProcessManagerTests(unittest.TestCase):
             timer.join()
         self.assertTrue(final["complete"])
         self.assertEqual(final["exit_code"], 0)
-        self.assertTrue(final["output"].startswith("HEADER"))
-        self.assertIn("done", final["output_tail"])
-        self.assertEqual(len(final["output"].encode()), 2 * 1024)
-        self.assertEqual(len(final["output_tail"].encode()), 2 * 1024)
+        self.assertEqual(final["offset"], live["next_offset"])
+        self.assertEqual(len(final["output"].encode()), 4 * 1024)
+        self.assertNotIn("output_tail", final)
+        self.assertTrue(final["has_more"])
+        self.assertIn("done", self.manager.poll(job_id, output_mode="tail")["output"])
+
+    def test_quiet_default_poll_does_not_repeat_a_delivered_log(self):
+        started = self.manager.run(python_command(
+            "from pathlib import Path;import time;print('ready',flush=True);"
+            "\nwhile not Path('finish').exists(): time.sleep(.01)\nprint('done')"), yield_time_ms=0)
+        job_id = started["job_id"]
+        self.wait_for(job_id, lambda result: 'ready' in result['output'], output_mode='tail')
+        self.assertEqual(self.manager.poll(job_id, wait_ms=0)['output'], 'ready\n')
+        self.assertEqual(self.manager.poll(job_id, wait_ms=0)['output'], '')
+        (self.workspace / 'finish').touch()
+        result = self.manager.poll(job_id)
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['output'], 'done\n')
+        self.assertEqual(self.manager.poll(job_id, output_mode='tail')['output'], 'ready\ndone\n')
 
     def test_default_python_encoding_handles_chinese(self):
         result = self.manager.run(python_command("print('中文输出🙂')"))

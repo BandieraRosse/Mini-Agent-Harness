@@ -138,6 +138,17 @@ def _events(response: Any, terminal: str = "[DONE]") -> Iterator[str]:
         # SSE comments, event names, IDs, and retry fields carry no completion data.
 
 
+# A gateway can report stop or tool_calls while Gemini reports an abnormal end.
+_NATIVE_FAILURE_REASONS = frozenset({
+    "finish_reason_unspecified", "safety", "content_filter", "recitation", "language",
+    "other", "blocklist", "prohibited_content", "spii", "malformed_function_call",
+    "image_safety", "image_prohibited_content", "image_other", "no_image",
+    "image_recitation", "unexpected_tool_call", "too_many_tool_calls",
+    "missing_thought_signature", "malformed_response", "escalation",
+    "pup_limited_disabled", "continuation",
+})
+
+
 def _validate_completion(result: Any) -> dict:
     """Reject incomplete transport/envelopes; argument semantics belong to the tool layer."""
     if not isinstance(result, dict) or not isinstance(result.get("choices"), list):
@@ -146,9 +157,13 @@ def _validate_completion(result: Any) -> dict:
         raise APIError("API must return exactly one completion choice")
     choice = result["choices"][0]
     reason = choice.get("finish_reason")
-    if reason not in ("stop", "tool_calls"):
-        if reason == "length":
-            raise APIError("Model output reached its token limit; no tool calls were accepted")
+    native_reason = choice.get("native_finish_reason")
+    if native_reason is not None and not isinstance(native_reason, str):
+        raise APIError("API returned an invalid native finish reason")
+    native_reason = (native_reason or "").strip().lower()
+    if reason in ("length", "max_tokens") or native_reason in ("length", "max_tokens"):
+        raise APIError("Model output reached its token limit; no tool calls were accepted")
+    if reason not in ("stop", "tool_calls") or native_reason in _NATIVE_FAILURE_REASONS:
         raise APIError("Model response did not finish successfully; no tool calls were accepted")
     message = choice.get("message")
     if not isinstance(message, dict) or message.get("role") != "assistant":
@@ -330,9 +345,10 @@ class ChatClient:
         for message in messages:
             clean = dict(message)
             clean.pop("responses_reasoning", None)
+            clean.pop("phase_confirmation", None)
             phase = clean.pop("phase", None)
             if clean.pop('phase_missing', False):
-                clean['content'] = 'Unaccepted draft; explicit phase was missing:\n' + (clean.get('content') or '')
+                clean['content'] = 'Previous reply with unconfirmed phase:\n' + (clean.get('content') or '')
             if clean.pop('completion_deferred', False):
                 phase = 'commentary'
                 clean['content'] = 'Unaccepted draft; required job results were still pending:\n' + (clean.get('content') or '')
@@ -448,7 +464,7 @@ class ChatClient:
         reasoning: list[str] = []
         refusal: list[str] = []
         calls: dict[int, dict] = {}
-        finish = None
+        finish = native_finish = None
         phase = end_turn = None
         usage: dict = {}
 
@@ -459,7 +475,7 @@ class ChatClient:
                 # Report enough to distinguish pre-output EOF from a lost final
                 # marker without logging response text or tool arguments.
                 raise APIError(
-                    f"{error}; finish_reason={finish if finish in ('stop', 'tool_calls', 'length', 'content_filter') else 'missing/unknown'}, "
+                    f"{error}; finish_reason={finish if finish in ('stop', 'tool_calls', 'length', 'max_tokens', 'content_filter') else 'missing/unknown'}, "
                     f"tool calls={len(calls)}, generated={'yes' if progress['generated'] else 'no'}",
                     retryable=True) from None
 
@@ -532,6 +548,10 @@ class ChatClient:
                             target[key] += value
                 if choice.get("finish_reason") is not None:
                     finish = choice["finish_reason"]
+                if choice.get("native_finish_reason") is not None:
+                    if native_finish is not None and native_finish != choice["native_finish_reason"]:
+                        raise APIError("API stream changed native finish reason")
+                    native_finish = choice["native_finish_reason"]
         self.check_cancelled()
         message: dict = {"role": "assistant", "content": "".join(content) or None}
         if phase is not None:
@@ -545,4 +565,5 @@ class ChatClient:
                 raise APIError("API stream omitted a tool call index")
             message["tool_calls"] = [calls[index] for index in sorted(calls)]
         return _validate_completion({"choices": [{"index": 0, "message": message, "finish_reason": finish,
+                                                 "native_finish_reason": native_finish,
                                                  "end_turn": end_turn}], "usage": usage})

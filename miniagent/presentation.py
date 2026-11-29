@@ -18,6 +18,8 @@ class ToolRecord:
     review: str | None = None
     live_status: dict | None = None
     status_provider: object = None
+    latest_result: dict | None = None
+    compact_hidden: bool = False
 
 
 def _short(value, limit=160):
@@ -145,7 +147,8 @@ def _details(label, values):
 
 def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
     """Render one stored tool call; never redact, mutate, or discard its data."""
-    result = {**(record.result or {}), **(record.live_status or {})}
+    latest = {} if detailed else (record.latest_result or {})
+    result = {**(record.result or {}), **latest, **(record.live_status or {})}
     if record.review and record.name in {"create_file", "replace_text", "apply_patch"}:
         result.pop("diff", None)
         result.pop("diff_truncated", None)
@@ -157,6 +160,8 @@ def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
     if result.get("status") in {"timed_out", "cancelled"}:
         status = {"timed_out": "超时", "cancelled": "已取消"}[result["status"]]
     fragments.append((f"class:tool.{state}", f" · {status}"))
+    if running and record.name == "run_command" and result.get("job_id"):
+        fragments.append(("class:tool.muted", f" · {result['job_id']}"))
     if result.get("exit_code") is not None:
         fragments.append((f"class:tool.{state}", f" · exit {result['exit_code']}"))
     if result.get("elapsed") is not None:

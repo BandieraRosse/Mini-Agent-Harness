@@ -492,7 +492,9 @@ def build_app(terminal, styles):
         elif terminal._approval:
             state = '等待审批'
         elif terminal._busy:
-            state = '正在执行工具' if terminal.current_tool else '正在请求模型'
+            tool = terminal.current_tool
+            state = '正在等待后台任务' if tool and tool.name == 'poll_command' else (
+                '正在执行工具' if tool else '正在请求模型')
         else:
             state = '等待输入'
         rendered_seconds = elapsed_seconds()
@@ -502,7 +504,7 @@ def build_app(terminal, styles):
                        'Ctrl+C / Esc 取消' if terminal._request and terminal._request['kind'] != 'read' else
                        'Ctrl+C 清空输入' if buffer.text else 'Ctrl+C 退出')
         queued = f' · 已排队 {len(terminal._pending_inputs)} 条' if terminal._pending_inputs else ''
-        follow_hint = ' · Enter 追加到下次请求' if following() else ''
+        follow_hint = ' · Enter 追加指令' if following() else ''
         return f' {state}{queued}{follow_hint} · {cancel_hint} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
     root = FloatContainer(HSplit([

@@ -11,6 +11,7 @@ from time import monotonic
 
 from . import __version__
 from .input import SlashCompleter, help_text
+from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
 from .presentation import ToolRecord, tool_fragments
 from .security import StreamRedactor
 
@@ -82,6 +83,7 @@ class Terminal:
         self._cancel = None
         self._closed = False
         self._processes = None
+        self._job_records = {}
         if self.tty and not plain:
             try:
                 from prompt_toolkit import PromptSession
@@ -220,26 +222,56 @@ class Terminal:
         if not isinstance(arguments, dict):
             arguments = {'arguments': arguments} if arguments is not None else {}
         self.current_tool = ToolRecord(self._safe(name), self.redact.value(arguments))
+        if name in {'poll_command', 'cancel_command'} and isinstance(arguments.get('job_id'), str):
+            self.current_tool.compact_hidden = arguments['job_id'] in self._job_records
         if name in {'poll_command', 'cancel_command'} and self._processes is not None:
             self._track_job(arguments.get('job_id'))
         self._append(self.current_tool)
-        if self.editor is None:
+        if self.editor is None and (self.detailed or not self.current_tool.compact_hidden):
             self._write(tool_fragments(self.current_tool, detailed=self.detailed))
+
+    def _store_tool_result(self, record, result):
+        record.result = self.redact.value(result)
+        record.live_status = None
+        if result.get('complete'):
+            record.status_provider = None
+        job_id = record.result.get('job_id')
+        if not isinstance(job_id, str) or 'complete' not in result:
+            record.compact_hidden = False
+            return None
+        if record.name == 'run_command':
+            self._job_records[job_id] = record
+            return None
+        original = self._job_records.get(job_id)
+        if original is None:
+            return None
+        record.compact_hidden = True
+        latest = record.result.copy()
+        if not (latest.get('output') or latest.get('output_tail')):
+            latest.pop('output', None)
+        else:
+            latest.setdefault('output_tail', '')
+        previous = original.latest_result or original.result or {}
+        original.latest_result = {**previous, **latest}
+        original.live_status = None
+        if result['complete']:
+            original.status_provider = None
+        return original
 
     def result(self, result):
         with self._lock:
             if self.current_tool is None:
                 self.current_tool = ToolRecord('tool', {})
                 self.events.append(self.current_tool)
-            self.current_tool.result = self.redact.value(result)
-            self.current_tool.live_status = None
-            if result.get('complete'):
-                self.current_tool.status_provider = None
             record = self.current_tool
+            original = self._store_tool_result(record, result)
             self.current_tool = None
             self._changed()
         if self.editor is None:
-            self._write([*tool_fragments(record, detailed=self.detailed), ('', '\n')])
+            if self.detailed or not record.compact_hidden:
+                self._write([*tool_fragments(record, detailed=self.detailed), ('', '\n')])
+            elif original is not None and result.get('complete'):
+                self._write([*tool_fragments(original), ('', '\n')])
 
     def _track_job(self, job_id):
         with self._lock:
@@ -251,6 +283,7 @@ class Terminal:
         """Refresh presentation only; tool observations remain immutable."""
         with self._lock:
             changed = False
+            notices = []
             for record in self.events:
                 if not isinstance(record, ToolRecord) or record.status_provider is None:
                     continue
@@ -260,6 +293,11 @@ class Terminal:
                     changed = True
                 if not status or status.get('complete'):
                     record.status_provider = None
+                    if status.get('job_id') and not self._busy and record.name == 'run_command':
+                        label = {'timed_out': '超时', 'cancelled': '已取消'}.get(
+                            status.get('status'), '已完成' if status.get('ok') else '失败')
+                        notices.append(TextRecord(f"后台任务 {status['job_id']} {label}\n", 'notice'))
+            self.events.extend(notices)
             if changed:
                 self._changed()
 
@@ -336,6 +374,8 @@ class Terminal:
             result = []
             for event in self.events[start:]:
                 if isinstance(event, ToolRecord):
+                    if event.compact_hidden and not self.detailed:
+                        continue
                     result.extend(tool_fragments(event, self.detailed))
                     result.append(('', '\n'))
                 elif self.detailed or not event.detail_only:
@@ -367,6 +407,10 @@ class Terminal:
             pending, self._pending_inputs = self._pending_inputs, []
             self._changed()
             return pending
+
+    def has_pending_inputs(self):
+        with self._lock:
+            return bool(self._pending_inputs)
 
     def run_action(self, action, *, client=None, processes=None, allow_input=False):
         if self.editor is None:
@@ -456,6 +500,7 @@ class Terminal:
     def clear_history(self, *, clear_screen=False):
         with self._lock:
             self.events.clear()
+            self._job_records.clear()
             self.current_tool = None
             self._scroll_line = None
             self._changed()
@@ -470,12 +515,14 @@ class Terminal:
             if role == 'user':
                 self.events.append(TextRecord('› ' + self._safe(message['content']) + '\n\n', 'user'))
             elif role == 'assistant':
-                if message.get('phase_missing'):
-                    self.events.append(TextRecord('曾隐藏缺少阶段标记的回复草稿。\n', 'notice'))
-                elif message.get('completion_deferred'):
+                if message.get('completion_deferred'):
                     self.events.append(TextRecord('必需任务结果未齐，曾暂缓最终答复。\n', 'notice'))
+                elif message.get('phase_confirmation'):
+                    self.events.append(TextRecord(PHASE_CONFIRMED_NOTICE + '\n', 'notice'))
                 elif message.get('content'):
                     self.events.append(TextRecord(self._safe(message['content']) + '\n\n'))
+                if message.get('phase_missing'):
+                    self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
                 for call in message.get('tool_calls', []):
                     function = call['function']
                     try:
@@ -494,7 +541,7 @@ class Terminal:
                     result = {'output': message['content']}
                 if not isinstance(result, dict):
                     result = {'output': result}
-                records[message['tool_call_id']].result = self.redact.value(result)
+                self._store_tool_result(records[message['tool_call_id']], result)
         self._changed()
 
     def choose(self, title, options):

@@ -47,7 +47,7 @@ def _command_observation(result):
         keys.append("timeout")
     if running or has_more or truncated or result.get("skipped_range"):
         keys.append("job_id")
-    if running and result.get("purpose") == "service":
+    if running and result.get("purpose") in {"service", "launch"}:
         keys.append("purpose")
     if running or has_more:
         keys.append("next_offset")

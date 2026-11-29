@@ -177,7 +177,8 @@ def main(argv=None):
 
         task = args.prompt or args.task
         if task:
-            return 0 if ui.run_action(lambda: agent.run(task), client=client, processes=processes, allow_input=True) else 1
+            return 0 if ui.run_action(lambda: agent.run(task, interactive=False), client=client,
+                                      processes=processes, allow_input=True) else 1
         while True:
             try:
                 try:
@@ -200,7 +201,14 @@ def main(argv=None):
                             ui.notice("当前会话没有可继续的任务。")
                             continue
                         connect()
-                        ui.run_action(agent.run, client=client, processes=processes, allow_input=True)
+                        ui.run_action(lambda: agent.run(interactive=ui.tty), client=client,
+                                      processes=processes, allow_input=True)
+                        continue
+                    if command == "/cancel":
+                        if not argument or len(argument.split()) != 1:
+                            raise ValueError("用法：/cancel JOB_ID")
+                        ui.tool('cancel_command', {'job_id': argument})
+                        ui.result(processes.cancel(argument, observe=False))
                         continue
                     if command == "/help":
                         ui.print(HELP)
@@ -332,7 +340,8 @@ def main(argv=None):
                         ui.error("未知命令或参数；输入 /help 查看帮助。")
                     continue
                 connect()
-                ui.run_action(lambda: agent.run(prompt), client=client, processes=processes, allow_input=True)
+                ui.run_action(lambda: agent.run(prompt, interactive=ui.tty), client=client,
+                              processes=processes, allow_input=True)
             except KeyboardInterrupt:
                 ui.end_stream()
                 processes.close()

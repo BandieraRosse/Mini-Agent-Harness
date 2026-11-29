@@ -6,6 +6,8 @@ fallback; adapters may also supply native phase/end_turn metadata.
 
 PHASES = ("commentary", "final_answer")
 MARKERS = {f"[{phase}]": phase for phase in PHASES}
+PHASE_UNCONFIRMED_NOTICE = "回复阶段未确认。"
+PHASE_CONFIRMED_NOTICE = "上一条回复的阶段已确认。"
 
 
 def classify(message, end_turn=None):
@@ -73,11 +75,10 @@ class MessageDisplay:
                 self.emit(body)
                 self.pending = ""
                 return
-        # Untagged text stays buffered until native metadata or tool calls
-        # establish a phase. Never show a draft that will require repair.
+        # Untagged text stays buffered until the response has been validated.
 
     def finish(self, message, *, admitted=True):
-        if admitted and message.get('phase') and not self.started:
+        if admitted and not self.started:
             content = message.get("content") or message.get("refusal")
             if content:
                 self.emit(content)

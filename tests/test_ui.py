@@ -9,12 +9,19 @@ from miniagent.ui import Terminal, terminal_text
 
 
 class UITests(unittest.TestCase):
-    def test_restore_hides_phase_missing_draft(self):
+    def test_restore_shows_unconfirmed_reply_without_repeating_identical_confirmation(self):
         terminal = Terminal(Redactor(), plain=True)
-        terminal.restore([{'role': 'assistant', 'content': 'hidden draft', 'phase_missing': True},
+        terminal.restore([{'role': 'assistant', 'content': 'earlier reply', 'phase_missing': True},
+                          {'role': 'assistant', 'content': 'earlier reply', 'phase': 'final_answer',
+                           'phase_confirmation': True},
+                          {'role': 'assistant', 'content': 'deferred final', 'phase': 'final_answer',
+                           'completion_deferred': True},
                           {'role': 'assistant', 'content': 'accepted', 'phase': 'final_answer'}])
         shown = ''.join(text for _, text in terminal.fragments())
-        self.assertNotIn('hidden draft', shown)
+        self.assertEqual(shown.count('earlier reply'), 1)
+        self.assertIn('回复阶段未确认', shown)
+        self.assertIn('上一条回复的阶段已确认', shown)
+        self.assertNotIn('deferred final', shown)
         self.assertIn('accepted', shown)
 
     @unittest.skipUnless(importlib.util.find_spec('prompt_toolkit'), 'prompt-toolkit is not installed')
@@ -83,6 +90,28 @@ class UITests(unittest.TestCase):
             self.assertIsNone(record.status_provider)
             manager.poll(result['job_id'])
             self.assertEqual(manager.completion_blockers(), [])
+
+    def test_compact_polls_update_original_command_and_preserve_details(self):
+        terminal = Terminal(Redactor(), plain=True)
+        initial = {'job_id': 'job', 'ok': True, 'complete': False, 'status': 'running', 'output': 'first'}
+        latest = {**initial, 'complete': True, 'status': 'completed', 'exit_code': 0, 'output': 'last'}
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            terminal.tool('run_command', {'command': 'command'})
+            terminal.result(initial)
+            terminal.tool('poll_command', {'job_id': 'job'})
+            terminal.result({**initial, 'output': ''})
+            terminal.tool('poll_command', {'job_id': 'job'})
+            terminal.result(latest)
+        self.assertNotIn('Poll job', output.getvalue())
+        compact = ''.join(text for _, text in terminal.fragments())
+        self.assertEqual(compact.count('• '), 1)
+        self.assertIn('last', compact)
+        self.assertIn('exit 0', compact)
+        self.assertEqual(terminal.events[0].result, initial)
+        terminal.toggle_details()
+        detailed = ''.join(text for _, text in terminal.fragments())
+        self.assertEqual(detailed.count('Poll job'), 2)
+        self.assertIn('first', detailed)
 
     def test_work_summary_shows_duration_and_local_end_timestamp(self):
         terminal = Terminal(Redactor(), plain=True)
