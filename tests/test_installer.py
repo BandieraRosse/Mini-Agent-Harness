@@ -66,9 +66,10 @@ class InstallerTests(unittest.TestCase):
         prefix = self.root / "中文 app % name!"
         manifest, data = self.bundle()
         with patch.object(self.installer, "WINDOWS", True):
-            for _ in range(2):
-                with patch.object(self.installer, "download", side_effect=[manifest, data]):
+            for downloads in ([manifest, data], [manifest]):
+                with patch.object(self.installer, "download", side_effect=downloads) as download:
                     installed, launcher = self.installer.install("https://example.test", prefix, self.bin_dir)
+                self.assertEqual(download.call_count, len(downloads))
                 self.assertEqual(launcher.name, "miniagent.cmd")
                 text = launcher.read_text(encoding="utf-8")
                 self.assertIn("setlocal DisableDelayedExpansion", text)
@@ -76,10 +77,61 @@ class InstallerTests(unittest.TestCase):
                 self.assertIn('" %*', text)
                 self.assertTrue((prefix / "releases" / ("1.0.0-" + installed["sha256"][:16]) / "agent.py").is_file())
             original = launcher.read_bytes()
-            with patch.object(self.installer, "download", side_effect=[manifest, b"bad"]):
+            new_manifest, new_data = self.bundle(b"# Updated release\n")
+            with patch.object(self.installer, "download", side_effect=[new_manifest, b"bad"]):
                 with self.assertRaisesRegex(ValueError, "checksum/size mismatch"):
                     self.installer.install("https://example.test", prefix, self.bin_dir)
             self.assertEqual(launcher.read_bytes(), original)
+            with patch.object(self.installer, "download", side_effect=[new_manifest, new_data]) as download:
+                updated, _ = self.installer.install("https://example.test", prefix, self.bin_dir)
+            self.assertEqual(download.call_count, 2)
+            self.assertNotEqual(installed["sha256"], updated["sha256"])
+            self.assertIn(updated["sha256"][:16], launcher.read_text(encoding="utf-8"))
+            self.assertTrue((prefix / "releases" / ("1.0.0-" + installed["sha256"][:16])).is_dir())
+
+    def test_installed_release_recreates_launcher_using_only_manifest(self):
+        prefix = self.root / "app"
+        manifest, data = self.bundle()
+        with patch.object(self.installer, "download", side_effect=[manifest, data]):
+            _, launcher = self.installer.install("https://example.test", prefix, self.bin_dir)
+        original = launcher.read_bytes()
+        launcher.unlink()
+        with patch.object(self.installer, "download", return_value=manifest) as download:
+            self.installer.install("https://example.test", prefix, self.bin_dir)
+        download.assert_called_once_with("https://example.test/manifest.json", 16_384)
+        self.assertEqual(launcher.read_bytes(), original)
+
+    def test_unverified_release_is_not_downloaded_or_replaced(self):
+        manifest, _ = self.bundle()
+        digest = json.loads(manifest)["sha256"]
+        for invalid in ("wrong digest", "missing agent", "missing package entry", "symlink", "dangling symlink"):
+            with self.subTest(invalid=invalid):
+                prefix = self.root / invalid
+                release = prefix / "releases" / ("1.0.0-" + digest[:16])
+                outside = self.root / (invalid + " target")
+                release.parent.mkdir(parents=True)
+                if "symlink" in invalid:
+                    if invalid == "symlink":
+                        outside.mkdir()
+                    try:
+                        release.symlink_to(outside, target_is_directory=True)
+                    except (OSError, NotImplementedError):
+                        continue  # Some Windows environments cannot create symlinks.
+                else:
+                    (release / "miniagent").mkdir(parents=True)
+                    (release / ".release-sha256").write_text("0" * 64 if invalid == "wrong digest" else digest)
+                    if invalid != "missing agent":
+                        (release / "agent.py").touch()
+                    if invalid != "missing package entry":
+                        (release / "miniagent/__init__.py").touch()
+                with patch.object(self.installer, "download", return_value=manifest) as download:
+                    with self.assertRaisesRegex(ValueError, "not a verified MiniAgent installation"):
+                        self.installer.install("https://example.test", prefix, self.bin_dir)
+                download.assert_called_once()
+                self.assertFalse((release / ".launcher-directory").exists())
+                self.assertFalse(self.bin_dir.exists())
+                if "symlink" in invalid:
+                    self.assertEqual(release.readlink(), outside)
 
     def test_windows_refuses_to_overwrite_unmanaged_command(self):
         self.bin_dir.mkdir()
@@ -109,7 +161,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(' "$@"', text)
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "Requires POSIX shell")
-    def test_termux_bootstrap_upgrades_before_curl_and_stops_on_failure(self):
+    def test_termux_bootstrap_skips_apt_when_requirements_are_ready(self):
         commands = self.root / "commands"
         commands.mkdir()
         log = self.root / "calls"
@@ -117,51 +169,122 @@ class InstallerTests(unittest.TestCase):
             "#!" + sys.executable + "\n"
             "import os, pathlib, sys\n"
             "name = pathlib.Path(sys.argv[0]).name\n"
-            "if os.environ.get('DEBIAN_FRONTEND') != 'noninteractive': sys.exit(71)\n"
             "with open(os.environ['CALL_LOG'], 'a') as f:\n"
             "    f.write(name + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n"
-            "if name == 'dpkg':\n"
-            "    if '--force-confold' not in sys.argv: sys.exit(72)\n"
-            "    sys.exit(int(os.environ['CONFIGURE_STATUS']))\n"
-            "if name == 'apt' and sys.argv[1] in ('full-upgrade', 'install'):\n"
-            "    if 'Dpkg::Options::=--force-confold' not in sys.argv: sys.exit(73)\n"
-            "if name == 'apt' and sys.argv[1] == 'full-upgrade':\n"
-            "    sys.exit(int(os.environ['UPGRADE_STATUS']))\n"
-            "if name == 'curl':\n"
-            "    pathlib.Path(sys.argv[-1]).write_text('exit 0\\n')\n"
+            "if name == 'python': sys.exit(0)\n"
+            "if name in ('apt', 'dpkg'): sys.exit(70)\n"
+            "if name == 'curl' and sys.argv[1] != '--version':\n"
+            "    pathlib.Path(sys.argv[-1]).write_text('test -n \"$PYTHON\"\\n')\n"
         )
-        for name in ("pkg", "dpkg", "apt", "curl"):
+        for name in ("pkg", "dpkg", "apt", "curl", "python"):
             command = commands / name
             command.write_text(helper, encoding="utf-8")
             command.chmod(0o755)
-        for configure_status, status in ((0, 0), (0, 9), (8, 0)):
-            with self.subTest(configure_status=configure_status, upgrade_status=status):
-                log.write_text("", encoding="utf-8")
-                env = dict(os.environ, PATH=str(commands) + os.pathsep + os.environ["PATH"],
-                           PREFIX=str(self.root), CALL_LOG=str(log), UPGRADE_STATUS=str(status),
-                           CONFIGURE_STATUS=str(configure_status))
-                result = subprocess.run(["sh", str(ROOT / "scripts/install-termux.sh"),
-                                         "https://example.test"], env=env, capture_output=True,
-                                        text=True, timeout=10)
-                calls = log.read_text(encoding="utf-8").splitlines()
-                self.assertEqual(result.returncode, configure_status or status, result.stderr)
-                self.assertIn('速度可能较慢', result.stdout)
-                self.assertNotIn('\x1b[', result.stdout)
-                if configure_status or status:
-                    self.assertNotIn('安装完毕', result.stdout)
-                else:
-                    self.assertIn('安装完毕！重启终端后，输入 miniagent 即可使用。', result.stdout)
-                self.assertEqual(calls[0], "dpkg --force-confold --configure --pending")
-                if configure_status:
-                    self.assertEqual(len(calls), 1)
-                    continue
-                self.assertEqual(calls[1:3], ["apt update -y",
-                                            "apt full-upgrade -y -o Dpkg::Options::=--force-confold"])
-                if status:
-                    self.assertEqual(len(calls), 3)
-                else:
-                    self.assertEqual(calls[3], "apt install -y -o Dpkg::Options::=--force-confold python curl termux-api")
-                    self.assertTrue(calls[4].startswith("curl -fsSL https://example.test/install.sh -o "))
+        env = dict(os.environ, PATH=str(commands) + os.pathsep + os.environ["PATH"],
+                   PREFIX=str(self.root), CALL_LOG=str(log))
+        result = subprocess.run(["sh", str(ROOT / "scripts/install-termux.sh"),
+                                 "https://example.test"], env=env, capture_output=True,
+                                text=True, timeout=10)
+        calls = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('跳过 apt 更新与系统升级', result.stdout)
+        self.assertFalse(any(call.startswith(('apt ', 'dpkg ')) for call in calls))
+        self.assertTrue(any(call.startswith("curl -fsSL https://example.test/install.sh -o ") for call in calls))
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "Requires POSIX shell")
+    def test_termux_bootstrap_prepares_environment_and_validates_arguments(self):
+        commands = self.root / "commands"
+        commands.mkdir()
+        log = self.root / "calls"
+        helper = (
+            "#!" + sys.executable + "\n"
+            "import os, pathlib, sys\n"
+            "name = pathlib.Path(sys.argv[0]).name\n"
+            "if name in ('apt', 'dpkg') and os.environ.get('DEBIAN_FRONTEND') != 'noninteractive': sys.exit(71)\n"
+            "with open(os.environ['CALL_LOG'], 'a') as f:\n"
+            "    f.write(name + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+            "state = pathlib.Path(os.environ['STATE'])\n"
+            "if name == 'python': sys.exit(int(os.environ['OLD_PYTHON'] == '1' and not state.exists()))\n"
+            "if name == 'dpkg':\n"
+            "    if '--force-confold' not in sys.argv: sys.exit(72)\n"
+            "    sys.exit(8 if os.environ['FAILURE'] == 'dpkg' else 0)\n"
+            "if name == 'apt' and sys.argv[1] in ('full-upgrade', 'install'):\n"
+            "    if 'Dpkg::Options::=--force-confold' not in sys.argv: sys.exit(73)\n"
+            "if name == 'apt':\n"
+            "    if sys.argv[1] == os.environ['FAILURE']: sys.exit(9)\n"
+            "    if sys.argv[1] == 'install':\n"
+            "        for package in sys.argv[4:]:\n"
+            "            target = pathlib.Path(sys.argv[0]).with_name(package)\n"
+            "            target.write_bytes(pathlib.Path(sys.argv[0]).read_bytes())\n"
+            "            target.chmod(0o755)\n"
+            "        state.touch()\n"
+            "if name == 'curl':\n"
+            "    if sys.argv[1] == '--version': sys.exit(int(os.environ['BROKEN_CURL']))\n"
+            "    pathlib.Path(sys.argv[-1]).write_text('test -n \"$PYTHON\"\\n')\n"
+        )
+        for name in ("sh", "mktemp", "rm"):
+            (commands / name).symlink_to(shutil.which(name))
+        state = self.root / "installed"
+
+        def run(*args, missing=(), old_python=False, failure="", prefix=True, broken_curl=False):
+            state.unlink(missing_ok=True)
+            log.write_text("", encoding="utf-8")
+            for name in ("pkg", "dpkg", "apt", "curl", "python"):
+                command = commands / name
+                command.unlink(missing_ok=True)
+                if name not in missing:
+                    command.write_text(helper, encoding="utf-8")
+                    command.chmod(0o755)
+            env = dict(os.environ, PATH=str(commands), PYTHON="", PREFIX=str(self.root) if prefix else "",
+                       CALL_LOG=str(log), STATE=str(state), OLD_PYTHON=str(int(old_python)), FAILURE=failure,
+                       BROKEN_CURL=str(int(broken_curl)))
+            result = subprocess.run([str(commands / "sh"), str(ROOT / "scripts/install-termux.sh"), *args],
+                                    env=env, capture_output=True, text=True, timeout=10)
+            self.assertNotIn("\x1b[", result.stdout)
+            calls = log.read_text(encoding="utf-8").splitlines()
+            return result, [c for c in calls if c.startswith(("apt ", "dpkg "))], [
+                c for c in calls if c.startswith("curl -fsSL ")]
+
+        upgrade = ["dpkg --force-confold --configure --pending", "apt update -y",
+                   "apt full-upgrade -y -o Dpkg::Options::=--force-confold"]
+        install = "apt install -y -o Dpkg::Options::=--force-confold "
+        for missing, old_python, packages in ((('python',), False, 'python'), ((), True, 'python'),
+                                              (('curl',), False, 'curl'), (('python', 'curl'), False, 'python curl')):
+            with self.subTest(missing=missing, old_python=old_python):
+                result, calls, downloads = run("https://example.test", missing=missing, old_python=old_python)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("速度可能较慢", result.stdout)
+                self.assertEqual(calls, upgrade + [install + packages])
+                self.assertEqual(len(downloads), 1)
+        for index, failure in enumerate(("dpkg", "update", "full-upgrade", "install")):
+            with self.subTest(failure=failure):
+                result, calls, downloads = run(old_python=True, failure=failure)
+                self.assertEqual(result.returncode, 8 if index == 0 else 9, result.stderr)
+                self.assertNotIn("安装完毕", result.stdout)
+                self.assertEqual(downloads, [])
+                self.assertEqual(calls, (upgrade + [install + "python"])[:index + 1])
+        for url in ((), ("https://example.test/",)):
+            for flags in ((), ("--full-upgrade",)):
+                with self.subTest(url=url, flags=flags):
+                    result, calls, downloads = run(*url, *flags)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(calls, upgrade if flags else [])
+                    server = url[0].rstrip("/") if url else "http://124.221.221.10:8765"
+                    self.assertEqual(len(downloads), 1)
+                    self.assertTrue(downloads[0].startswith(f"curl -fsSL {server}/install.sh -o "))
+        for args in (("--invalid",), ("--full-upgrade", "https://example.test"),
+                     ("https://example.test", "--full-upgrade", "extra")):
+            with self.subTest(args=args):
+                result, calls, downloads = run(*args)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Usage:", result.stderr)
+                self.assertEqual(calls + downloads, [])
+        for kwargs in ({"prefix": False}, {"missing": ("pkg",)}, {"broken_curl": True}):
+            with self.subTest(kwargs=kwargs):
+                result, calls, downloads = run(**kwargs)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("curl is not usable" if "broken_curl" in kwargs else "inside Termux", result.stderr)
+                self.assertEqual(calls + downloads, [])
 
     def test_windows_user_path_is_preserved_and_case_insensitively_idempotent(self):
         registry = MagicMock()

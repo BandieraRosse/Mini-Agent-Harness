@@ -139,6 +139,20 @@ def unpack(archive, destination, version):
     return root
 
 
+def existing_release(release, digest):
+    if not release.exists() and not release.is_symlink():
+        return False
+    marker = release / ".release-sha256"
+    package = release / "miniagent"
+    files = (marker, release / "agent.py", package / "__init__.py")
+    if (release.is_symlink() or not release.is_dir() or package.is_symlink()
+            or any(path.is_symlink() or not path.is_file() for path in files)
+            or (release / ".launcher-directory").is_symlink()
+            or marker.stat().st_size != len(digest) or marker.read_bytes() != digest.encode("ascii")):
+        raise ValueError("Existing release directory is not a verified MiniAgent installation")
+    return True
+
+
 def install(url, prefix, bin_dir, *, expected=None, direct=False):
     url = base_url(url)
     prefix, bin_dir = Path(prefix).expanduser().resolve(), Path(bin_dir).expanduser().resolve()
@@ -155,41 +169,37 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False):
     manifest = release_manifest(fetch('manifest.json', 16_384))
     if expected is not None and manifest != expected:
         raise ValueError('Release changed after confirmation. Restart to check again.')
-    archive = fetch(manifest['filename'], manifest['size'])
-    if len(archive) != manifest["size"] or hashlib.sha256(archive).hexdigest() != manifest["sha256"]:
-        raise ValueError("Release checksum/size mismatch; existing installation was kept")
-    prefix.mkdir(parents=True, exist_ok=True)
     releases = prefix / "releases"
     if releases.is_symlink():
         raise ValueError("Release storage must not be a symbolic link")
-    releases.mkdir(exist_ok=True)
     releases.resolve().relative_to(prefix)
     release = releases / (manifest["version"] + "-" + manifest["sha256"][:16])
-    # Staging and cleanup stay within the explicit installation directory.
-    with tempfile.TemporaryDirectory(prefix=".install-", dir=prefix) as temporary:
-        staging = Path(temporary).resolve()
-        staging.relative_to(prefix)
-        bundle = staging / "release.tar.gz"
-        bundle.write_bytes(archive)
-        extracted = unpack(bundle, staging, manifest["version"])
-        marker = release / ".release-sha256"
-        if release.exists() or release.is_symlink():
-            if release.is_symlink() or not marker.is_file() or marker.read_text() != manifest["sha256"]:
-                raise ValueError("Existing release directory is not a verified MiniAgent installation")
-        else:
-            (extracted / ".release-sha256").write_text(manifest["sha256"], encoding="ascii")
-            extracted.rename(release)
-        (release / '.launcher-directory').write_text(str(bin_dir), encoding='utf-8')
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        text = launcher_text(release)
-        fd, name = tempfile.mkstemp(prefix=".miniagent-", dir=bin_dir)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n" if WINDOWS else "\n") as handle:
-                handle.write(text)
-            os.chmod(name, 0o755)
-            os.replace(name, launcher)
-        finally:
-            Path(name).unlink(missing_ok=True)
+    if not existing_release(release, manifest["sha256"]):
+        archive = fetch(manifest['filename'], manifest['size'])
+        if len(archive) != manifest["size"] or hashlib.sha256(archive).hexdigest() != manifest["sha256"]:
+            raise ValueError("Release checksum/size mismatch; existing installation was kept")
+        releases.mkdir(parents=True, exist_ok=True)
+        # Staging and cleanup stay within the explicit installation directory.
+        with tempfile.TemporaryDirectory(prefix=".install-", dir=prefix) as temporary:
+            staging = Path(temporary).resolve()
+            staging.relative_to(prefix)
+            bundle = staging / "release.tar.gz"
+            bundle.write_bytes(archive)
+            extracted = unpack(bundle, staging, manifest["version"])
+            if not existing_release(release, manifest["sha256"]):
+                (extracted / ".release-sha256").write_text(manifest["sha256"], encoding="ascii")
+                extracted.rename(release)
+    (release / '.launcher-directory').write_text(str(bin_dir), encoding='utf-8')
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    text = launcher_text(release)
+    fd, name = tempfile.mkstemp(prefix=".miniagent-", dir=bin_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n" if WINDOWS else "\n") as handle:
+            handle.write(text)
+        os.chmod(name, 0o755)
+        os.replace(name, launcher)
+    finally:
+        Path(name).unlink(missing_ok=True)
     return manifest, launcher
 
 

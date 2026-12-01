@@ -21,7 +21,7 @@ python3 scripts/distribute.py --build --bind 0.0.0.0 --port 8765
 python3 scripts/distribute.py --bind 0.0.0.0 --port 8765
 ```
 
-服务只提供 `/install.sh`、`/install.ps1`、`/install.py`、`/manifest.json` 和当前发布包，根路径显示 Linux、Windows 和 Termux 安装命令。项目文件、密钥、会话和目录列表不会作为下载内容提供。服务是公开下载服务，不带登录；在公网使用时，可放在已有 HTTPS 反向代理后，客户端填写对应 HTTPS 地址。
+服务只提供 `/install.sh`、`/install-termux.sh`、`/install.ps1`、`/install.py`、`/manifest.json` 和当前发布包，根路径显示 Linux、Windows 和 Termux 安装命令。项目文件、密钥、会话和目录列表不会作为下载内容提供。服务是公开下载服务，不带登录；在公网使用时，可放在已有 HTTPS 反向代理后，客户端填写对应 HTTPS 地址。
 
 ## 2. 新 Linux 服务器安装
 
@@ -66,7 +66,7 @@ PYTHON=/usr/bin/python3.11 sh install-miniagent.sh http://SERVER:8765 \
 
 ### Android / Termux
 
-同一条安装命令也用于更新，保留用户配置和项目会话；更新后退出旧 MiniAgent 并重新启动。入口开始以黄色提示包升级和下载可能较慢，建议使用加速器或更换软件源；安装完成以绿色提示重启终端并运行 `miniagent`。重定向输出、`TERM=dumb` 或设置 `NO_COLOR` 时使用无色文字。
+同一条安装命令也用于更新，保留用户配置和项目会话；更新后退出旧 MiniAgent 并重新启动。需要升级 Termux 软件包时会提示此步骤可能较慢；重定向输出、`TERM=dumb` 或设置 `NO_COLOR` 时使用无色文字。
 
 云服务器更新代码、构建发布包并重启分发服务后，在手机 Termux 输入这一行即可安装或升级（默认分发端口 8765）：
 
@@ -74,7 +74,15 @@ PYTHON=/usr/bin/python3.11 sh install-miniagent.sh http://SERVER:8765 \
 curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh
 ```
 
-专用入口使用 apt 更新包索引并完整升级已有 Termux 包，再安装 Python/curl/termux-api 命令包并安装 MiniAgent、配置 PATH。完成后新开一个 Termux 会话，输入 `miniagent` 启动；首次配置模型和密钥。Termux:API Android 应用仍需单独安装，见下面第 1 步。若当前 Termux 没有 curl，先执行 `apt update && apt full-upgrade && apt install curl`。服务器需开放实际使用的分发端口；此入口须部署后才能使用，尚未验证公网连通性。其他地址可传参：`curl -fsSL https://example.com/install-termux.sh | sh -s -- https://example.com`。
+专用入口会先检查可运行的 Python 3.10+（`python3` 或 `python`）和 curl。两者可用时，日常升级不运行任何 `dpkg` 或 `apt` 命令。安装器先读取 manifest；如果已安装的发布目录有匹配的完整 SHA-256 标记和所需入口文件，就复用该目录并更新启动器，不下载压缩包。新摘要（即使版本号相同）仍按原流程下载并校验；发现已有同名目录不符合校验条件时会报错，不覆盖目录。
+
+缺少运行环境时，入口会更新软件包索引、完整升级已有 Termux 包，并只安装缺少的 Python/curl。若尚未安装 curl，以致无法下载入口脚本，先执行 `apt update && apt full-upgrade && apt install curl`。主动维护系统可在默认服务器下执行：
+
+```sh
+curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh -s -- --full-upgrade
+```
+
+使用其他分发服务器时，将地址作为第一个参数，例如 `curl -fsSL https://example.com/install-termux.sh | sh -s -- https://example.com --full-upgrade`；日常更新省略 `--full-upgrade`。完成后新开一个 Termux 会话，输入 `miniagent` 启动；首次运行再配置模型和密钥。
 
 若出现 `CANNOT LINK EXECUTABLE "curl": cannot locate symbol "SSL_..."`，说明 libcurl 与实际加载的 OpenSSL 库不匹配，常见于部分升级。先直接用 apt 修复，避免 pkg 的镜像检查调用已失效的 curl：
 
@@ -86,21 +94,23 @@ curl --version
 
 每步成功后再执行下一步。若完整升级后仍报相同错误，执行 `apt install --reinstall openssl libcurl curl`，再检查 `curl --version`。若 apt 报错，应保留完整输出排查软件源或依赖，不能继续安装。恢复后重新运行安装命令，无需清空 Termux 数据。此流程尚未在 Android 真机验证。
 
-一行安装通过管道运行，包操作不能等待键盘输入。入口先用 `dpkg --force-confold --configure --pending` 恢复未完成的配置，再执行完整升级和依赖安装；这些步骤设置非交互模式，并向 dpkg 传递保留已有配置文件的选项，避免 `openssl.cnf` 冲突导致 `end of file on stdin at conffile prompt`。发生该错误后，只要 curl 能启动，即可重新执行同一行安装命令恢复。若 curl 也无法启动，先手动执行 `dpkg --force-confold --configure --pending`，再执行上面的 apt 恢复步骤。其他包错误会停止安装，需根据输出排查。
+一行安装通过管道运行，包操作不能等待键盘输入。仅在缺少运行环境或显式传入 `--full-upgrade` 时，入口才先用 `dpkg --force-confold --configure --pending` 恢复未完成的配置，再执行完整升级和依赖安装；这些步骤设置非交互模式，并向 dpkg 传递保留已有配置文件的选项，避免 `openssl.cnf` 冲突导致 `end of file on stdin at conffile prompt`。发生该错误后，只要 curl 能启动，即可使用 `--full-upgrade` 重新执行安装命令恢复。若 curl 也无法启动，先手动执行 `dpkg --force-confold --configure --pending`，再执行上面的 apt 恢复步骤。其他包错误会停止安装，需根据输出排查。
 
 Android 适配目标是 Termux 中的 Python 3.10+ 终端环境，无需 root、Ubuntu/proot 或编译器。发布包附带纯 Python 依赖，可复用 Linux 安装器。安装和项目目录放在 Termux 私有 HOME 下；文件创建优先使用硬链接，Python 缺少该接口或文件系统不支持时回退为独占创建，仍避免覆盖已有文件；回退期间可能读到未完成内容。共享存储的权限及其他文件系统能力仍需实际验证。
 
 1. 按 [Termux 官方安装说明](https://github.com/termux/termux-app#installation) 安装 Termux；需要复制到手机系统剪贴板时，同时安装 [Termux:API Android 应用](https://github.com/termux/termux-api)。两者必须来自同一渠道（例如都来自 F-Droid），避免签名不兼容；终端内的命令包不能代替 Android 应用。
-2. 在 Termux 准备 Python、下载工具及剪贴板命令：
+2. 如需手动准备 MiniAgent 的运行环境，在 Termux 安装 Python 和下载工具：
 
 ```bash
 apt update
 apt full-upgrade
-apt install python curl termux-api
+apt install python curl
 python --version
 ```
 
-3. 将 `http://SERVER:8765` 换成实际分发地址；若分发服务配置 HTTPS，使用对应的 HTTPS 地址：
+剪贴板集成是可选功能；装好第 1 步所述的同来源 Android 应用后，再运行 `apt install termux-api`。
+
+3. 若要绕过 Termux 专用入口手动安装，使用以下通用命令。将 `http://SERVER:8765` 换成实际分发地址；若分发服务配置 HTTPS，使用对应的 HTTPS 地址：
 
 ```bash
 server='http://SERVER:8765'
@@ -121,7 +131,7 @@ printf '%s' 'MiniAgent 中文复制测试' | termux-clipboard-set
 
 到手机其他应用粘贴确认内容；MiniAgent 中选中文字后 Ctrl+C 触发复制。手机粘贴到输入框由 Termux 处理。若命令不可用，检查 Android 应用与命令包是否都已安装、来源是否一致；MiniAgent 调用失败或超时会回退 OSC 52，实际效果取决于终端。手机键盘缺少 Ctrl/Esc 时可使用 Termux 的扩展按键；中文输入或显示异常时可先用 `miniagent --plain -C "$HOME/projects/demo"` 排查。
 
-升级时重复第 3 步下载并执行最新安装器，然后退出旧 MiniAgent 再启动。用户配置和项目会话保留；可用 `miniagent -C "$HOME/projects/demo" --resume` 恢复会话。安装时使用的 Python 路径写入启动器，Python 环境移动或重装后应重新安装 MiniAgent。
+日常升级使用本节开头的 Termux 专用入口，然后退出旧 MiniAgent 再启动。用户配置和项目会话保留；可用 `miniagent -C "$HOME/projects/demo" --resume` 恢复会话。安装时使用的 Python 路径写入启动器，Python 环境移动或重装后应重新安装 MiniAgent。
 
 安装器生成的启动脚本使用安装时 PATH 中的 `sh` 绝对路径，找不到时回退 `/bin/sh`。`install.sh` 应显式通过 `sh` 运行，避免其静态 shebang 对 Android 系统路径的依赖。Windows 安装行为不变。
 
@@ -158,7 +168,7 @@ $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scr
 
 检查同时比较版本号和 SHA-256，同版本新构建也会提示。默认更新源目前使用 HTTP，确认安装前请确保当前网络可信。发布记录见 [CHANGELOG.md](../CHANGELOG.md)。发布新版本时同步更新 `miniagent/__init__.py`、`pyproject.toml` 和版本记录，然后构建发布包。
 
-本次 Termux 支持更新需要同时同步 `miniagent/`、`scripts/` 和文档到云服务器。在服务器项目目录构建发布包后，重启现有分发服务，使首页的 Android 安装指引生效；不要额外启动第二个占用相同端口的服务。若使用本文的 systemd 用户服务，可执行：
+更新 Termux 下载入口时，将新源码（尤其是 `scripts/install-termux.sh`、`scripts/install.py` 和 `scripts/distribute.py`）同步到云服务器。发布包不包含服务直接提供的安装脚本，仅重建压缩包不会更新这些入口。构建发布包后重启现有分发服务，让新版首页生效；不要额外启动第二个占用相同端口的服务。若使用本文的 systemd 用户服务，可执行：
 
 ```bash
 python3 scripts/build_release.py
@@ -166,9 +176,10 @@ systemctl --user restart miniagent-distribute.service
 systemctl --user status miniagent-distribute.service --no-pager
 curl -fsS http://127.0.0.1:8765/
 curl -fsS http://127.0.0.1:8765/manifest.json
+curl -fsS http://127.0.0.1:8765/install-termux.sh
 ```
 
-其他托管方式按现有部署重启；监听地址、端口和反向代理保持实际配置。确认首页包含 `Android / Termux`，manifest 能正常返回，再从手机执行安装。构建产物包含此前的 Shell、剪贴板和 Windows API 取消修复；同版本源码变更也会生成不同摘要，安装器据摘要创建新的发布目录。手机真机验收尚未完成，不将桌面测试视为 Android 验收。
+其他托管方式按现有部署重启；监听地址、端口和反向代理保持实际配置。从公网确认首页、manifest 和安装脚本已更新，再从手机执行安装。重复安装同一构建时，应看到跳过 apt 的提示，服务也不应收到压缩包请求。同版本源码变更若生成不同摘要，安装器会创建新的发布目录。实测范围见 [验收记录](validation.md)。
 
 在分发机器上更新源码，再构建一次：
 

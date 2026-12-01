@@ -86,7 +86,8 @@ def create_server(
                         "curl -fsSL http://HOST:8765/install.sh | sh -s -- http://HOST:8765\n\n"
                         "Android / Termux (Python 3.10+):\n"
                         "curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh\n"
-                        "Install the Termux:API Android app from the same source as Termux.\n"
+                        "If Python 3.10+ and curl are ready, the installer skips Termux package upgrades.\n"
+                        "Optional clipboard support: install the termux-api package and the Termux:API Android app from the same source as Termux.\n"
                         "curl -fsSL http://HOST:8765/install.sh | sh -s -- http://HOST:8765 --add-to-path\n"
                         'export PATH="$HOME/.local/bin:$PATH"\n'
                         'mkdir -p "$HOME/projects/demo"\n'
