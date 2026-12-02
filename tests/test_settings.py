@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from miniagent.api import APIError
-from miniagent.cli import main
-from miniagent.config import Config, Preferences, key_path, save_api_key
+from miniagent.cli import default_models, main, order_models
+from miniagent.config import GEMINI_MODELS, Config, Preferences, key_path, save_api_key
 from miniagent.security import Redactor
 from miniagent.settings import credentials, select_source
 from miniagent.ui import Terminal
@@ -97,16 +97,33 @@ class SettingsTests(unittest.TestCase):
                         patch("miniagent.cli.ChatClient") as client, redirect_stdout(output), redirect_stderr(output):
                     catalog = client.return_value.list_models
                     catalog.return_value = ["gemini-4-neon-xhigh", "gpt-6.2-sol", "partner-model",
-                                            opus, "gpt-6.2-astra", "gpt-6.2-sol"]
+                                            opus, "gpt-6.2-astra", "gpt-6.2-sol",
+                                            "gemini-3-flash", "gpt-5.6-sol"]
                     code = main(["--plain", "--no-save", "--no-update-check", "-C", str(self.root), *arguments])
                 self.assertEqual(code, 0, output.getvalue())
                 catalog.assert_called_once_with()
                 client.assert_any_call(config, "gateway-key")
                 self.assertEqual([value for value, _ in choose.call_args.args[1]], [
                     config.model, "gpt-6.2-astra", "gpt-6.2-sol", opus,
-                    "gemini-4-neon-xhigh", "partner-model", "__miniagent_manual_model__",
+                    "gemini-4-neon-xhigh", "partner-model", "gemini-3-flash", "gpt-5.6-sol",
+                    "__miniagent_manual_model__",
                 ])
                 self.assertEqual(Preferences().config().model, opus)
+
+    def test_model_order_keeps_new_models_before_legacy_ones(self):
+        config = Config(provider="openai")
+        models = default_models(config)
+        self.assertEqual(models[0], config.model)
+        self.assertTrue(set(GEMINI_MODELS) <= set(models))
+        self.assertLess(models.index("gemini-4-argon-high"), models.index("gemini-3.1-flash-lite"))
+        self.assertLess(models.index("gemini-3.8-flash-high"), models.index("gemini-3-flash"))
+        self.assertLess(models.index("gemini-4-carbon-high"), models.index("gpt-5.6-sol"))
+
+        ordered = order_models(
+            ["gemini-3-flash", "gemini-4-neon-xhigh", "partner-model", "gemini-3.8-flash-high"],
+            ["gemini-4-neon-xhigh"], "gemini-4-neon-xhigh")
+        self.assertEqual(ordered, ["gemini-4-neon-xhigh", "partner-model",
+                                   "gemini-3.8-flash-high", "gemini-3-flash"])
 
     def test_openai_catalog_failure_keeps_local_and_manual_choices(self):
         output = io.StringIO()

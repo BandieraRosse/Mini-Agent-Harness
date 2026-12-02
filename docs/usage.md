@@ -48,11 +48,11 @@ OpenAI 兼容 API 的内置默认地址是本项目服务器的 CLIProxy `https:
 
 Windows、Linux 和 Termux 使用同一发布包和同一内置默认地址。升级保留各系统用户目录中的配置，因此旧地址可能覆盖默认值；在 `/provider openai` 的地址输入框输入 `default` 即可恢复上述云服务器地址并保存，留空则保留已有地址。更换地址后需配置对应服务的 API key。
 
-启动模型菜单和无参数 `/model` 使用当前服务的 `/models`。`openai` 来源在已有凭据时查询，缺少凭据或查询失败时保留上次的候选。首次查询前使用本地 GPT 候选，默认 CLIProxy 地址还提供 `claude-opus-5-5-high`。查询成功后，当前模型排在第一项，目录中可用的 GPT‑6.2 Astra、Sol 和默认网关的 Claude Opus 紧随其后。菜单支持手动输入。`--model 名称` 和 `/model 名称` 直接使用所填 ID。
+启动模型菜单和无参数 `/model` 使用当前服务的 `/models`。`openai` 来源在已有凭据时查询，缺少凭据或查询失败时保留上次的候选。首次查询前使用本地 GPT 和 Gemini 候选，默认 CLIProxy 地址还提供 `claude-opus-5-5-high`。查询成功后，当前模型排在第一项，目录中可用的 GPT‑6.2 Astra、Sol、默认网关的 Claude Opus 和当前 Gemini 模型紧随其后；已知旧型号默认排在最后。菜单支持手动输入。`--model 名称` 和 `/model 名称` 直接使用所填 ID。
 
 ### Google AI Pro 模型
 
-在 `/provider openai` 选择 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Claude Opus 5.5。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。Google AI Pro 的付费正式订阅支持 Claude Opus 5.5，具体可用性以网关和账号为准。MiniAgent 使用文本 Chat Completions 及模型提供的工具调用。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
+在 `/provider openai` 选择 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Claude Opus 5.5。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。离线候选包含 Gemini 4 的 `neon`、`hydrogen`、`argon`、`carbon`，以及 3.8、3.5 和旧版 3.1、3 系列；新模型排在前面，旧型号排在后面。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。Google AI Pro 的付费正式订阅支持 Claude Opus 5.5，具体可用性以网关和账号为准。MiniAgent 使用文本 Chat Completions 及模型提供的工具调用。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
 
 ## 用户配置与密钥
 

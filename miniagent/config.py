@@ -26,10 +26,17 @@ LEGACY_KEY_BASE_URLS = {
 }
 INSTALL_ROOT = Path(__file__).resolve().parent.parent
 
-# Offline candidates for the OpenAI-compatible model menu.
+# Offline candidates for the OpenAI-compatible model menu, newest first.
 GPT_62_MODELS = ("gpt-6.2-astra", "gpt-6.2-sol")
-GPT_MODELS = (*GPT_62_MODELS, "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol")
+LEGACY_GPT_MODELS = ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol")
+GPT_MODELS = (*GPT_62_MODELS, *LEGACY_GPT_MODELS)
 CLIPROXY_OPUS_MODEL = "claude-opus-5-5-high"
+GEMINI_4_MODELS = ("gemini-4-neon-xhigh", "gemini-4-hydrogen-xhigh",
+                   "gemini-4-argon-high", "gemini-4-carbon-high")
+GEMINI_MODELS = (*GEMINI_4_MODELS, "gemini-3.8-flash-high", "gemini-3.8-flash-tiered",
+                 "gemini-3.5-flash-lite")
+LEGACY_GEMINI_MODELS = ("gemini-3.1-flash-lite", "gemini-3-flash")
+LEGACY_MODELS = frozenset((*LEGACY_GPT_MODELS, *LEGACY_GEMINI_MODELS))
 
 
 def user_directory() -> Path:

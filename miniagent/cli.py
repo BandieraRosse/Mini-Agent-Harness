@@ -8,8 +8,9 @@ from pathlib import Path
 
 from . import __version__
 from .api import APIError, ChatClient
-from .config import (CLIPROXY_OPUS_MODEL, GPT_62_MODELS, GPT_MODELS, PROVIDERS, Preferences,
-                     key_path, load_api_key, load_saved_api_key)
+from .config import (CLIPROXY_OPUS_MODEL, GEMINI_MODELS, GPT_62_MODELS, GPT_MODELS,
+                     LEGACY_GEMINI_MODELS, LEGACY_MODELS, PROVIDERS, Preferences, key_path,
+                     load_api_key, load_saved_api_key)
 from .settings import select_source, credentials, DisconnectedClient
 from .context import fixed_messages
 from .core import Agent
@@ -156,7 +157,8 @@ def main(argv=None):
                 if connected:
                     available = ui.run_action(client.list_models, client=client)
                     preferred = [name for name in preferred_models(config) if name in available]
-                    known_models[:] = list(dict.fromkeys([config.model, *preferred, *available]))
+                    known_models[:] = order_models([config.model, *preferred, *available],
+                                                   preferred, config.model)
             except (APIError, ValueError, OSError) as error:
                 ui.notice(f"未能获取模型列表：{error}；可手动输入模型名称。")
 
@@ -411,13 +413,25 @@ def preferred_models(config):
     if config.provider != "openai":
         return ()
     if config.endpoint == PROVIDERS["openai"][0] + "/chat/completions":
-        return (*GPT_62_MODELS, CLIPROXY_OPUS_MODEL)
-    return GPT_62_MODELS
+        return (*GPT_62_MODELS, CLIPROXY_OPUS_MODEL, *GEMINI_MODELS)
+    return (*GPT_62_MODELS, *GEMINI_MODELS)
 
 
 def default_models(config):
-    gpt_models = GPT_MODELS if config.provider == "openai" else ()
-    return list(dict.fromkeys([config.model, *preferred_models(config), *gpt_models]))
+    candidates = ((*GEMINI_MODELS, *LEGACY_GEMINI_MODELS, *GPT_MODELS)
+                  if config.provider == "openai" else ())
+    preferred = preferred_models(config)
+    return order_models([config.model, *preferred, *candidates], preferred, config.model)
+
+
+def order_models(models, preferred=(), current=None):
+    """Keep the current and preferred models first; push known legacy models last."""
+    unique = list(dict.fromkeys(name for name in models if name))
+    front = [name for name in (current, *preferred) if name in unique]
+    front = list(dict.fromkeys(front))
+    rest = [name for name in unique if name not in front]
+    rest.sort(key=lambda name: name in LEGACY_MODELS)
+    return [*front, *rest]
 
 
 def choose_model(ui, config, known_models):
