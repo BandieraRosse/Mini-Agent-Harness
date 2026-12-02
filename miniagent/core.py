@@ -316,6 +316,7 @@ class Agent:
                 response = self.client.complete(
                     self.request_messages(), self.tools.schemas,
                     on_text=display.feed if repair_text is None else None,
+                    on_tool=self.ui.tool_stream if repair_text is None else None,
                 )
                 self.ui.check_cancelled()
                 choice = response["choices"][0]
@@ -323,6 +324,7 @@ class Agent:
                     raise APIError("Incomplete model response; no tools executed")
                 message = classify(choice["message"], choice.get("end_turn"))
                 calls = message.get("tool_calls") or []
+                self.ui.discard_tool_stream()
                 ids = [call.get("id") for call in calls]
                 previous_ids = {call["id"] for item in self.session.messages for call in item.get("tool_calls", [])}
                 if len(ids) != len(set(ids)) or any(not item or item in previous_ids for item in ids):
@@ -397,6 +399,7 @@ class Agent:
             self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可用 /continue 或补充指令继续；未自动重放任何操作。")
             return False
         except BaseException:
+            self.ui.discard_tool_stream()
             self.ui.end_stream()
             self.session.repair()
             raise

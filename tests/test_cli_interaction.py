@@ -39,7 +39,7 @@ class CLIInteractionTests(unittest.TestCase):
             def __init__(inner, config, key):
                 inner.config = config
 
-            def complete(inner, messages, tools=None, on_text=None, stream=True):
+            def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None):
                 requests.append({"model": inner.config.model, "messages": copy.deepcopy(messages)})
                 result = next(queued)
                 if isinstance(result, BaseException):

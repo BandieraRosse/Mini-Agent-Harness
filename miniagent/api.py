@@ -384,13 +384,16 @@ class ChatClient:
         tools: list | None = None,
         on_text: Callable[[str], None] | None = None,
         stream: bool = True,
+        on_tool: Callable[[dict], None] | None = None,
     ) -> dict:
         """Return a complete response, or raise without exposing executable partial calls.
 
         Text callbacks are raw model fragments: the UI must redact secrets across chunk
-        boundaries. A retry is allowed only before any text, reasoning, or call arrives.
-        Ctrl+C propagates immediately; no partial response is returned. Text already
-        delivered to the display callback may remain visible.
+        boundaries. Tool callbacks receive a display-only snapshot of the assembled
+        name and arguments; callers must not execute or persist it. A retry is allowed
+        only before any text, reasoning, or call arrives. Ctrl+C propagates immediately;
+        no partial response is returned. Data already delivered to display callbacks
+        may remain visible until the UI clears it.
         """
         self.check_cancelled()
         try:
@@ -412,7 +415,7 @@ class ChatClient:
                 with self._opener.open(request, timeout=self.config.timeout) as response:
                     self.check_cancelled()
                     if stream:
-                        return self._stream(response, on_text, progress)
+                        return self._stream(response, on_text, on_tool, progress)
                     raw = response.read(MAX_RESPONSE_BYTES + 1)
                     self.check_cancelled()
                     if len(raw) > MAX_RESPONSE_BYTES:
@@ -459,7 +462,8 @@ class ChatClient:
                 time.sleep(delay)
         raise AssertionError("unreachable")
 
-    def _stream(self, response: Any, on_text: Callable[[str], None] | None, progress: dict) -> dict:
+    def _stream(self, response: Any, on_text: Callable[[str], None] | None,
+                on_tool: Callable[[dict], None] | None, progress: dict) -> dict:
         content: list[str] = []
         reasoning: list[str] = []
         refusal: list[str] = []
@@ -546,6 +550,11 @@ class ChatClient:
                             if not isinstance(value, str):
                                 raise APIError("API stream contains invalid tool call fragments")
                             target[key] += value
+                    if on_tool is not None:
+                        self.check_cancelled()
+                        on_tool({"index": index, "id": call["id"],
+                                 "name": call["function"]["name"],
+                                 "arguments": call["function"]["arguments"]})
                 if choice.get("finish_reason") is not None:
                     finish = choice["finish_reason"]
                 if choice.get("native_finish_reason") is not None:

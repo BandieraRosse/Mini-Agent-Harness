@@ -172,6 +172,30 @@ class UITests(unittest.TestCase):
             result = first + second + stream.feed("", final=True)
             self.assertEqual(result, "[REDACTED] done")
 
+    def test_tool_stream_updates_enhanced_preview_and_removes_it_on_commit(self):
+        terminal = Terminal(Redactor("tool-secret"), plain=True)
+        terminal.editor = object()  # Exercise the enhanced-only preview path.
+        terminal.tool_stream({'index': 0, 'id': 'call', 'name': 'run_command',
+                              'arguments': '{"command":"tool-'})
+        terminal.tool_stream({'index': 0, 'id': 'call', 'name': 'run_command',
+                              'arguments': '{"command":"tool-secret"}'})
+        shown = ''.join(text for _, text in terminal.fragments())
+        self.assertIn('生成中', shown)
+        self.assertIn('[REDACTED]', shown)
+        self.assertNotIn('tool-secret', shown)
+        self.assertEqual(len(terminal.events), 1)
+        terminal.discard_tool_stream()
+        self.assertEqual(terminal.events, [])
+        self.assertEqual(terminal.fragments(), [])
+
+    def test_tool_stream_is_not_printed_in_plain_mode(self):
+        terminal = Terminal(Redactor(), plain=True)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            terminal.tool_stream({'index': 0, 'name': 'read_file',
+                                  'arguments': '{"path":"x.py"}'})
+        self.assertEqual(terminal.events, [])
+        self.assertEqual(output.getvalue(), '')
+
     def test_stream_non_sk_key_and_incomplete_normal_text(self):
         stream = StreamRedactor(Redactor("private-key-with-prefix"))
         self.assertEqual(stream.feed("private-key"), "")

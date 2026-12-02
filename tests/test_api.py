@@ -82,6 +82,26 @@ class APITests(unittest.TestCase):
                 self.assertNotIn('private-command', message)
                 self.assertNotIn('secret-token', message)
 
+    def test_tool_stream_callback_receives_assembled_display_snapshot(self):
+        client = ChatClient(Config(max_retries=0), 'secret-token')
+        raw = (self.stream_chunk({'tool_calls': [{
+                   'index': 0, 'id': 'call-1', 'type': 'function',
+                   'function': {'name': 'run_command', 'arguments': '{"command":"echo '}}]})
+               + self.stream_chunk({'tool_calls': [{
+                   'index': 0, 'function': {'arguments': 'hello"}'}}]})
+               + self.stream_chunk({}, 'tool_calls') + b'data: [DONE]\n\n')
+        updates = []
+        with patch.object(client._opener, 'open', return_value=io.BytesIO(raw)):
+            result = client.complete([], on_tool=updates.append)
+        self.assertEqual(updates, [
+            {'index': 0, 'id': 'call-1', 'name': 'run_command',
+             'arguments': '{"command":"echo '},
+            {'index': 0, 'id': 'call-1', 'name': 'run_command',
+             'arguments': '{"command":"echo hello"}'},
+        ])
+        self.assertEqual(result['choices'][0]['message']['tool_calls'][0]['function']['arguments'],
+                         '{"command":"echo hello"}')
+
     def test_gateway_finish_reasons_gate_tool_calls_and_text(self):
         client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
         call = {'id': 'call-1', 'type': 'function',

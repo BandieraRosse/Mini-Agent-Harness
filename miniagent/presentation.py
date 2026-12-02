@@ -20,6 +20,8 @@ class ToolRecord:
     status_provider: object = None
     latest_result: dict | None = None
     compact_hidden: bool = False
+    streaming: bool = False
+    streaming_arguments: str | None = None
 
 
 def _short(value, limit=160):
@@ -153,10 +155,11 @@ def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
         result.pop("diff", None)
         result.pop("diff_truncated", None)
     failed = result.get("ok") is False or result.get("exit_code") not in (None, 0)
-    running = not failed and ((record.result is None and not record.live_status) or result.get("status") == "running")
+    running = record.streaming or not failed and (
+        (record.result is None and not record.live_status) or result.get("status") == "running")
     state = "error" if failed else "running" if running else "success"
     fragments = [(f"class:tool.{state}", "• " + _heading(record))]
-    status = "失败" if failed else "执行中" if running else "完成"
+    status = "失败" if failed else "生成中" if record.streaming else "执行中" if running else "完成"
     if result.get("status") in {"timed_out", "cancelled"}:
         status = {"timed_out": "超时", "cancelled": "已取消"}[result["status"]]
     fragments.append((f"class:tool.{state}", f" · {status}"))
@@ -178,6 +181,9 @@ def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
         if record.review:
             fragments.extend(_block("Review", record.review, diff=True))
     else:
+        if record.streaming and record.streaming_arguments:
+            fragments.append(("class:tool.muted",
+                              f"  参数: {_short(record.streaming_arguments, 240)}\n"))
         if record.name in {"run_command", "poll_command", "cancel_command"}:
             cwd = result.get("cwd", record.args.get("cwd", "."))
             fragments.append(("class:tool.muted", f"  cwd: {_short(cwd)}\n"))

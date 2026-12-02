@@ -35,7 +35,7 @@ class CLITests(unittest.TestCase):
             def __init__(inner, config, key):
                 inner.config = config
 
-            def complete(inner, messages, tools=None, on_text=None, stream=True):
+            def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None):
                 requests.append(copy.deepcopy(messages))
                 result = next(queued)
                 if on_text and result["choices"][0]["message"].get("content"):

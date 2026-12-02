@@ -57,6 +57,10 @@ class Terminal:
         self.detailed = False
         self.events = []
         self.current_tool = None
+        self._stream_tools = {}
+        self._stream_tool_raw = {}
+        self._stream_tool_arguments = {}
+        self._stream_tool_redactors = {}
         self.stream_record = None
         self.stream_redactor = None
         self.streaming = False
@@ -212,6 +216,65 @@ class Terminal:
             self._changed()
         if self.editor is None:
             self._write([('', text)])
+
+    def tool_stream(self, update):
+        """Show a display-only tool call while its arguments are still arriving."""
+        # Plain output cannot update a printed record in place. It keeps the
+        # existing behavior of showing the call only after validation.
+        if self.editor is None or not isinstance(update, dict):
+            return
+        index, name, arguments = update.get('index'), update.get('name'), update.get('arguments')
+        if type(index) is not int or not isinstance(name, str) or not isinstance(arguments, str):
+            return
+        with self._lock:
+            previous = self._stream_tool_raw.get(index, '')
+            redactor = self._stream_tool_redactors.get(index)
+            safe_arguments = self._stream_tool_arguments.get(index, '')
+            if redactor is None or not arguments.startswith(previous):
+                redactor, safe_arguments, delta = StreamRedactor(self.redact), '', arguments
+            else:
+                delta = arguments[len(previous):]
+            if delta:
+                safe_arguments += redactor.feed(delta)
+            self._stream_tool_raw[index] = arguments
+            self._stream_tool_arguments[index] = safe_arguments
+            self._stream_tool_redactors[index] = redactor
+            record = self._stream_tools.get(index)
+            if record is None and not (name or safe_arguments):
+                return
+            try:
+                parsed = json.loads(safe_arguments)
+            except ValueError:
+                parsed = {'raw_arguments': safe_arguments}
+            if not isinstance(parsed, dict):
+                parsed = {'arguments': parsed}
+            if record is None:
+                record = ToolRecord(self._safe(name or '工具调用'), self.redact.value(parsed))
+                record.streaming = True
+                record.streaming_arguments = safe_arguments
+                self._stream_tools[index] = record
+                self.events.append(record)
+            else:
+                record.name = self._safe(name or record.name)
+                record.args = self.redact.value(parsed)
+                record.streaming_arguments = safe_arguments
+            self._changed()
+
+    def discard_tool_stream(self):
+        """Remove preview records once the complete response has been validated."""
+        with self._lock:
+            if not self._stream_tools and not self._stream_tool_raw:
+                return
+            for record in self._stream_tools.values():
+                try:
+                    self.events.remove(record)
+                except ValueError:
+                    pass
+            self._stream_tools.clear()
+            self._stream_tool_raw.clear()
+            self._stream_tool_arguments.clear()
+            self._stream_tool_redactors.clear()
+            self._changed()
 
     def tool(self, name, arguments=None):
         if isinstance(arguments, str):
@@ -499,6 +562,7 @@ class Terminal:
 
     def clear_history(self, *, clear_screen=False):
         with self._lock:
+            self.discard_tool_stream()
             self.events.clear()
             self._job_records.clear()
             self.current_tool = None

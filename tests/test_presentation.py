@@ -8,6 +8,14 @@ def rendered(record, detailed=False):
 
 
 class PresentationTests(unittest.TestCase):
+    def test_streaming_call_shows_progress_and_raw_argument_preview(self):
+        record = ToolRecord("run_command", {}, streaming=True,
+                            streaming_arguments='{"command":"python')
+        text = rendered(record)
+        self.assertIn("生成中", text)
+        self.assertIn("参数:", text)
+        self.assertIn("python", text)
+
     def test_command_summary_shows_runtime_limit_and_remaining_while_running(self):
         result = {"ok": True, "status": "running", "timeout": 600, "remaining": 580.5}
         text = rendered(ToolRecord("poll_command", {"job_id": "job1"}, result))

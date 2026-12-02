@@ -32,7 +32,7 @@ class ScriptedClient:
         self.responses = iter(responses)
         self.requests = []
 
-    def complete(self, messages, tools=None, on_text=None, stream=True):
+    def complete(self, messages, tools=None, on_text=None, stream=True, on_tool=None):
         self.requests.append({"messages": copy.deepcopy(messages), "tools": tools, "stream": stream})
         result = next(self.responses)
         if isinstance(result, BaseException):
@@ -88,7 +88,7 @@ class AgentTests(unittest.TestCase):
     def test_final_text_reaches_ui_while_request_is_still_streaming(self):
         agent = self.agent()
 
-        def complete(messages, tools=None, on_text=None):
+        def complete(messages, tools=None, on_text=None, on_tool=None):
             for part in ('[final', '_answer]', '\n', 'hello', ' world'):
                 on_text(part)
                 if part == 'hello':
@@ -98,6 +98,37 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(agent.run('work'))
         self.assertEqual(''.join(entry.args[0] for entry in self.ui.stream.call_args_list), 'hello world')
         self.ui.work_summary.assert_called_once()
+
+    def test_tool_stream_preview_is_discarded_before_normal_tool_display(self):
+        agent = self.agent(completion(None, [call('a', '{"value":1}')]), completion('done'))
+        original = agent.client.complete
+
+        def complete(messages, tools=None, on_text=None, on_tool=None):
+            on_tool({'index': 0, 'id': 'a', 'name': 'example_tool',
+                     'arguments': '{"value":1}'})
+            return original(messages, tools=tools, on_text=on_text, on_tool=on_tool)
+
+        agent.client.complete = complete
+        self.assertTrue(agent.run('work'))
+        self.ui.tool_stream.assert_any_call({
+            'index': 0, 'id': 'a', 'name': 'example_tool', 'arguments': '{"value":1}'})
+        names = [entry[0] for entry in self.ui.mock_calls]
+        self.assertLess(names.index('discard_tool_stream'), names.index('tool'))
+
+    def test_failed_stream_discards_tool_preview_before_repair(self):
+        agent = self.agent()
+
+        def complete(messages, tools=None, on_text=None, on_tool=None):
+            on_tool({'index': 0, 'id': 'a', 'name': 'example_tool',
+                     'arguments': '{"value":1}'})
+            raise APIError('stream ended before DONE')
+
+        agent.client.complete = complete
+        with self.assertRaises(APIError):
+            agent.run('work')
+        names = [entry[0] for entry in self.ui.mock_calls]
+        self.assertLess(names.index('discard_tool_stream'), names.index('end_stream'))
+        self.assertEqual(self.session.data['status'], 'interrupted')
 
     def test_interrupted_request_still_gets_work_summary(self):
         agent = self.agent(KeyboardInterrupt())

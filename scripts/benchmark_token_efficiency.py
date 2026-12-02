@@ -45,7 +45,7 @@ class ScriptedBuildTask:
         return {"choices": [{"message": {"role": "assistant", "tool_calls": tool_calls},
                              "finish_reason": "tool_calls"}]}
 
-    def complete(self, messages, tools=None, on_text=None, stream=True):
+    def complete(self, messages, tools=None, on_text=None, stream=True, on_tool=None):
         self.requests += 1
         self.input_tokens += estimate_tokens([*messages, tools])
         for item in messages:
