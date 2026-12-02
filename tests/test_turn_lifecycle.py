@@ -278,6 +278,65 @@ class TurnLifecycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             classify({"role": "assistant", "content": "[final_answer] done"}, False)
 
+    def test_terminal_marker_on_its_own_line_ends_the_turn(self):
+        marked = completion("[commentary]\nChecked the files\n\n[final_answer]\nAll tests pass")
+        marked["choices"][0]["message"].pop("phase")
+        agent = self.agent(marked)
+        self.assertTrue(agent.run("check"))
+        self.assertEqual(len(agent.client.requests), 1)
+        stored = self.session.messages[1]
+        self.assertEqual(stored["phase"], "final_answer")
+        self.assertEqual(stored["content"], "Checked the files\n\nAll tests pass")
+        # 流式文本可能先展示行内标记；保存和重发的内容必须干净。
+        shown = "".join(c.args[0] for c in self.ui.stream.call_args_list)
+        self.assertTrue(shown.endswith("All tests pass"))
+
+    def test_fenced_or_native_markers_keep_the_native_phase(self):
+        fenced = classify({"role": "assistant",
+                           "content": "[commentary]\nExample:\n\n```\n[final_answer]\n```"})
+        self.assertEqual(fenced["phase"], "commentary")
+        self.assertIn("[final_answer]", fenced["content"])
+        echoed = classify({"role": "assistant",
+                           "content": "[commentary]\nnote\n\n[final_answer]\ndone"}, False)
+        self.assertEqual(echoed["phase"], "commentary")
+        for code in ("~~~~text\n~~~\n[final_answer] example\n~~~~",
+                     "````text\n```\n[final_answer] example\n````",
+                     "    [final_answer] example"):
+            with self.subTest(code=code):
+                reply = classify({"role": "assistant", "content": "[commentary]\nExample:\n\n" + code})
+                self.assertEqual(reply["phase"], "commentary")
+                self.assertIn(code, reply["content"])
+        finished = classify({"role": "assistant", "content": "[final_answer]\nDone\n[commentary] example"})
+        self.assertEqual(finished["phase"], "final_answer")
+
+    def test_inline_terminal_marker_gets_a_targeted_continuation(self):
+        inline = completion("[commentary]\nChecked the files [final_answer] All tests pass")
+        inline["choices"][0]["message"].pop("phase")
+        agent = self.agent(inline, completion("All tests pass"))
+        self.assertTrue(agent.run("check"))
+        reminder = agent.client.requests[1]["messages"][-1]["content"]
+        self.assertIn("only marker is [final_answer]", reminder)
+        self.assertNotIn("Continue the current task after your commentary", reminder)
+        self.assertEqual(self.session.messages[1]["phase"], "commentary")
+
+    def test_repeated_commentary_stops_instead_of_relooping(self):
+        repeated = [completion("[commentary]\nStill checking") for _ in range(3)]
+        for response in repeated:
+            response["choices"][0]["message"].pop("phase")
+        agent = self.agent(*repeated)
+        self.assertFalse(agent.run("check"))
+        self.assertEqual(len(agent.client.requests), 3)
+        self.assertEqual(self.session.data["status"], "stalled")
+
+    def test_new_input_at_commentary_limit_gets_its_own_request(self):
+        commentary = completion("Still checking")
+        commentary["choices"][0]["message"]["phase"] = "commentary"
+        agent = self.agent(commentary, commentary, commentary, completion("Done"))
+        self.ui.take_pending_inputs.side_effect = [[], [], [], ["Please recap."], [], []]
+        self.assertTrue(agent.run("check"))
+        self.assertEqual(len(agent.client.requests), 4)
+        self.assertEqual(agent.client.requests[-1]["messages"][-1], {"role": "user", "content": "Please recap."})
+
     def test_marked_stream_displays_before_finish_without_prefix_or_duplicates(self):
         for prefix in ('[final_answer]\n', '[commentary]\n'):
             pieces = []

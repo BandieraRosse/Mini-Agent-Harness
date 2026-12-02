@@ -1,4 +1,4 @@
-"""Chat Completions with streaming, no SDK dependency, and fail-closed tool assembly."""
+"""Model HTTP transport and fail-closed streaming, without an SDK dependency."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from typing import Any
 from . import __version__
 from .config import Config, _clean_key
 from .messages import classify
+from . import responses
 
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -93,7 +94,7 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
                             context=self._context)
 
 
-def _events(response: Any, terminal: str = "[DONE]") -> Iterator[str]:
+def _events(response: Any, terminal: str = "[DONE]", *, terminal_events=()) -> Iterator[str]:
     """Parse complete SSE events, including comments and multiline data fields."""
     data: list[str] = []
     event_bytes = total_bytes = 0
@@ -112,7 +113,7 @@ def _events(response: Any, terminal: str = "[DONE]") -> Iterator[str]:
                     parsed = json.loads(pending)
                 except ValueError:
                     parsed = None
-                if isinstance(parsed, dict) and parsed.get("error"):
+                if isinstance(parsed, dict) and (parsed.get("error") or parsed.get("type") in terminal_events):
                     yield pending
             raise _StreamEnded(
                 f"API stream ended before {terminal}; no tool calls were accepted "
@@ -341,10 +342,13 @@ class ChatClient:
         return data
 
     def _payload(self, messages: list, tools: list | None, stream: bool) -> dict:
+        if self.config.uses_responses:
+            return responses.payload(self.config, messages, tools, stream)
         clean_messages = []
         for message in messages:
             clean = dict(message)
             clean.pop("responses_reasoning", None)
+            clean.pop("responses_items", None)
             clean.pop("phase_confirmation", None)
             phase = clean.pop("phase", None)
             if clean.pop('phase_missing', False):
@@ -415,6 +419,8 @@ class ChatClient:
                 with self._opener.open(request, timeout=self.config.timeout) as response:
                     self.check_cancelled()
                     if stream:
+                        if self.config.uses_responses:
+                            return self._stream_responses(response, on_text, on_tool, progress)
                         return self._stream(response, on_text, on_tool, progress)
                     raw = response.read(MAX_RESPONSE_BYTES + 1)
                     self.check_cancelled()
@@ -426,7 +432,7 @@ class ChatClient:
                         raise APIError("API response is not valid JSON") from None
                     if isinstance(result, dict) and result.get("error"):
                         raise APIError(self._error_body(raw))
-                    result = _validate_completion(result)
+                    result = self._responses_completion(result) if self.config.uses_responses else _validate_completion(result)
                     message = result["choices"][0]["message"]
                     visible = message.get("content") or message.get("refusal")
                     if on_text and visible:
@@ -461,6 +467,61 @@ class ChatClient:
             else:
                 time.sleep(delay)
         raise AssertionError("unreachable")
+
+    @staticmethod
+    def _responses_completion(result):
+        if not isinstance(result, dict):
+            raise APIError("Responses API returned an invalid response")
+        if result.get("status") != "completed":
+            details = result.get("incomplete_details")
+            if isinstance(details, dict) and details.get("reason") == "max_output_tokens":
+                raise APIError("Model output reached its token limit; no tool calls were accepted")
+            raise APIError("Responses API did not finish successfully; no tool calls were accepted")
+        try:
+            message, items = responses.project_items(result.get("output"))
+        except ValueError as exc:
+            raise APIError(str(exc)) from None
+        message["responses_items"] = items
+        reason = "tool_calls" if message.get("tool_calls") else "stop"
+        usage = result.get("usage")
+        return _validate_completion({"choices": [{"index": 0, "message": message, "finish_reason": reason}],
+                                     "usage": usage if isinstance(usage, dict) else {}})
+
+    def _stream_responses(self, response, on_text, on_tool, progress):
+        terminal = ("response.completed", "response.incomplete", "response.failed", "error")
+        for event in _events(response, "a Responses terminal event", terminal_events=terminal):
+            self.check_cancelled()
+            try:
+                chunk = json.loads(event)
+            except ValueError:
+                raise APIError("Responses API stream contains invalid JSON") from None
+            if not isinstance(chunk, dict):
+                raise APIError("Responses API stream contains an invalid event")
+            kind = chunk.get("type")
+            if kind == "error" or chunk.get("error"):
+                raise APIError(self._error_body(event.encode("utf-8")))
+            if not isinstance(kind, str):
+                raise APIError("Responses API stream contains an invalid event")
+            if kind in terminal:
+                result = chunk.get("response")
+                if kind != "response.completed" and (not isinstance(result, dict) or result.get("status") == "completed"):
+                    raise APIError("Responses API did not finish successfully; no tool calls were accepted")
+                completion = self._responses_completion(result)
+                if on_tool:
+                    calls = completion["choices"][0]["message"].get("tool_calls", [])
+                    for index, call in enumerate(calls):
+                        self.check_cancelled()
+                        on_tool({"index": index, "id": call["id"], **call["function"]})
+                return completion
+            if kind.startswith("response.output_item.") or kind.endswith(".delta"):
+                progress["generated"] = True
+            if kind == "response.output_text.delta":
+                delta = chunk.get("delta")
+                if not isinstance(delta, str):
+                    raise APIError("Responses API stream contains invalid text")
+                if on_text:
+                    on_text(delta)
+        raise AssertionError("SSE parser returned without a Responses terminal event")
 
     def _stream(self, response: Any, on_text: Callable[[str], None] | None,
                 on_tool: Callable[[dict], None] | None, progress: dict) -> dict:

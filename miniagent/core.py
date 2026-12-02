@@ -8,7 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .api import APIError
 from .tool_errors import tool_failure
-from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE, MessageDisplay, classify
+from .messages import (PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE, MessageDisplay, classify,
+                       unapplied_marker)
 from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result
 
 
@@ -17,6 +18,14 @@ PHASE_REMINDER = (
     "as appropriate. Do not repeat completed operations. If the user supplied more requirements, "
     "address them directly instead of reissuing the previous reply."
 )
+CONTINUE_PROMPT = ("Continue the current task after your commentary. Use tools as needed; "
+                   "finish with [final_answer] only when ready.")
+PHASE_CONFLICT_PROMPT = ("Your previous reply was treated as commentary and mentioned {marker} in its body. "
+                         "Send the terminal answer as a new message whose only marker is [final_answer] at the "
+                         "very start, and do not repeat the summary you already wrote.")
+# A well-behaved turn continues with tool calls or a final answer; stop instead of
+# re-asking a model that keeps resending commentary text.
+COMMENTARY_LIMIT = 3
 INTERACTIVE_WAIT_MS = 30_000
 
 
@@ -292,6 +301,12 @@ class Agent:
                                      'remain paused. Address the new input as its own request.'})
             self.session.append({"role": "user", "content": prompt})
         phase_repair_text = None
+        commentary_rounds = 0
+        native_phases = getattr(self.client.config, "uses_responses", False)
+        phase_reminder = PHASE_REMINDER
+        if native_phases:
+            phase_reminder = phase_reminder.replace("Use [commentary] or [final_answer]",
+                                                    "Use the native commentary or final_answer phase")
         try:
             if prompt is None and self._suspended_jobs():
                 resumed = sorted(self._suspended_jobs())
@@ -302,6 +317,8 @@ class Agent:
             for number in range(1, self.max_rounds + 1):
                 self.ui.check_cancelled()
                 followup = self._append_pending_inputs()
+                if followup:
+                    commentary_rounds = 0
                 repair_text = None if followup else phase_repair_text
                 phase_repair_text = None
                 pending_jobs = self._completion_blockers()
@@ -315,7 +332,7 @@ class Agent:
                 # Wait for the whole reply before deciding whether to display it.
                 response = self.client.complete(
                     self.request_messages(), self.tools.schemas,
-                    on_text=display.feed if repair_text is None else None,
+                    on_text=display.feed if repair_text is None and not native_phases else None,
                     on_tool=self.ui.tool_stream if repair_text is None else None,
                 )
                 self.ui.check_cancelled()
@@ -331,6 +348,8 @@ class Agent:
                     raise APIError("Duplicate/missing tool call IDs; no tools executed")
                 blockers = self._completion_blockers() if not calls else []
                 phase = message.get("phase")
+                if phase != "commentary" or calls:
+                    commentary_rounds = 0
                 final = phase == "final_answer"
                 if final and blockers:
                     message['completion_deferred'] = True
@@ -359,13 +378,27 @@ class Agent:
                         self.ui.notice("必需任务尚未完成或结果未被观察，继续检查后再收尾。")
                         continuation = "Final answer deferred. Required job results must be observed: " + json.dumps(blockers)
                     elif phase == "commentary":
-                        continuation = "Continue the current task after your commentary. Use tools as needed; finish with [final_answer] only when ready."
+                        commentary_rounds += 1
+                        if commentary_rounds >= COMMENTARY_LIMIT:
+                            if number < self.max_rounds and self._append_pending_inputs():
+                                commentary_rounds = 0
+                                continue
+                            self.session.data["status"] = "stalled"
+                            self.session.save()
+                            self.ui.notice("连续多次仅输出中间说明且没有进展；任务未标记完成，请检查回复阶段。")
+                            return False
+                        if native_phases:
+                            continuation = ("Continue the task after your commentary. Use tools as needed. "
+                                            "Send a final_answer message when ready.")
+                        else:
+                            marker = unapplied_marker(message)
+                            continuation = PHASE_CONFLICT_PROMPT.format(marker=marker) if marker else CONTINUE_PROMPT
                     else:
                         self.ui.notice(PHASE_UNCONFIRMED_NOTICE)
                         if blockers:
-                            continuation = (PHASE_REMINDER + " Before ending, observe these required job results: "
+                            continuation = (phase_reminder + " Before ending, observe these required job results: "
                                             + json.dumps(blockers))
-                        elif number < self.max_rounds and self._append_pending_inputs(runtime_note=PHASE_REMINDER):
+                        elif number < self.max_rounds and self._append_pending_inputs(runtime_note=phase_reminder):
                             continue
                         elif repair_text is not None:
                             self.session.data["status"] = "stalled"
@@ -376,7 +409,7 @@ class Agent:
                             break
                         else:
                             phase_repair_text = message.get("content") or ""
-                            continuation = (PHASE_REMINDER + " If there are no further user requirements, "
+                            continuation = (phase_reminder + " If there are no further user requirements, "
                                             "reissue the reply with its phase.")
                     self.session.append({"role": "user", "content": "MiniAgent runtime: " + continuation})
                     if managed_wait and blockers and (final or phase is None):

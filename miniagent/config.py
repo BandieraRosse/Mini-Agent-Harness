@@ -19,6 +19,8 @@ PROVIDERS = {
     "deepseek": ("https://api.deepseek.com", "deepseek-flash", ".deepseek_api_key"),
     "openai": ("https://124.221.221.10:8443/v1", "gpt-6-astra", ".openai_api_key"),
 }
+DEEPSEEK_RESPONSES_MODELS = frozenset({"deepseek-flash", "deepseek-v4-pro"})
+DEEPSEEK_OFFICIAL_BASES = frozenset({"https://api.deepseek.com", "https://api.deepseek.com/v1"})
 # Legacy files were scoped to official endpoints before the GPT default changed.
 LEGACY_KEY_BASE_URLS = {
     "deepseek": "https://api.deepseek.com",
@@ -107,7 +109,11 @@ class Preferences:
 
 def key_path(config: Config) -> Path:
     # Bind credentials to the exact endpoint; editing a URL never forwards a saved key.
-    suffix = hashlib.sha256(config.endpoint.encode("utf-8")).hexdigest()[:24]
+    endpoint = config.endpoint
+    if config.uses_responses:
+        # Official DeepSeek uses the same credential for its two APIs.
+        endpoint = endpoint.removesuffix("/responses") + "/chat/completions"
+    suffix = hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:24]
     return user_directory() / "keys" / f"{config.provider}-{suffix}.key"
 
 
@@ -171,8 +177,18 @@ class Config:
         object.__setattr__(self, "base_url", _validate_base_url(base_url))
 
     @property
+    def uses_responses(self) -> bool:
+        return (self.provider == "deepseek" and self.model in DEEPSEEK_RESPONSES_MODELS
+                and str(self.base_url).removesuffix("/responses") in DEEPSEEK_OFFICIAL_BASES)
+
+    @property
     def endpoint(self) -> str:
         base = str(self.base_url)
+        official_base = base.removesuffix("/responses")
+        if self.provider == "deepseek" and official_base in DEEPSEEK_OFFICIAL_BASES:
+            base = official_base
+        if self.uses_responses:
+            return base + "/responses"
         if self.provider == "openai" and not urlsplit(base).path:
             base += "/v1"
         return base if base.endswith("/chat/completions") else base + "/chat/completions"

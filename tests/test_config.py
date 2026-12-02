@@ -33,7 +33,13 @@ class ConfigTests(unittest.TestCase):
 
     def test_provider_defaults_and_endpoint(self):
         self.assertEqual(Config().model, "deepseek-flash")
-        self.assertEqual(Config().endpoint, "https://api.deepseek.com/chat/completions")
+        self.assertEqual(Config().endpoint, "https://api.deepseek.com/responses")
+        chat = Config(base_url="https://api.deepseek.com/chat/completions")
+        self.assertFalse(chat.uses_responses)
+        self.assertEqual(key_path(chat), key_path(Config()))
+        self.assertTrue(Config(model="deepseek-v4-pro").uses_responses)
+        self.assertFalse(Config(model="legacy-model").uses_responses)
+        self.assertEqual(Config(model="legacy-model", base_url=Config().endpoint).endpoint, chat.endpoint)
         config = Config(provider="openai")
         self.assertEqual(config.model, "gpt-6-astra")
         self.assertEqual(config.endpoint, "https://124.221.221.10:8443/v1/chat/completions")

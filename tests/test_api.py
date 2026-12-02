@@ -14,6 +14,9 @@ from miniagent.api import APIError, ChatClient, _events
 from miniagent.config import Config
 
 
+DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
+
+
 class APITests(unittest.TestCase):
     def test_model_requests_ignore_environment_and_system_proxies(self):
         proxies = {'http': 'http://proxy.invalid:7890', 'https': 'http://proxy.invalid:7890'}
@@ -66,7 +69,7 @@ class APITests(unittest.TestCase):
             list(_events(io.BytesIO(b'data: [DON')))
 
     def test_stream_eof_diagnostics_never_accept_partial_tools_or_leak_arguments(self):
-        client = ChatClient(Config(max_retries=0), 'secret-token')
+        client = ChatClient(Config(base_url=DEEPSEEK_CHAT_URL, max_retries=0), 'secret-token')
         call = {'index': 0, 'id': 'call-1', 'type': 'function',
                 'function': {'name': 'run_command', 'arguments': '{"command":"private-command"}'}}
         for finish in (None, 'tool_calls'):
@@ -83,7 +86,7 @@ class APITests(unittest.TestCase):
                 self.assertNotIn('secret-token', message)
 
     def test_tool_stream_callback_receives_assembled_display_snapshot(self):
-        client = ChatClient(Config(max_retries=0), 'secret-token')
+        client = ChatClient(Config(base_url=DEEPSEEK_CHAT_URL, max_retries=0), 'secret-token')
         raw = (self.stream_chunk({'tool_calls': [{
                    'index': 0, 'id': 'call-1', 'type': 'function',
                    'function': {'name': 'run_command', 'arguments': '{"command":"echo '}}]})
@@ -136,7 +139,7 @@ class APITests(unittest.TestCase):
                             self.assertEqual(message['tool_calls'], [call])
 
     def test_unterminated_gateway_error_is_reported_instead_of_generic_eof(self):
-        client = ChatClient(Config(max_retries=0), 'secret-token')
+        client = ChatClient(Config(base_url=DEEPSEEK_CHAT_URL, max_retries=0), 'secret-token')
         raw = b'data: {"error":{"message":"upstream disconnected secret-token"}}\n'
         with patch.object(client._opener, 'open', return_value=io.BytesIO(raw)):
             with self.assertRaises(APIError) as caught:
@@ -149,7 +152,7 @@ class APITests(unittest.TestCase):
         for first, expected_requests in ((b': keep-alive\n\n', 2),
                                         (self.stream_chunk({'content': 'partial'}), 1)):
             with self.subTest(expected_requests=expected_requests):
-                client = ChatClient(Config(max_retries=1), 'secret-token')
+                client = ChatClient(Config(base_url=DEEPSEEK_CHAT_URL, max_retries=1), 'secret-token')
                 with patch.object(client._opener, 'open', side_effect=[io.BytesIO(first), io.BytesIO(valid)]) as opener, patch('miniagent.api.time.sleep'):
                     if expected_requests == 2:
                         self.assertEqual(client.complete([])['choices'][0]['message']['phase'], 'commentary')
@@ -157,6 +160,74 @@ class APITests(unittest.TestCase):
                         with self.assertRaises(APIError):
                             client.complete([])
                     self.assertEqual(opener.call_count, expected_requests)
+
+    def test_deepseek_responses_stream_replays_reasoning_phase_and_tool_pair(self):
+        client = ChatClient(Config(max_retries=0), "secret-token")
+        reasoning = {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "Need to inspect."}]}
+        commentary = {"type": "message", "role": "assistant", "phase": "commentary",
+                      "content": [{"type": "output_text", "text": "Checking."}]}
+        call = {"type": "function_call", "id": "item-1", "call_id": "call-1",
+                "name": "list_directory", "arguments": '{"path":"."}'}
+        final = {**commentary, "phase": "final_answer",
+                 "content": [{"type": "output_text", "text": "[commentary] is the literal text."}]}
+
+        def event(kind, **fields):
+            return ("data: " + json.dumps({"type": kind, **fields}) + "\n\n").encode()
+
+        usage = {"input_tokens": 10, "output_tokens": 2}
+        first = event("response.completed", response={"status": "completed", "output": [reasoning, commentary, call]})
+        second = (event("response.output_text.delta", delta=final["content"][0]["text"])
+                  + event("response.completed", response={"status": "completed", "output": [final], "usage": usage}).rstrip())
+        user = {"role": "user", "content": "Check the project."}
+        tools = [{"type": "function", "function": {"name": "list_directory", "parameters": {"type": "object"}}}]
+        output = {"role": "tool", "tool_call_id": "call-1", "content": "README.md"}
+        with patch.object(client._opener, "open", side_effect=[io.BytesIO(first), io.BytesIO(second)]) as opener:
+            choice = client.complete([user], tools)["choices"][0]
+            self.assertEqual(choice["finish_reason"], "tool_calls")
+            self.assertEqual(choice["message"]["phase"], "commentary")
+            fragments = []
+            result = client.complete([user, choice["message"], output], tools, fragments.append)
+        self.assertEqual(result["usage"], usage)
+        message = result["choices"][0]["message"]
+        self.assertEqual(message["phase"], "final_answer")
+        self.assertEqual(message["content"], "".join(fragments))
+        request = opener.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.deepseek.com/responses")
+        body = json.loads(request.data)
+        self.assertEqual(body["tools"], [{"type": "function", **tools[0]["function"]}])
+        self.assertEqual(body["input"][1:], [reasoning, commentary,
+                         {key: value for key, value in call.items() if key != "id"},
+                         {"type": "function_call_output", "call_id": "call-1", "output": "README.md"}])
+
+    def test_deepseek_responses_incomplete_stream_never_accepts_a_tool(self):
+        client = ChatClient(Config(max_retries=1), "secret-token")
+        item = {"type": "function_call", "call_id": "call-1", "name": "test", "arguments": "{}"}
+        added = {"type": "response.output_item.added", "item": item}
+        incomplete = {"type": "response.incomplete", "response": {
+            "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": [item]}}
+        for ending, error in (([], "terminal event"), ([incomplete], "token limit")):
+            with self.subTest(error=error):
+                raw = "".join(f"data: {json.dumps(event)}\n\n" for event in [added, *ending]).encode()
+                preview = []
+                with patch.object(client._opener, "open", return_value=io.BytesIO(raw)) as opener:
+                    with self.assertRaisesRegex(APIError, error):
+                        client.complete([], on_tool=preview.append)
+                self.assertEqual(opener.call_count, 1)
+                self.assertEqual(preview, [])
+
+    def test_deepseek_responses_json_handles_multiple_message_phases(self):
+        client = ChatClient(Config(model="deepseek-v4-pro", max_retries=0), "secret-token")
+        body = {"status": "completed", "output": [
+            {"type": "message", "role": "assistant", "phase": phase,
+             "content": [{"type": "output_text", "text": content}]}
+            for phase, content in [("commentary", "Checking."), ("final_answer", "Done.")]
+        ]}
+        with patch.object(client._opener, "open", return_value=io.BytesIO(json.dumps(body).encode())):
+            result = client.complete([], stream=False)
+        message = result["choices"][0]["message"]
+        self.assertEqual(message["phase"], "final_answer")
+        self.assertEqual(message["content"], "Checking.\n\nDone.")
+        self.assertEqual(client._payload([message], None, False)["input"], body["output"])
 
     def test_cancel_interrupts_response_after_urllib_closes_socket(self):
         # Some execution sandboxes forbid socket.shutdown even for local

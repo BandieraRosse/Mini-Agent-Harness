@@ -2,6 +2,18 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
+## 0.3.13 官方 DeepSeek Responses 与阶段标记复审（2026-12-02）
+
+Linux / Python 3.12.3 沙箱外完整回归 299 项，256 项通过，43 项跳过，无失败。模拟响应覆盖原生阶段、推理和工具结果回放、非流式多阶段答复、截断或断流时拒收工具，以及代码围栏和追加用户输入的边界。未使用真实 DeepSeek API key 发起请求。
+
+同日构建并发布 0.3.13。现有分发服务读取更新后的 manifest。本机和公网首页、manifest、四个安装入口及压缩包均返回 HTTP 200，安装入口与源码一致。压缩包为 685658 字节，SHA-256 为 `11de9568a6c366914983dca336d3732882d7290f3c3841050d4742c1d72ed8fb`。通过公网直连安装到 Linux 临时目录后，启动器报告 `MiniAgent 0.3.13`。
+
+## 阶段标记纠正与 Codex 对照（2026-12-02）
+
+Linux / Python 3.12.3 沙箱外完整回归 295 项，252 项通过，43 项跳过，无失败。新增用例覆盖：行首终态标记在缺少原生信号时结束本轮且只发一次请求、代码块内标记保持 `commentary`、原生 `end_turn=false` 优先于正文标记、行内标记触发针对性续跑提示、连续 3 次仅中间说明时停为 `stalled`。`git diff --check` 通过。模型请求使用模拟响应，未做真实 API 推理。
+
+同期对照上级目录 Codex 仓库 `afb436d`：阶段由 Responses API 的 `phase` 字段（`protocol/src/models.rs` 的 `MessagePhase`）和 `end_turn`（`core/src/session/turn.rs`）提供，文本前缀只在 realtime/BEM 通道解析；阶段缺失按 "phase unknown" 兼容处理，不触发追问。本地验证 CLIProxyAPI 8.0.13 已注册 `/v1/responses`（未授权请求返回 401，`/v1/chat/completions` 相同），但其二进制不含 `final_answer` / `message.phase` 字段，故本次仍以 Chat Completions 前缀适配为传输方式。
+
 ## 0.3.12 工具调用流式预览与发布（2026-12-02）
 
 Linux / Python 3.12.3 沙箱外完整回归 291 项，248 项通过，43 项跳过，无失败。回归覆盖工具参数分片回调、正式记录前清除临时预览、失败和中断时清理、跨分片脱敏，以及普通输出模式不提前展示。`compileall` 与 `git diff --check` 通过。模型请求使用模拟响应，未做真实 API 推理。

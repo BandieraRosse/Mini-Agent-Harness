@@ -4,21 +4,52 @@ Chat Completions has no portable end-turn field. Prefixes provide a transport
 fallback; adapters may also supply native phase/end_turn metadata.
 """
 
+import re
+
 PHASES = ("commentary", "final_answer")
 MARKERS = {f"[{phase}]": phase for phase in PHASES}
 PHASE_UNCONFIRMED_NOTICE = "回复阶段未确认。"
 PHASE_CONFIRMED_NOTICE = "上一条回复的阶段已确认。"
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+
+
+def _prose_lines(content):
+    """Yield line offsets and prose, excluding fenced and indented code."""
+    fence = None
+    offset = 0
+    for line in content.splitlines(keepends=True):
+        match = FENCE.fullmatch(line.rstrip("\r\n"))
+        if match:
+            run, suffix = match.groups()
+            if fence is None and (run[0] == "~" or "`" not in suffix):
+                fence = run
+            elif fence and run[0] == fence[0] and len(run) >= len(fence) and not suffix.strip():
+                fence = None
+        elif fence is None and not line.startswith(("    ", "\t")):
+            yield offset, line
+        offset += len(line)
+
+
+def unapplied_marker(message):
+    """A phase marker mentioned in the body that did not define this message's phase."""
+    content, phase = message.get("content"), message.get("phase")
+    if not isinstance(content, str) or phase is None:
+        return None
+    for marker, marked_phase in MARKERS.items():
+        if marked_phase != phase and any(marker in line for _, line in _prose_lines(content)):
+            return marker
+    return None
 
 
 def classify(message, end_turn=None):
     message = dict(message)
-    phase = message.get("phase")
+    native_phase = phase = message.get("phase")
     if phase is not None and phase not in PHASES:
         raise ValueError("Invalid assistant phase")
     if end_turn is not None and type(end_turn) is not bool:
         raise ValueError("Invalid end_turn signal")
     content = message.get("content")
-    if isinstance(content, str):
+    if isinstance(content, str) and not (native_phase is not None and "responses_items" in message):
         candidate = content.lstrip()
         for marker, marked_phase in MARKERS.items():
             if candidate.startswith(marker):
@@ -26,6 +57,19 @@ def classify(message, end_turn=None):
                     raise ValueError("Conflicting assistant phases")
                 phase = marked_phase
                 message["content"] = candidate[len(marker):].lstrip("\r\n ")
+                break
+    # Some models append the terminal marker as its own line instead of starting the
+    # message with it. Native metadata stays authoritative; without it, a marker that
+    # begins a non-fenced line defines the phase so the turn cannot loop.
+    if phase != "final_answer" and native_phase is None and end_turn is None and not message.get("tool_calls"):
+        body = message.get("content") or ""
+        marker = "[final_answer]"
+        for offset, line in _prose_lines(body):
+            if line.lstrip().startswith(marker):
+                tail = body[offset + line.index(marker) + len(marker):].lstrip("\r\n ")
+                if tail.strip():
+                    message["content"] = (body[:offset] + tail).strip("\r\n ")
+                    phase = "final_answer"
                 break
     if end_turn is False:
         if phase == "final_answer":

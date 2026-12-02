@@ -42,6 +42,8 @@ miniagent --no-save --plain
 
 `--base-url` 可填服务根路径、API 前缀（如 `/v1`），或以 `/chat/completions` 结尾的完整接口。`openai` 来源填写根路径时自动调用 `/v1/chat/completions`；有自定义路径时保留该前缀。只允许 HTTPS；本机 loopback 服务可用 HTTP，证书校验保持开启。
 
+官方 DeepSeek 地址上的 `deepseek-flash` 和 `deepseek-v4-pro` 默认使用 Responses。现有 API key 可以直接使用。可通过 `--base-url https://api.deepseek.com/chat/completions` 显式选择 Chat Completions。自定义 DeepSeek 网关及其他模型继续使用 Chat Completions。 [DeepSeek Responses 指南](https://api-docs.deepseek.com/guides/responses_api/)
+
 提供 `deepseek` 和 `openai` 两种来源，后者使用 OpenAI 兼容接口及服务 API key。默认模型分别为 `deepseek-flash` 和 `gpt-6-astra`。`login`、`logout`、`login-status` 和 `--account` 已移除。
 
 OpenAI 兼容 API 的内置默认地址是本项目服务器的 CLIProxy `https://124.221.221.10:8443/v1`，8444 端口是用量面板。已有保存的地址仍优先使用，可在 `/settings` 修改。旧 `.openai_api_key` 仅迁移到 OpenAI 官方地址。
@@ -137,6 +139,7 @@ miniagent -C /path/to/project --resume SESSION_ID --no-save
 ## 官方协议参考
 
 - [DeepSeek 模型与别名](https://api-docs.deepseek.com/quick_start/pricing/)
+- [DeepSeek Responses API](https://api-docs.deepseek.com/api/create-response/)
 - [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)
 - [OpenAI 流式调用](https://developers.openai.com/api/docs/guides/streaming-responses)
 - [OpenAI Function calling](https://developers.openai.com/api/docs/guides/function-calling)
