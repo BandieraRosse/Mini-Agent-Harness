@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import select
 import socket
 import ssl
@@ -16,7 +17,7 @@ from typing import Any
 
 from . import __version__
 from .config import Config, _clean_key
-from .messages import classify
+from .messages import MARKERS, classify
 from . import responses
 
 
@@ -28,10 +29,12 @@ TRANSIENT_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
 class APIError(RuntimeError):
     """A safe, user-facing API failure. Never attach an unredacted HTTP exception."""
 
-    def __init__(self, message: str, status: int | None = None, retryable: bool = False):
+    def __init__(self, message: str, status: int | None = None, retryable: bool = False,
+                 request_id: str | None = None):
         super().__init__(message)
         self.status = status
         self.retryable = retryable
+        self.request_id = request_id
 
 
 class _StreamEnded(APIError):
@@ -150,7 +153,15 @@ _NATIVE_FAILURE_REASONS = frozenset({
 })
 
 
-def _validate_completion(result: Any) -> dict:
+def _phase_fields(found, path, value):
+    """Record only allowlisted field locations, never values or arbitrary keys."""
+    if found is not None and isinstance(value, dict):
+        for field in ("phase", "end_turn"):
+            if value.get(field) is not None:
+                found.add(f"{path}.{field}")
+
+
+def _validate_completion(result: Any, *, phase_fields=None, transport=None) -> dict:
     """Reject incomplete transport/envelopes; argument semantics belong to the tool layer."""
     if not isinstance(result, dict) or not isinstance(result.get("choices"), list):
         raise APIError("API response has no valid choices")
@@ -195,6 +206,18 @@ def _validate_completion(result: Any) -> dict:
         choice["message"] = classify(message, choice.get("end_turn"))
     except ValueError as exc:
         raise APIError(str(exc)) from None
+    if phase_fields is not None:
+        if transport == "chat/json":
+            _phase_fields(phase_fields, "response", result)
+            _phase_fields(phase_fields, "choice", choice)
+            _phase_fields(phase_fields, "message", message)
+        result["phase_diagnostic"] = {
+            "transport": transport,
+            "finish_reason": reason,
+            "fields": sorted(phase_fields),
+            "body_marker": any(marker in (message.get("content") or "") for marker in MARKERS),
+            "body_marker_used": choice["message"].get("content") != message.get("content"),
+        }
     return result
 
 
@@ -382,6 +405,14 @@ class ChatClient:
             message = "The provider returned a non-JSON error"
         return " ".join(self.redact(message).split())[:1000]
 
+    def _response_request_id(self, response):
+        headers = getattr(response, 'headers', None)
+        if headers is not None:
+            value = headers.get('x-request-id') or headers.get('request-id')
+            if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:/-]{1,200}', value):
+                return self.redact(value)
+        return None
+
     def complete(
         self,
         messages: list,
@@ -389,6 +420,7 @@ class ChatClient:
         on_text: Callable[[str], None] | None = None,
         stream: bool = True,
         on_tool: Callable[[dict], None] | None = None,
+        *, phase_diagnostics: bool = False,
     ) -> dict:
         """Return a complete response, or raise without exposing executable partial calls.
 
@@ -407,6 +439,8 @@ class ChatClient:
         for attempt in range(self.config.max_retries + 1):
             self.check_cancelled()
             progress = {"generated": False}
+            request_id = None
+            phase_fields = set() if phase_diagnostics else None
             request = urllib.request.Request(
                 self.config.endpoint,
                 data=body,
@@ -417,11 +451,12 @@ class ChatClient:
             )
             try:
                 with self._opener.open(request, timeout=self.config.timeout) as response:
+                    request_id = self._response_request_id(response)
                     self.check_cancelled()
                     if stream:
                         if self.config.uses_responses:
-                            return self._stream_responses(response, on_text, on_tool, progress)
-                        return self._stream(response, on_text, on_tool, progress)
+                            return self._stream_responses(response, on_text, on_tool, progress, phase_fields)
+                        return self._stream(response, on_text, on_tool, progress, phase_fields)
                     raw = response.read(MAX_RESPONSE_BYTES + 1)
                     self.check_cancelled()
                     if len(raw) > MAX_RESPONSE_BYTES:
@@ -432,7 +467,10 @@ class ChatClient:
                         raise APIError("API response is not valid JSON") from None
                     if isinstance(result, dict) and result.get("error"):
                         raise APIError(self._error_body(raw))
-                    result = self._responses_completion(result) if self.config.uses_responses else _validate_completion(result)
+                    if self.config.uses_responses:
+                        result = self._responses_completion(result, phase_fields, "responses/json")
+                    else:
+                        result = _validate_completion(result, phase_fields=phase_fields, transport="chat/json")
                     message = result["choices"][0]["message"]
                     visible = message.get("content") or message.get("refusal")
                     if on_text and visible:
@@ -442,6 +480,7 @@ class ChatClient:
                     self.check_cancelled()
                     return result
             except urllib.error.HTTPError as error:
+                request_id = self._response_request_id(error)
                 try:
                     detail = self._error_body(error.read(16384))
                 except (OSError, http.client.HTTPException):
@@ -460,6 +499,7 @@ class ChatClient:
                 self._release_socket()
             self.check_cancelled()
             if progress["generated"] or not failure.retryable or attempt >= self.config.max_retries:
+                failure.request_id = failure.request_id or request_id
                 raise failure from None
             delay = min(0.5 * 2 ** attempt, 4.0)
             if self.cancel_event is not None:
@@ -469,7 +509,7 @@ class ChatClient:
         raise AssertionError("unreachable")
 
     @staticmethod
-    def _responses_completion(result):
+    def _responses_completion(result, phase_fields=None, transport=None):
         if not isinstance(result, dict):
             raise APIError("Responses API returned an invalid response")
         if result.get("status") != "completed":
@@ -482,12 +522,17 @@ class ChatClient:
         except ValueError as exc:
             raise APIError(str(exc)) from None
         message["responses_items"] = items
+        if phase_fields is not None:
+            _phase_fields(phase_fields, "response", result)
+            for item in result["output"]:
+                _phase_fields(phase_fields, "output[*]", item)
         reason = "tool_calls" if message.get("tool_calls") else "stop"
         usage = result.get("usage")
         return _validate_completion({"choices": [{"index": 0, "message": message, "finish_reason": reason}],
-                                     "usage": usage if isinstance(usage, dict) else {}})
+                                     "usage": usage if isinstance(usage, dict) else {}},
+                                    phase_fields=phase_fields, transport=transport)
 
-    def _stream_responses(self, response, on_text, on_tool, progress):
+    def _stream_responses(self, response, on_text, on_tool, progress, phase_fields=None):
         terminal = ("response.completed", "response.incomplete", "response.failed", "error")
         for event in _events(response, "a Responses terminal event", terminal_events=terminal):
             self.check_cancelled()
@@ -502,11 +547,14 @@ class ChatClient:
                 raise APIError(self._error_body(event.encode("utf-8")))
             if not isinstance(kind, str):
                 raise APIError("Responses API stream contains an invalid event")
+            if phase_fields is not None:
+                _phase_fields(phase_fields, "event", chunk)
+                _phase_fields(phase_fields, "event.item", chunk.get("item"))
             if kind in terminal:
                 result = chunk.get("response")
                 if kind != "response.completed" and (not isinstance(result, dict) or result.get("status") == "completed"):
                     raise APIError("Responses API did not finish successfully; no tool calls were accepted")
-                completion = self._responses_completion(result)
+                completion = self._responses_completion(result, phase_fields, "responses/sse")
                 if on_tool:
                     calls = completion["choices"][0]["message"].get("tool_calls", [])
                     for index, call in enumerate(calls):
@@ -524,7 +572,7 @@ class ChatClient:
         raise AssertionError("SSE parser returned without a Responses terminal event")
 
     def _stream(self, response: Any, on_text: Callable[[str], None] | None,
-                on_tool: Callable[[dict], None] | None, progress: dict) -> dict:
+                on_tool: Callable[[dict], None] | None, progress: dict, phase_fields=None) -> dict:
         content: list[str] = []
         reasoning: list[str] = []
         refusal: list[str] = []
@@ -561,6 +609,8 @@ class ChatClient:
             choices = chunk.get("choices")
             if not isinstance(choices, list) or len(choices) > 1:
                 raise APIError("API stream contains invalid choices")
+            if phase_fields is not None:
+                _phase_fields(phase_fields, "event", chunk)
             for choice in choices:
                 if not isinstance(choice, dict) or choice.get("index", 0) != 0:
                     raise APIError("API stream contains an unexpected choice index")
@@ -571,6 +621,10 @@ class ChatClient:
                     raise APIError("API stream continued after its finish reason")
                 if delta.get("role") not in (None, "assistant"):
                     raise APIError("API stream contains an unexpected role")
+                if phase_fields is not None:
+                    _phase_fields(phase_fields, "choice", choice)
+                    _phase_fields(phase_fields, "delta", delta)
+                    _phase_fields(phase_fields, "message", choice.get("message"))
                 if delta.get("phase") is not None:
                     if phase is not None and phase != delta["phase"]:
                         raise APIError("API stream changed assistant phase")
@@ -636,4 +690,5 @@ class ChatClient:
             message["tool_calls"] = [calls[index] for index in sorted(calls)]
         return _validate_completion({"choices": [{"index": 0, "message": message, "finish_reason": finish,
                                                  "native_finish_reason": native_finish,
-                                                 "end_turn": end_turn}], "usage": usage})
+                                                 "end_turn": end_turn}], "usage": usage},
+                                    phase_fields=phase_fields, transport="chat/sse")

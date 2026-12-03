@@ -51,7 +51,8 @@ def read_checkpoint(path):
             continue  # Snapshot committed, but old journal cleanup was interrupted.
         if sequence != last + 1 or not isinstance(event.get('state'), dict) or not isinstance(event.get('message'), dict):
             raise ValueError('Invalid or out-of-order session journal')
-        if set(event['state']) - {'provider', 'model', 'updated_at', 'summary', 'context_start', 'status'}:
+        if set(event['state']) - {'provider', 'model', 'updated_at', 'summary', 'context_start', 'status',
+                                  'active_turn', 'paused_turns'}:
             raise ValueError('Invalid session journal state')
         data.update(event['state'])
         data['messages'].append(event['message'])
@@ -207,7 +208,8 @@ class Session:
             return
         sequence = self.data.get('_journal_seq', 0) + 1
         self.data.update(_journal_seq=sequence, updated_at=now())
-        state = {key: self.data[key] for key in ('provider', 'model', 'updated_at', 'summary', 'context_start', 'status')}
+        state = {key: self.data[key] for key in ('provider', 'model', 'updated_at', 'summary', 'context_start',
+                                               'status', 'active_turn', 'paused_turns') if key in self.data}
         event = self.redact.value({'seq': sequence, 'message': self.messages[-1], 'state': state})
         fd = os.open(journal_path(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, 'a', encoding='utf-8', newline='\n') as stream:
@@ -228,9 +230,9 @@ class Session:
     def memory_message(summary):
         return {"role": "user", "content": "Memory of earlier work (inspect actual state before acting):\n" + summary}
 
-    def repair(self):
+    def repair(self, status="interrupted"):
         self.data["messages"] = validate_and_repair(self.messages)
-        self.data["status"] = "interrupted"
+        self.data["status"] = status
         self.save()
 
     def list_saved(self):
@@ -307,6 +309,6 @@ class Session:
         data.setdefault("summary", "")
         if data.get("status") in ("running", "waiting_jobs"):
             data["status"] = "interrupted"
-        elif data.get("status") not in ("interrupted", "limit"):
+        elif data.get("status") not in ("interrupted", "limit", "awaiting_model", "stalled"):
             data["status"] = "resumed"
         return self.redact.value(data)

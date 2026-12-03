@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import urllib.error
 import urllib.response
 import unittest
+from email.message import Message
 from unittest.mock import patch
 
 from miniagent.api import APIError, ChatClient, _events
@@ -60,6 +61,59 @@ class APITests(unittest.TestCase):
         return ('data: ' + json.dumps({'choices': [{
             'index': 0, 'delta': delta, 'finish_reason': finish, **choice_fields,
         }]}) + '\n\n').encode()
+
+    def test_chat_phase_diagnostic_reports_wire_locations_without_using_ignored_fields(self):
+        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        text = 'Private body with an inline [final_answer] marker'
+        raw = self.stream_chunk({'content': text, 'end_turn': 'private-value'}, 'stop',
+                                phase='final_answer') + b'data: [DONE]\n\n'
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), patch.object(client._opener, 'open', return_value=io.BytesIO(raw)):
+                result = client.complete([], phase_diagnostics=enabled)
+                self.assertNotIn('phase', result['choices'][0]['message'])
+                if enabled:
+                    self.assertEqual(result['phase_diagnostic'], {
+                        'transport': 'chat/sse', 'finish_reason': 'stop',
+                        'fields': ['choice.phase', 'delta.end_turn'],
+                        'body_marker': True, 'body_marker_used': False,
+                    })
+                else:
+                    self.assertNotIn('phase_diagnostic', result)
+
+    def test_chat_json_phase_diagnostic_distinguishes_marker_from_raw_metadata(self):
+        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        raw = json.dumps({'choices': [{'message': {'role': 'assistant',
+            'content': '[final_answer]\nPrivate body', 'end_turn': 'private-value'},
+            'finish_reason': 'stop'}]}).encode()
+        with patch.object(client._opener, 'open', return_value=io.BytesIO(raw)):
+            result = client.complete([], stream=False, phase_diagnostics=True)
+        self.assertEqual(result['choices'][0]['message']['phase'], 'final_answer')
+        self.assertEqual(result['phase_diagnostic'], {
+            'transport': 'chat/json', 'finish_reason': 'stop', 'fields': ['message.end_turn'],
+            'body_marker': True, 'body_marker_used': True,
+        })
+
+    def test_responses_phase_diagnostic_distinguishes_event_from_terminal_item(self):
+        client = ChatClient(Config(provider='deepseek', model='deepseek-flash', max_retries=0), 'secret-token')
+        item = {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'Private body'}]}
+        terminal = {'status': 'completed', 'output': [item]}
+        events = [{'type': 'response.output_item.done', 'item': {**item, 'phase': 'final_answer'}},
+                  {'type': 'response.completed', 'response': terminal}]
+        raw = ''.join('data: ' + json.dumps(event) + '\n\n' for event in events).encode()
+        with patch.object(client._opener, 'open', return_value=io.BytesIO(raw)):
+            result = client.complete([], phase_diagnostics=True)
+        self.assertNotIn('phase', result['choices'][0]['message'])
+        self.assertEqual(result['phase_diagnostic'], {
+            'transport': 'responses/sse', 'finish_reason': 'stop', 'fields': ['event.item.phase'],
+            'body_marker': False, 'body_marker_used': False,
+        })
+
+        item['phase'] = 'final_answer'
+        with patch.object(client._opener, 'open', return_value=io.BytesIO(json.dumps(terminal).encode())):
+            result = client.complete([], stream=False, phase_diagnostics=True)
+        self.assertEqual(result['choices'][0]['message']['phase'], 'final_answer')
+        self.assertEqual(result['phase_diagnostic']['fields'], ['output[*].phase'])
+        self.assertEqual(result['phase_diagnostic']['transport'], 'responses/json')
 
     def test_terminal_marker_at_eof_without_blank_line(self):
         for ending in (b'data: [DONE]', b'data: [DONE]\n', b'data: [DONE]\r\n'):
@@ -343,3 +397,18 @@ class APITests(unittest.TestCase):
                     self.assertIn(expected, str(caught.exception))
                     self.assertNotIn("secret-token", str(caught.exception))
                     self.assertNotIn("proxy-password", str(caught.exception))
+
+    def test_completion_http_failure_carries_status_and_redacted_request_id(self):
+        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        headers = Message()
+        headers['X-Request-ID'] = 'req-secret-token'
+        body = io.BytesIO(b'{"error":{"message":"failure for secret-token"}}')
+        error = urllib.error.HTTPError('https://api.example.test', 502, 'retry', headers, body)
+        with patch.object(client._opener, 'open', side_effect=error):
+            with self.assertRaises(APIError) as caught:
+                client.complete([])
+        failure = caught.exception
+        self.assertEqual(failure.status, 502)
+        self.assertTrue(failure.request_id.startswith('req-'))
+        self.assertNotIn('secret-token', failure.request_id)
+        self.assertNotIn('secret-token', str(failure))

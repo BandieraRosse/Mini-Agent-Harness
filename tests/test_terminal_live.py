@@ -16,6 +16,16 @@ from miniagent.ui import Terminal
 
 @unittest.skipUnless(importlib.util.find_spec("prompt_toolkit"), "prompt-toolkit is not installed")
 class LiveTerminalTests(unittest.TestCase):
+    def test_transcript_tabs_align_by_cell_width_and_copy_as_tabs(self):
+        from miniagent.terminal_app import _copy_transcript_range, _expand_transcript_tabs
+
+        fragments = [('class:heading', 'ab'), ('', '\tX\n中'), ('class:path', '文\tY')]
+        expanded, tabs = _expand_transcript_tabs(fragments)
+        self.assertEqual(expanded, [('class:heading', 'ab'), ('', '  X\n中'), ('class:path', '文    Y')])
+        text = ''.join(value for _, value in expanded)
+        self.assertEqual(_copy_transcript_range(text, tabs, 0, len(text)), 'ab\tX\n中文\tY')
+        self.assertEqual(_copy_transcript_range(text, tabs, 3, 5), ' X')
+
     @contextlib.contextmanager
     def terminal(self):
         from prompt_toolkit import PromptSession
@@ -228,6 +238,7 @@ class LiveTerminalTests(unittest.TestCase):
             ('中文🙂', False, False), ('cafe\u0301', False, False),
             ('x' * 80, False, False), ('x' * 80, True, False),
             ('x' * 78 + '终', False, False), ('x' * 85 + '终', False, False),
+            ('中文' + 'x' * 74 + '\t终', False, False), ('ab\tX\n中文\tY', True, False),
             ('first\n中文🙂', False, False),
         ):
             with self.subTest(source=source, reverse=reverse, last_only=last_only), self.terminal() as env:
@@ -249,7 +260,7 @@ class LiveTerminalTests(unittest.TestCase):
                     body = app.transcript_window
                     position = app.renderer._last_screen.visible_windows_to_write_positions[body]
                     mapping = body.render_info._rowcol_to_yx
-                    lines = source.split('\n')
+                    lines = app.transcript_selection['text'].removesuffix('\n\n').split('\n')
                     last_row, last_col = len(lines) - 1, len(lines[-1]) - 1
                     start_y, start_x = mapping[(last_row, last_col) if last_only else (0, 0)]
                     end_y, _ = mapping[last_row, last_col]
@@ -459,7 +470,7 @@ class LiveTerminalTests(unittest.TestCase):
             shown, restored = threading.Event(), threading.Event()
             draft, insertion = "修复API错误 and 文档", "测试"
             cursor = len(draft) - 3
-            self.observe(env.ui, lambda app, text: shown.set() if "Arguments" in text else None)
+            self.observe(env.ui, lambda app, text: shown.set() if "1: past" in text else None)
 
             def prompt_rendered(app, text):
                 buffer = env.ui.editor.default_buffer

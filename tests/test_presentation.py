@@ -8,13 +8,14 @@ def rendered(record, detailed=False):
 
 
 class PresentationTests(unittest.TestCase):
-    def test_streaming_call_shows_progress_and_raw_argument_preview(self):
-        record = ToolRecord("run_command", {}, streaming=True,
-                            streaming_arguments='{"command":"python')
-        text = rendered(record)
-        self.assertIn("生成中", text)
-        self.assertIn("参数:", text)
-        self.assertIn("python", text)
+    def test_streaming_call_shows_progress_and_readable_command(self):
+        record = ToolRecord("run_command", {}, streaming=True)
+        self.assertIn("生成中", rendered(record))
+        record.args = {"command": "python test.py", "internal": "hidden"}
+        for detailed in (False, True):
+            text = rendered(record, detailed)
+            self.assertIn("Run python test.py", text)
+            self.assertNotIn("hidden", text)
 
     def test_command_summary_shows_runtime_limit_and_remaining_while_running(self):
         result = {"ok": True, "status": "running", "timeout": 600, "remaining": 580.5}
@@ -52,7 +53,7 @@ class PresentationTests(unittest.TestCase):
             "ok": True, "exit_code": 0, "elapsed": 1.23, "output": "one\ntwo\nthree\nfour\nfive"})
         text = rendered(record)
         self.assertIn("python -m unittest", text)
-        self.assertIn("cwd: tests", text)
+        self.assertIn("工作目录: tests", text)
         self.assertIn("exit 0", text)
         self.assertIn("1.23s", text)
         self.assertNotIn("one\n", text)
@@ -91,17 +92,31 @@ class PresentationTests(unittest.TestCase):
         self.assertIn(("class:diff.add", "    +extra\n"), fragments)
         self.assertIn(("class:diff.remove", "    -old\n"), fragments)
 
-    def test_detailed_view_keeps_long_values_and_review(self):
+    def test_detailed_view_keeps_long_content_and_hides_internal_fields(self):
         long_arg, long_output = "argument" * 1000, "output" * 1000
         record = ToolRecord("run_command", {"command": long_arg}, {
-            "ok": True, "output": long_output, "custom": {"nested": "retained"}},
+            "ok": True, "output": long_output, "custom": {"nested": "hidden"}, "error_code": "INTERNAL"},
             review="--- a/x\n+++ b/x\n-old\n+new\n")
         text = rendered(record, True)
         self.assertIn(long_arg, text)
         self.assertIn(long_output, text)
-        self.assertIn('"nested": "retained"', text)
-        self.assertIn("Review", text)
+        self.assertNotIn("nested", text)
+        self.assertNotIn("INTERNAL", text)
+        self.assertIn("变更预览", text)
         self.assertIn(("class:diff.add", "    +new\n"), tool_fragments(record, True))
+
+    def test_detailed_file_tools_use_readable_rows_and_preserve_literal_content(self):
+        listing = ToolRecord("list_directory", {"path": "src"}, {"ok": True, "entries": [
+            {"path": "src/pkg", "type": "directory"}, {"path": "src/a.py", "type": "file"}]})
+        self.assertIn(("class:path", "    src/pkg/\n"), tool_fragments(listing, True))
+        self.assertIn(("class:path", "src"), tool_fragments(listing))
+        search = ToolRecord("search_text", {"query": "needle"}, {"ok": True, "matches": [
+            {"path": "a.py", "line": 2, "text": "**needle**", "context": [{"line": 1, "text": "before"}]}]})
+        self.assertIn("a.py:2  **needle**\n      1: before", rendered(search, True))
+        symbols = ToolRecord("list_symbols", {"path": "a.py"}, {"ok": True, "symbols": [["f", "function", 2, 4]]})
+        self.assertIn("f · 函数 · 2–4 行", rendered(symbols, True))
+        command = ToolRecord("run_command", {"command": "print-json"}, {"ok": True, "output": '{"real": 1}'})
+        self.assertIn('{"real": 1}', rendered(command, True))
 
     def test_running_background_and_truncation_are_explicit(self):
         record = ToolRecord("poll_command", {"job_id": "job-1"}, {

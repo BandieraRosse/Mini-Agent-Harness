@@ -51,6 +51,7 @@ def parser():
     result.add_argument("--plain", action="store_true", help="Disable colors and enhanced input")
     result.add_argument("--no-update-check", action="store_true", help="Skip the startup update check")
     result.add_argument("--verbose", action="store_true", help="Show complete tool arguments and results")
+    result.add_argument("--phase-diagnostics", action="store_true", help="Show phase metadata for unconfirmed replies and their automatic repair")
     result.add_argument("--version", action="version", version=f"MiniAgent {__version__}")
     return result
 
@@ -131,7 +132,7 @@ def main(argv=None):
             ui.restore(session.messages)
             ui.notice(f"已恢复 {session.data['id']}；后台任务不跨进程恢复。")
         agent = Agent(client, session, registry, redact.value(fixed), ui, args.max_rounds, args.context_chars,
-                      args.context_tokens)
+                      args.context_tokens, phase_diagnostics=args.phase_diagnostics)
         ui.context_provider = agent.context_usage
 
         def connect(edit=False, *, saved_only=False):
@@ -190,6 +191,8 @@ def main(argv=None):
                     continue
                 if not prompt:
                     continue
+                if prompt.strip() == "继续" and agent.can_continue:
+                    prompt = "/continue"
                 if prompt.startswith("/"):
                     parts = prompt.split(maxsplit=1)
                     command, argument = parts[0], parts[1].strip() if len(parts) == 2 else ""
@@ -346,10 +349,7 @@ def main(argv=None):
                               processes=processes, allow_input=True)
             except KeyboardInterrupt:
                 ui.end_stream()
-                processes.close()
-                processes = ProcessManager(workspace, ui.approve, redact, secrets=(key,))
-                registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval)
-                agent.tools = registry
+                processes.cancel_all()
                 ui.notice("当前工作已中断；输入 /continue 可继续任务。" if agent.can_continue
                           else "当前工作已中断；可以继续输入。")
             except EOFError:

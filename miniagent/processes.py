@@ -549,7 +549,8 @@ class ProcessManager:
              max_output_bytes: int | None = None, output_mode: str | None = None,
              wait_for_completion: bool | None = None) -> dict:
         if not isinstance(job_id, str) or job_id not in self._jobs:
-            return self._error("Unknown job ID in this run. Its previous outcome is uncertain; the command has not been replayed.", "UNKNOWN_JOB", uncertain=True)
+            return self._error("Unknown job ID in this run. Its previous outcome is uncertain; the command has not been replayed.",
+                               "UNKNOWN_JOB", uncertain=True, job_id=job_id if isinstance(job_id, str) else None)
         job = self._jobs[job_id]
         incremental = offset is None and output_mode is None
         until_exit = (wait_ms is None and job.purpose == "task"
@@ -606,6 +607,17 @@ class ProcessManager:
                  "next_action": "Call poll_command with this job_id to observe the exit code."}
                 for job in self._jobs.values() if job.purpose == "task" and not job.observed_complete]
 
+    def wait_for_job(self, job_id: str, wait_ms: float | None = None) -> bool:
+        """Wait for notification without acknowledging or consuming a result."""
+        job = self._jobs.get(job_id)
+        if job is None:
+            return True  # The normal poll path will report UNKNOWN_JOB.
+        deadline = job.started + job.timeout + 5
+        if wait_ms is not None:
+            deadline = min(deadline, time.monotonic() + wait_ms / 1000)
+        self._wait_until(job, deadline, None)
+        return job.done.is_set()
+
     def display_status(self, job_id: str) -> dict:
         """UI-only snapshot: never consume output or acknowledge completion."""
         job = self._jobs.get(job_id)
@@ -644,15 +656,19 @@ class ProcessManager:
 
     def cancel(self, job_id: str, *, observe: bool = True) -> dict:
         if not isinstance(job_id, str) or job_id not in self._jobs:
-            return self._error("Unknown job ID in this run. No process was cancelled; its previous outcome is uncertain.", "UNKNOWN_JOB", uncertain=True)
+            return self._error("Unknown job ID in this run. No process was cancelled; its previous outcome is uncertain.",
+                               "UNKNOWN_JOB", uncertain=True, job_id=job_id if isinstance(job_id, str) else None)
         job = self._jobs[job_id]
         self._cancel(job)
         return self._observe(job, 0) if observe else self._result(job, 0)
 
-    def close(self) -> None:
-        self._closed = True
+    def cancel_all(self) -> None:
         for job in list(self._jobs.values()):
             self._cancel(job)
+
+    def close(self) -> None:
+        self._closed = True
+        self.cancel_all()
 
     def __enter__(self) -> ProcessManager:
         return self

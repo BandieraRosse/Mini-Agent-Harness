@@ -35,12 +35,14 @@ class CLITests(unittest.TestCase):
             def __init__(inner, config, key):
                 inner.config = config
 
-            def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None):
+            def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None, *, phase_diagnostics=False):
                 requests.append(copy.deepcopy(messages))
-                result = next(queued)
+                result = copy.deepcopy(next(queued))
+                if phase_diagnostics:
+                    result['phase_diagnostic'] = {'transport': 'chat/sse'}
                 if on_text and result["choices"][0]["message"].get("content"):
                     on_text(result["choices"][0]["message"]["content"])
-                return copy.deepcopy(result)
+                return result
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch("miniagent.cli.load_api_key", return_value="test-secret-key") as keys, patch("miniagent.cli.ChatClient", Client), patch("sys.stdin", io.StringIO(stdin)), redirect_stdout(stdout), redirect_stderr(stderr):
@@ -61,6 +63,17 @@ class CLITests(unittest.TestCase):
         code, _, _, _ = self.invoke(["--no-save", "say hello"], [completion("hello")])
         self.assertEqual(code, 0)
         self.assertFalse((self.workspace / ".miniagent").exists())
+
+    def test_phase_diagnostics_flag_shows_repair_without_sending_or_saving_trace(self):
+        draft = completion('draft answer')
+        draft['choices'][0]['message'].pop('phase')
+        code, output, requests, _ = self.invoke(['--phase-diagnostics', 'answer'], [draft, completion('done')])
+        self.assertEqual(code, 0)
+        self.assertEqual(output.count('阶段诊断：'), 2)
+        self.assertIn('"transport": "chat/sse"', output)
+        self.assertNotIn('phase_diagnostic', json.dumps(requests))
+        saved, = (self.workspace / '.miniagent' / 'sessions').glob('*.json')
+        self.assertNotIn('phase_diagnostic', saved.read_text(encoding='utf-8'))
 
     def test_cancelled_input_does_not_stop_background_work(self):
         with patch('miniagent.cli.Terminal.read', side_effect=[KeyboardInterrupt(), '/quit']), \

@@ -153,7 +153,7 @@ class CLIInteractionTests(unittest.TestCase):
 
     def test_continue_after_limit_preserves_observed_tool_result(self):
         status, _, requests, _ = self.invoke(
-            "write once\n/continue\n/quit\n",
+            "write once\n继续\n/quit\n",
             [create_call("once", "once.txt"), completion()], ["--max-rounds", "1"])
         self.assertEqual(status, 0)
         self.assertEqual(len(requests), 2)

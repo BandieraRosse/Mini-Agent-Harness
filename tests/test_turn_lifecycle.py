@@ -8,6 +8,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from miniagent.api import APIError
 from miniagent.core import Agent
 from miniagent.messages import MessageDisplay, classify
 from miniagent.processes import ProcessManager
@@ -90,6 +91,29 @@ class TurnLifecycleTests(unittest.TestCase):
         self.assertTrue(self.session.messages[1]['phase_missing'])
         self.assertTrue(self.session.messages[-1]['phase_confirmation'])
         self.assertEqual(self.session.messages[-1]['phase'], 'final_answer')
+
+    def test_phase_diagnostics_show_missing_and_repair_without_saving_metadata(self):
+        draft = completion('private answer')
+        draft['choices'][0]['message'].pop('phase')
+        draft['phase_diagnostic'] = {'transport': 'chat/sse', 'fields': ['delta.end_turn']}
+        repair = completion('[final_answer] private answer')
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                self.session = Session(self.root, 'openai', 'fake', save=False)
+                self.ui.reset_mock()
+                agent = self.agent(draft, repair, phase_diagnostics=enabled)
+                self.assertTrue(agent.run('answer'))
+                notices = [entry.args[0] for entry in self.ui.notice.call_args_list]
+                traces = [json.loads(text.split('：', 1)[1]) for text in notices if text.startswith('阶段诊断：')]
+                if enabled:
+                    self.assertEqual([(t['round'], t['stage'], t['phase']) for t in traces],
+                                     [(1, 'reply', 'missing'), (2, 'repair', 'final_answer')])
+                    self.assertEqual(traces[0]['fields'], ['delta.end_turn'])
+                    self.assertNotIn('private answer', repr(traces))
+                else:
+                    self.assertEqual(traces, [])
+                self.assertTrue(all(r.get('phase_diagnostics', False) == enabled for r in agent.client.requests))
+                self.assertFalse(any('phase_diagnostic' in m for m in self.session.messages))
 
     def test_followup_during_untagged_reply_goes_directly_to_next_request(self):
         draft = completion('C and Vulkan project advice')
@@ -178,28 +202,89 @@ class TurnLifecycleTests(unittest.TestCase):
         self.manager.run(python_command("import time;time.sleep(10)"), yield_time_ms=0, purpose="service")
         self.assertTrue(self.agent(completion("Server running during this session")).run("start server"))
 
-    def test_wait_budget_pauses_and_resumes_original_job_after_another_prompt(self):
+    def test_wait_threshold_auto_resumes_and_treats_continue_as_control_input(self):
         command = python_command("from pathlib import Path;import time;"
                                  "\nwhile not Path('finish').exists(): time.sleep(.01)\nraise SystemExit(3)")
         launch = call('launch', json.dumps({'command': command, 'yield_time_ms': 0}), 'run_command')
-        agent = self.agent(completion(None, [launch]), completion('premature'),
-                           completion('separate answer'), completion('original failure'))
-        with patch('miniagent.core.INTERACTIVE_WAIT_MS', 50):
-            self.assertFalse(agent.run('verify', interactive=True))
-        self.assertEqual(self.session.data['status'], 'waiting_jobs')
-        self.assertEqual(len(agent.client.requests), 2)
-        job = self.manager.completion_blockers()[0]
-        self.assertEqual(job['status'], 'running')
+        agent = self.agent(completion(None, [launch]), completion('premature'), completion('original failure'))
+        pending = []
+        self.ui.has_pending_inputs.side_effect = lambda: bool(pending)
+
+        def notice(message):
+            if '退出后会自动继续' in message:
+                pending.append('继续')
+
+        def take():
+            if pending:
+                (self.root / 'finish').touch()
+                return [pending.pop()]
+            return []
+
+        self.ui.notice.side_effect = notice
+        self.ui.take_pending_inputs.side_effect = take
+        with patch('miniagent.core.INTERACTIVE_WAIT_MS', 10):
+            self.assertTrue(agent.run('verify', interactive=True))
+        self.assertEqual(len(agent.client.requests), 3)
+        self.assertNotIn('继续', [m.get('content') for m in self.session.messages])
+        result = json.loads(agent.client.requests[-1]['messages'][-1]['content'])
+        self.assertEqual(result['exit_code'], 3)
+
+    def test_paused_jobs_survive_a_separate_prompt_and_resume_together(self):
+        command = python_command("from pathlib import Path;import time;"
+                                 "\nwhile not Path('finish').exists(): time.sleep(.01)\nraise SystemExit(3)")
+        arguments = json.dumps({'command': command, 'yield_time_ms': 0})
+        launches = [call(name, arguments, 'run_command') for name in ('first', 'second')]
+        agent = self.agent(completion(None, launches),
+                           APIError('disconnect'), completion('separate answer'), completion('original failure'))
+        with self.assertRaises(APIError):
+            agent.run('verify', interactive=True)
         self.assertTrue(agent.run('separate question', interactive=True))
         self.assertTrue(agent.can_continue)
         (self.root / 'finish').touch()
         self.assertTrue(agent.run(interactive=True))
-        result = agent.client.requests[-1]['messages'][-1]
-        observed = json.loads(result['content'])
-        self.assertEqual(observed['exit_code'], 3)
-        self.assertEqual(len(self.manager._jobs), 1)
+        observed = [json.loads(result['content']) for result in agent.client.requests[-1]['messages'][-2:]]
+        self.assertEqual([result['exit_code'] for result in observed], [3, 3])
+        self.assertEqual(len(self.manager._jobs), 2)
         self.assertFalse(agent.can_continue)
         self.assertEqual(validate_and_repair(self.session.messages), self.session.messages)
+
+    def test_retry_after_saved_job_results_uses_only_the_model_even_after_reload(self):
+        self.session = Session(self.root, 'custom', 'fake')
+        self.session.redact.add('session-secret')
+        self.addCleanup(self.session.close)
+        command = python_command("print('one execution')")
+        launch = call('launch', json.dumps({'command': command, 'yield_time_ms': 0}), 'run_command')
+        failure = APIError('bad session-secret', status=502, request_id='req-1')
+        agent = self.agent(completion(None, [launch]), completion('premature'), failure)
+        with self.assertRaises(APIError):
+            agent.run('verify', interactive=True)
+        identifier = self.session.data['id']
+        self.session.close()
+        self.session = Session(self.root, 'custom', 'fake', save=False).load(identifier)
+        self.assertEqual(self.session.data['status'], 'awaiting_model')
+        diagnostic = self.session.data['last_failure']
+        self.assertEqual((diagnostic['session_id'], diagnostic['stage'], diagnostic['http_status'],
+                          diagnostic['request_id']), (identifier, 'model_request', 502, 'req-1'))
+        self.assertNotIn('session-secret', diagnostic['error'])
+        resumed = self.agent(completion('verified'))
+        with patch.object(self.tools, 'execute', wraps=self.tools.execute) as execute:
+            self.assertTrue(resumed.run(interactive=True))
+            execute.assert_not_called()
+        self.assertEqual(resumed.client.requests[0]['messages'], agent.client.requests[-1]['messages'])
+
+    def test_legacy_pending_job_is_reported_unknown_after_restart(self):
+        launch = call('launch', '{}', 'run_command')
+        self.session.append({'role': 'user', 'content': 'verify'})
+        self.session.append(completion(None, [launch])['choices'][0]['message'])
+        self.session.append({'role': 'tool', 'tool_call_id': 'launch',
+                             'content': '{"job_id":"old","purpose":"task","complete":false}'})
+        self.session.data['status'] = 'interrupted'
+        agent = self.agent(completion('outcome unknown'))
+        self.assertTrue(agent.run(interactive=True))
+        result = json.loads(agent.client.requests[0]['messages'][-1]['content'])
+        self.assertEqual(result['error_code'], 'UNKNOWN_JOB')
+        self.assertEqual(result['job_id'], 'old')
+        self.assertTrue(result['uncertain'])
 
     def test_followup_wakes_wait_without_stopping_the_process(self):
         started = self.manager.run(python_command('import time; time.sleep(10)'), background=True)

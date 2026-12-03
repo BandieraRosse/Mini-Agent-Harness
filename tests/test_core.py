@@ -32,8 +32,10 @@ class ScriptedClient:
         self.responses = iter(responses)
         self.requests = []
 
-    def complete(self, messages, tools=None, on_text=None, stream=True, on_tool=None):
+    def complete(self, messages, tools=None, on_text=None, stream=True, on_tool=None, *, phase_diagnostics=False):
         self.requests.append({"messages": copy.deepcopy(messages), "tools": tools, "stream": stream})
+        if phase_diagnostics:
+            self.requests[-1]["phase_diagnostics"] = True
         result = next(self.responses)
         if isinstance(result, BaseException):
             raise result

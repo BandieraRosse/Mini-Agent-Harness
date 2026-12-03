@@ -29,6 +29,38 @@ from prompt_toolkit.widgets import Frame
 from .input import register_completion_bindings, register_editing_bindings
 
 
+def _expand_transcript_tabs(fragments, tab_width=4):
+    """Expand tabs across style boundaries and remember their display ranges."""
+    if not any('\t' in text for _, text in fragments):
+        return fragments, []
+    expanded, tabs = [], []
+    column = offset = 0
+    for style, text in fragments:
+        parts = []
+        for char in text:
+            if char == '\t':
+                count = tab_width - column % tab_width
+                tabs.append((offset, offset + count))
+                char = ' ' * count
+            column = 0 if char == '\n' else column + get_cwidth(Char.display_mappings.get(char, char))
+            offset += len(char)
+            parts.append(char)
+        expanded.append((style, ''.join(parts)))
+    return expanded, tabs
+
+
+def _copy_transcript_range(text, tabs, start, end):
+    parts = []
+    for left, right in tabs:
+        if right > end:
+            break
+        if start <= left:
+            parts.extend([text[start:left], '\t'])
+            start = right
+    parts.append(text[start:end])
+    return ''.join(parts)
+
+
 class UnifiedApplication(Application):
     async def _poll_output_size(self):
         # The default poller samples its baseline after the first sleep. A
@@ -53,23 +85,26 @@ def build_app(terminal, styles):
     following = Condition(lambda: terminal._busy and terminal._accept_followups
                           and not terminal._stopping and terminal._request is None
                           and terminal._approval is None)
+    ready_for_input = Condition(lambda: not terminal._busy and terminal._request is None
+                                and terminal._approval is None)
     available = Condition(lambda: bool(terminal._request and
-                          terminal._request['kind'] in {'read', 'ask'})) | following
+                          terminal._request['kind'] in {'read', 'ask'})) | following | ready_for_input
     secret = Condition(lambda: bool(terminal._request and terminal._request.get('secret')))
-    reading = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'read')) | following
+    reading = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'read')) | following | ready_for_input
     choosing = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'choose'))
     completer = ConditionalCompleter(terminal.completer, reading)
     register_completion_bindings(editing, completer)
 
     def accept(buffer):
-        if following():
+        if following() or ready_for_input():
             text = buffer.text.strip()
             if not text:
                 return True
-            if text.startswith('/'):
+            if text.startswith('/') and following():
                 terminal.notice('运行中请追加任务文字；斜杠命令请在任务停止后执行。')
                 return True
             with terminal._lock:
+                buffer.history = terminal.editor.history
                 buffer.append_to_history()
                 terminal._pending_inputs.append(text)
                 buffer.reset()
@@ -103,7 +138,7 @@ def build_app(terminal, styles):
     row_starts = [0]
     cached = None
     viewport_width = 1
-    selection = {'start': None, 'end': None, 'dragging': False, 'edge': 0, 'text': ''}
+    selection = {'start': None, 'end': None, 'dragging': False, 'edge': 0, 'text': '', 'tabs': []}
     drag_task = None
 
     def clear_selection():
@@ -113,7 +148,7 @@ def build_app(terminal, styles):
         if selection['start'] is None or selection['end'] is None:
             return ''
         start, end = sorted((selection['start'], selection['end']))
-        return selection['text'][start:end]
+        return _copy_transcript_range(selection['text'], selection['tabs'], start, end)
 
     def offset(point):
         lines = selection['text'].split('\n')
@@ -124,8 +159,8 @@ def build_app(terminal, styles):
         nonlocal snapshot, rows, row_starts, cached
         fragments = terminal.fragments()
         width = viewport_width
-        if cached != (id(fragments), width):
-            snapshot = fragments
+        if cached is None or cached[0] is not fragments or cached[1] != width:
+            snapshot, selection['tabs'] = _expand_transcript_tabs(fragments)
             rows = []
             row_starts = []
             for y, line in enumerate(fragment_list_to_text(snapshot).split('\n')):
@@ -138,7 +173,7 @@ def build_app(terminal, styles):
                         rows.append(Point(x, y))
                         used = 0
                     used += cells
-            cached = (id(fragments), width)
+            cached = (fragments, width)
         text = fragment_list_to_text(snapshot)
         if not text.startswith(selection['text']):
             clear_selection()
@@ -572,6 +607,11 @@ def request_input(terminal, styles, kind, label='', **kwargs):
     request = dict(kind=kind, label=label, event=threading.Event(), error=None, value=None, **kwargs)
     def prepare():
         with terminal._lock:
+            if kind == 'read' and terminal._pending_inputs:
+                request['value'] = terminal._pending_inputs.pop(0)
+                request['event'].set()
+                terminal._changed()
+                return
             terminal._input_buffer.history = terminal.editor.history if kind == 'read' else InMemoryHistory()
             if kind != 'read':
                 terminal._input_buffer.reset()

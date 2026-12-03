@@ -1,6 +1,6 @@
 ﻿"""Small terminal UI: summary transcript, live detail toggle, and Unicode input."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import json
 import os
@@ -11,6 +11,7 @@ from time import monotonic
 
 from . import __version__
 from .input import SlashCompleter, help_text
+from .markdown_display import markdown_fragments
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
 from .presentation import ToolRecord, tool_fragments
 from .security import StreamRedactor
@@ -23,6 +24,7 @@ STYLES = {
     'tool.command': 'bold', 'diff.add': 'ansigreen', 'diff.remove': 'ansired',
     'diff.header': 'ansicyan', 'user': 'ansicyan bold', 'notice': 'ansibrightblack',
     'error': 'ansired', 'heading': 'bold', 'toolbar': 'reverse',
+    'path': 'ansicyan', 'md.code': 'ansicyan', 'md.link': 'ansiblue underline',
     'input': 'bg:ansibrightblack ansiwhite', 'input.prompt': 'ansicyan bold',
     'frame.border': 'ansicyan', 'stats': 'ansicyan',
     'completion-menu.completion.current': 'reverse',
@@ -31,7 +33,8 @@ STYLES = {
 ANSI = {'tool.running': '33', 'tool.success': '32', 'tool.error': '31',
         'tool.muted': '2', 'tool.command': '1', 'diff.add': '32',
         'diff.remove': '31', 'diff.header': '36', 'user': '36',
-        'notice': '2', 'error': '31', 'heading': '1'}
+        'notice': '2', 'error': '31', 'heading': '1', 'path': '36',
+        'md.code': '36', 'md.link': '4;34'}
 
 
 def terminal_text(value):
@@ -44,7 +47,22 @@ def terminal_text(value):
 class TextRecord:
     text: str
     style: str = ''
-    detail_only: bool = False
+    markdown: bool = False
+    _rendered_source: str | None = field(default=None, init=False, repr=False)
+    _rendered: list = field(default_factory=list, init=False, repr=False)
+
+    def render(self, *, enhanced, live=False):
+        if not self.markdown or not enhanced:
+            yield f'class:{self.style}', self.text
+            return
+        boundary = self.text.rfind('\n') + 1 if live else len(self.text)
+        source = self.text[:boundary]
+        if self._rendered_source != source:
+            self._rendered_source = source
+            self._rendered = list(markdown_fragments(source))
+        yield from self._rendered
+        if boundary < len(self.text):
+            yield '', self.text[boundary:]
 
 
 class Terminal:
@@ -127,7 +145,8 @@ class Terminal:
             return []
         title, workspace, saving = self._header
         return [('class:user', self._safe(title) + '\n'),
-                ('class:notice', self._safe(f'权限: {self.approval} | 保存: {saving} | 目录: {workspace}'))]
+                ('class:notice', self._safe(f'权限: {self.approval} | 保存: {saving} | 目录: ')),
+                ('class:path', self._safe(workspace))]
 
     @staticmethod
     def _input_lexer():
@@ -183,9 +202,6 @@ class Terminal:
     def user(self, text):
         self.print('› ' + text, '36')
 
-    def round(self, number, model):
-        self._append(TextRecord(f'\n[{model} · 第 {number} 轮]\n', 'notice', True))
-
     def work_summary(self, elapsed):
         seconds = max(0, round(elapsed))
         minutes, seconds = divmod(seconds, 60)
@@ -198,7 +214,7 @@ class Terminal:
             if not self.streaming:
                 self.streaming = True
                 self.stream_redactor = StreamRedactor(self.redact)
-                self.stream_record = TextRecord('')
+                self.stream_record = TextRecord('', markdown=True)
                 self.events.append(self.stream_record)
             text = self._safe(self.stream_redactor.feed(fragment))
             self.stream_record.text += text
@@ -245,19 +261,17 @@ class Terminal:
             try:
                 parsed = json.loads(safe_arguments)
             except ValueError:
-                parsed = {'raw_arguments': safe_arguments}
+                parsed = {}
             if not isinstance(parsed, dict):
-                parsed = {'arguments': parsed}
+                parsed = {}
             if record is None:
                 record = ToolRecord(self._safe(name or '工具调用'), self.redact.value(parsed))
                 record.streaming = True
-                record.streaming_arguments = safe_arguments
                 self._stream_tools[index] = record
                 self.events.append(record)
             else:
                 record.name = self._safe(name or record.name)
                 record.args = self.redact.value(parsed)
-                record.streaming_arguments = safe_arguments
             self._changed()
 
     def discard_tool_stream(self):
@@ -441,8 +455,9 @@ class Terminal:
                         continue
                     result.extend(tool_fragments(event, self.detailed))
                     result.append(('', '\n'))
-                elif self.detailed or not event.detail_only:
-                    result.append((f'class:{event.style}', event.text))
+                else:
+                    result.extend(event.render(enhanced=self.editor is not None,
+                                               live=event is self.stream_record))
             if self._approval is not None:
                 result.append(('class:tool.running', '\n需要确认的操作：\n'))
                 for line in self._approval['details'].splitlines(keepends=True):
@@ -516,7 +531,7 @@ class Terminal:
         finally:
             try:
                 if event.is_set() and processes is not None:
-                    processes.close()
+                    processes.cancel_all()
             finally:
                 with self._lock:
                     if self.current_tool is not None:
@@ -584,7 +599,7 @@ class Terminal:
                 elif message.get('phase_confirmation'):
                     self.events.append(TextRecord(PHASE_CONFIRMED_NOTICE + '\n', 'notice'))
                 elif message.get('content'):
-                    self.events.append(TextRecord(self._safe(message['content']) + '\n\n'))
+                    self.events.append(TextRecord(self._safe(message['content']) + '\n\n', markdown=True))
                 if message.get('phase_missing'):
                     self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
                 for call in message.get('tool_calls', []):

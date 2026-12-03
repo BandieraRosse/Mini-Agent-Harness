@@ -162,6 +162,24 @@ class UITests(unittest.TestCase):
         self.assertEqual(''.join(text for _, text in terminal.fragments()),
                          '› hello\n\nanswer\n\n')
 
+    def test_enhanced_markdown_stream_and_restore_but_plain_keeps_source(self):
+        terminal = Terminal(Redactor(), plain=True)
+        terminal.editor = object()
+        terminal.stream('**重')
+        self.assertEqual(terminal.fragments(), [('', '**重')])
+        terminal.stream('点**\n`**code**`')
+        self.assertIn(('class:heading', '重点'), terminal.fragments())
+        self.assertIn(('', '`**code**`'), terminal.fragments())
+        terminal.end_stream()
+        self.assertIn(('class:md.code', '**code**'), terminal.fragments())
+        finished = terminal.fragments()
+        source = '**重点**\n`**code**`'
+        terminal.restore([{'role': 'assistant', 'content': source}])
+        self.assertEqual(terminal.fragments(), finished)
+        terminal.editor = None
+        terminal.restore([{'role': 'assistant', 'content': source}])
+        self.assertEqual(''.join(text for _, text in terminal.fragments()), source + '\n\n')
+
     def test_stream_releases_text_immediately_and_redacts_every_split(self):
         key = "sk-abcdefghijklmnop1234567890"
         for index in range(1, len(key)):
@@ -177,6 +195,7 @@ class UITests(unittest.TestCase):
         terminal.editor = object()  # Exercise the enhanced-only preview path.
         terminal.tool_stream({'index': 0, 'id': 'call', 'name': 'run_command',
                               'arguments': '{"command":"tool-'})
+        self.assertNotIn('"command"', ''.join(text for _, text in terminal.fragments()))
         terminal.tool_stream({'index': 0, 'id': 'call', 'name': 'run_command',
                               'arguments': '{"command":"tool-secret"}'})
         shown = ''.join(text for _, text in terminal.fragments())

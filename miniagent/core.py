@@ -27,17 +27,17 @@ PHASE_CONFLICT_PROMPT = ("Your previous reply was treated as commentary and ment
 # re-asking a model that keeps resending commentary text.
 COMMENTARY_LIMIT = 3
 INTERACTIVE_WAIT_MS = 30_000
+RESUMABLE = {'interrupted', 'limit', 'waiting_jobs', 'awaiting_model', 'stalled'}
 
 
 class Agent:
     def __init__(self, client, session, tools, fixed, ui, max_rounds=40, context_chars=None,
-                 context_tokens=CONTEXT_TOKENS):
+                 context_tokens=CONTEXT_TOKENS, *, phase_diagnostics=False):
         self.client, self.session, self.tools = client, session, tools
         self.fixed, self.ui = fixed, ui
         self.max_rounds, self.context_chars = max_rounds, context_chars
         self.context_tokens = context_tokens
-        self._waiting_jobs = set()
-        self._waiting_owner = None
+        self.phase_diagnostics = phase_diagnostics
         if hasattr(tools, "bind_session"):
             tools.bind_session(session)
 
@@ -223,34 +223,95 @@ class Agent:
 
     @property
     def can_continue(self):
-        return bool(self._suspended_jobs() or self.session.messages
-                    and self.session.data["status"] in {"interrupted", "limit", "waiting_jobs"})
+        data = self.session.data
+        return bool(data.get('paused_turns') or self.session.messages and data['status'] in RESUMABLE)
 
-    def _suspended_jobs(self):
-        if self._waiting_owner != (self.session, getattr(self.tools, 'process_manager', None)):
-            self._waiting_jobs.clear()
-        return self._waiting_jobs
+    def _legacy_turn(self):
+        jobs = {}
+        messages = self.session.messages
+        start = 0
+        for index, message in enumerate(messages):
+            if message.get('phase') == 'final_answer' and not message.get('completion_deferred'):
+                start = index + 1
+        for message in messages[start:]:
+            if message['role'] != 'tool':
+                continue
+            try:
+                result = json.loads(message['content'])
+            except ValueError:
+                continue
+            if isinstance(result, dict) and isinstance(result.get('job_id'), str):
+                if result.get('complete') or result.get('error_code') == 'UNKNOWN_JOB':
+                    jobs.pop(result['job_id'], None)
+                elif result.get('purpose') == 'task' and result.get('complete') is False:
+                    jobs[result['job_id']] = None
+        return {'jobs': list(jobs), 'start': start}
+
+    def _select_turn(self, prompt):
+        data = self.session.data
+        paused = data.get('paused_turns', [])
+        prior = data.get('active_turn')
+        if prior is None and data['status'] in RESUMABLE:
+            prior = self._legacy_turn()
+        if prompt is not None:
+            if prior is not None and data['status'] in RESUMABLE:
+                paused = [*paused, {**prior, 'status': data['status']}]
+            # Adopt processes started before the first turn (embedding API).
+            jobs = [job['job_id'] for job in self.tools.completion_blockers()] if (
+                prior is None and not paused and hasattr(self.tools, 'completion_blockers')) else []
+            data.update(active_turn={'jobs': jobs, 'start': len(self.session.messages)},
+                        paused_turns=paused, status='running')
+            if paused:
+                self.session.append({'role': 'user', 'content': 'MiniAgent runtime: Earlier work remains paused. '
+                                     'Address the new input as its own request.'})
+        elif data['status'] not in RESUMABLE and paused:
+            turn = paused[-1]
+            data.update(active_turn={'jobs': turn['jobs'], 'start': turn.get('start', 0)},
+                        paused_turns=paused[:-1], status=turn['status'])
+            original = next((message['content'] for message in self.session.messages[turn.get('start', 0):]
+                             if message['role'] == 'user' and
+                             not message['content'].startswith('MiniAgent runtime: ')), '')
+            self.session.append({'role': 'user', 'content': 'MiniAgent runtime: Resume the earlier unfinished task. '
+                                 'Use saved results and do not repeat operations already executed.\n'
+                                 + original})
+        else:
+            data['active_turn'] = prior or {'jobs': [], 'start': 0}
 
     def _completion_blockers(self):
-        if not hasattr(self.tools, 'completion_blockers'):
-            return []
-        suspended = self._suspended_jobs()
-        return [job for job in self.tools.completion_blockers() if job['job_id'] not in suspended]
+        manager = getattr(self.tools, 'process_manager', None)
+        blockers = []
+        for job_id in self.session.data.get('active_turn', {}).get('jobs', []):
+            status = manager.display_status(job_id) if manager is not None else {}
+            blockers.append({'job_id': job_id, 'status': ('unobserved' if status.get('complete') else 'running')
+                             if status else 'unknown',
+                             'next_action': 'Call poll_command with this job_id to observe the outcome.'})
+        return blockers
 
-    def _pause_for_jobs(self, jobs):
-        self._waiting_owner = (self.session, self.tools.process_manager)
-        self._waiting_jobs.update(job['job_id'] for job in jobs)
-        self.session.data['status'] = 'waiting_jobs'
-        self.session.save()
-        descriptions = []
+    def _wait_for_jobs(self, jobs):
+        manager = self.tools.process_manager
+        ready = []
         for job in jobs:
-            status = self.tools.process_manager.display_status(job['job_id'])
-            label = '已退出，待检查' if status.get('complete') else '仍在运行'
-            descriptions.append(f"{job['job_id']} {label}（{status.get('elapsed', 0):g} 秒）")
-        self.ui.notice('等待任务结果 · ' + '、'.join(descriptions) + ' · /continue 继续')
-        return False
+            job_id = job['job_id']
+            if job['status'] == 'running':
+                if manager.turn_wait_ms is not None and not self._wait_notice:
+                    started = time.monotonic()
+                    done = manager.wait_for_job(job_id, manager.turn_wait_ms)
+                    manager.turn_wait_ms = max(0, manager.turn_wait_ms - (time.monotonic() - started) * 1000)
+                    if not done and not self.ui.has_pending_inputs():
+                        self._wait_notice = True
+                        self.ui.notice('后台任务仍在等待；退出后会自动继续。可用 Ctrl+C 中断。')
+                if not manager.wait_for_job(job_id):
+                    if self.ui.has_pending_inputs():
+                        break
+                    raise ValueError('后台任务未能在清理时限内退出；可用 /continue 再检查。')
+            ready.append(job)
+        if ready:
+            self._poll_jobs(ready)
+        return len(ready) == len(jobs)
 
     def _poll_jobs(self, jobs):
+        if not jobs:
+            return
         calls = [{"id": "runtime_" + uuid.uuid4().hex, "type": "function", "function": {
             "name": "poll_command", "arguments": json.dumps({"job_id": job['job_id']})}}
             for job in jobs]
@@ -282,6 +343,8 @@ class Agent:
     def _append_pending_inputs(self, *, runtime_note=None):
         take = getattr(self.ui, 'take_pending_inputs', None)
         pending = take() if take is not None else []
+        if self.session.data.get('active_turn', {}).get('jobs'):
+            pending = [prompt for prompt in pending if prompt.strip() != '继续']
         if pending and runtime_note:
             self.session.append({"role": "user", "content": "MiniAgent runtime: " + runtime_note})
         for prompt in pending:
@@ -293,12 +356,12 @@ class Agent:
         self.ui.check_cancelled()
         if hasattr(self.tools, "bind_session"):
             self.tools.bind_session(self.session)
-        self.session.data["status"] = "running"
+        self._wait_notice = False
+        self._select_turn(prompt)
+        if self.session.data['status'] != 'awaiting_model':
+            self.session.data['status'] = 'running'
         if prompt is not None:
             self.ui.user(prompt)
-            if self._suspended_jobs():
-                self.session.append({'role': 'user', 'content': 'MiniAgent runtime: Earlier waiting jobs '
-                                     'remain paused. Address the new input as its own request.'})
             self.session.append({"role": "user", "content": prompt})
         phase_repair_text = None
         commentary_rounds = 0
@@ -307,13 +370,9 @@ class Agent:
         if native_phases:
             phase_reminder = phase_reminder.replace("Use [commentary] or [final_answer]",
                                                     "Use the native commentary or final_answer phase")
+        stage = 'waiting_jobs'
+        wait_before_request = prompt is None
         try:
-            if prompt is None and self._suspended_jobs():
-                resumed = sorted(self._suspended_jobs())
-                self._waiting_jobs.clear()
-                self.session.append({'role': 'user', 'content': 'MiniAgent runtime: Resume the earlier '
-                                     'work waiting for these job results: ' + ', '.join(resumed)})
-                self._poll_jobs([{'job_id': job_id} for job_id in resumed])
             for number in range(1, self.max_rounds + 1):
                 self.ui.check_cancelled()
                 followup = self._append_pending_inputs()
@@ -322,11 +381,21 @@ class Agent:
                 repair_text = None if followup else phase_repair_text
                 phase_repair_text = None
                 pending_jobs = self._completion_blockers()
-                if (managed_wait and not followup and self.tools.process_manager.turn_wait_ms == 0
-                        and any(job['status'] == 'running' for job in pending_jobs)):
-                    return self._pause_for_jobs(pending_jobs)
+                if managed_wait and not followup and pending_jobs and (
+                        wait_before_request or self.tools.process_manager.turn_wait_ms == 0):
+                    stage = 'waiting_jobs'
+                    while not self._wait_for_jobs(pending_jobs):
+                        if self._append_pending_inputs():
+                            commentary_rounds = 0
+                            break
+                        pending_jobs = self._completion_blockers()
+                    pending_jobs = self._completion_blockers()
+                elif prompt is None and not managed_wait:
+                    self._poll_jobs([job for job in pending_jobs if job['status'] == 'unknown'])
+                    pending_jobs = self._completion_blockers()
+                wait_before_request = False
+                stage = 'model_request'
                 self.compact()
-                self.ui.round(number, self.client.config.model)
                 display = MessageDisplay(self.ui.stream, stream_final=not pending_jobs)
                 # A standalone repair may return the same text with a phase.
                 # Wait for the whole reply before deciding whether to display it.
@@ -334,6 +403,7 @@ class Agent:
                     self.request_messages(), self.tools.schemas,
                     on_text=display.feed if repair_text is None and not native_phases else None,
                     on_tool=self.ui.tool_stream if repair_text is None else None,
+                    **({"phase_diagnostics": True} if self.phase_diagnostics else {}),
                 )
                 self.ui.check_cancelled()
                 choice = response["choices"][0]
@@ -361,11 +431,20 @@ class Agent:
                 )
                 if confirms_previous_text:
                     message["phase_confirmation"] = True
+                self.session.data['status'] = 'running'
                 self.session.append(message)
+                diagnostic_notice = None
+                if self.phase_diagnostics and (phase is None or repair_text is not None):
+                    diagnostic = {**response.get("phase_diagnostic", {}), "round": number,
+                                  "stage": "repair" if repair_text is not None else "reply",
+                                  "phase": phase or "missing", "deferred": bool(final and blockers)}
+                    diagnostic_notice = "阶段诊断：" + json.dumps(diagnostic, sort_keys=True)
                 if not calls:
                     display.finish(message, admitted=not confirms_previous_text and (not final or not blockers))
                     self.ui.end_stream()
                     self.ui.usage(response.get("usage") or {})
+                    if diagnostic_notice:
+                        self.ui.notice(diagnostic_notice)
                     if confirms_previous_text:
                         self.ui.notice(PHASE_CONFIRMED_NOTICE)
                     if final and not blockers:
@@ -413,10 +492,13 @@ class Agent:
                                             "reissue the reply with its phase.")
                     self.session.append({"role": "user", "content": "MiniAgent runtime: " + continuation})
                     if managed_wait and blockers and (final or phase is None):
-                        self._poll_jobs(blockers)
+                        wait_before_request = True
                     continue
                 display.finish(message)
                 self.ui.end_stream()
+                if diagnostic_notice:
+                    self.ui.notice(diagnostic_notice)
+                stage = 'tool_execution'
                 dispatch = self.execute_calls(calls)
                 try:
                     self._observe_calls(dispatch)
@@ -424,17 +506,26 @@ class Agent:
                     dispatch.close()
                     self.ui.usage(response.get("usage") or {})
             if managed_wait and (jobs := self._completion_blockers()):
-                if self.tools.process_manager.turn_wait_ms is not None:
-                    return self._pause_for_jobs(jobs)
-                self._poll_jobs(jobs)
-            self.session.data["status"] = "limit"
+                stage = 'waiting_jobs'
+                self._wait_for_jobs(jobs)
+            if self.session.data['status'] != 'awaiting_model':
+                self.session.data["status"] = "limit"
             self.session.save()
             self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可用 /continue 或补充指令继续；未自动重放任何操作。")
             return False
-        except BaseException:
+        except BaseException as error:
             self.ui.discard_tool_stream()
             self.ui.end_stream()
-            self.session.repair()
+            awaiting = self.session.data['status'] == 'awaiting_model'
+            if isinstance(error, (APIError, OSError, ValueError)) and (prompt is None or awaiting):
+                diagnostic = self.session.redact.value({
+                    'session_id': self.session.data['id'], 'stage': stage,
+                    'request_id': getattr(error, 'request_id', None), 'http_status': getattr(error, 'status', None),
+                    'error': self.session.redact(' '.join(str(error).split()))[:1000],
+                })
+                self.session.data['last_failure'] = diagnostic
+                self.ui.notice('续跑诊断：' + json.dumps(diagnostic, ensure_ascii=False))
+            self.session.repair('awaiting_model' if awaiting else 'interrupted')
             raise
 
     def _observe_calls(self, dispatch):
@@ -444,6 +535,27 @@ class Agent:
             name = function.get("name", "unknown")
             self.ui.tool(name, function.get("arguments", ""))
             result = future.result() if future is not None else self._execute(call)
+            if name in {'run_command', 'poll_command', 'cancel_command'}:
+                self._track_job(name, result)
             self.session.append({"role": "tool", "tool_call_id": call["id"],
                                  "content": json.dumps(result, ensure_ascii=False)})
             self.ui.result(result)
+
+    def _track_job(self, name, result):
+        data = self.session.data
+        jobs = data['active_turn']['jobs']
+        job_id = result.get('job_id')
+        if not job_id:
+            return
+        if result.get('complete') or result.get('error_code') == 'UNKNOWN_JOB':
+            if job_id in jobs:
+                jobs.remove(job_id)
+                if not jobs:
+                    # The result and state are committed together in the same journal entry.
+                    data['status'] = 'awaiting_model'
+            for turn in data.get('paused_turns', []):
+                if job_id in turn['jobs']:
+                    turn['jobs'].remove(job_id)
+        elif name == 'run_command' and result.get('purpose') == 'task' and job_id not in jobs:
+            jobs.append(job_id)
+            data['status'] = 'running'
