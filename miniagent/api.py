@@ -24,6 +24,10 @@ from . import responses
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_EVENT_BYTES = 1024 * 1024
 TRANSIENT_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
+MISSING_REASONING = re.compile(
+    r"The `?reasoning_text`? in the thinking mode must be passed back to the API\."
+    r"(?: \(request_id: [A-Za-z0-9_.:/-]+\))?"
+)
 
 
 class APIError(RuntimeError):
@@ -433,12 +437,15 @@ class ChatClient:
         """
         self.check_cancelled()
         try:
-            body = json.dumps(self._payload(messages, tools, stream), ensure_ascii=False).encode("utf-8")
+            payload = self._payload(messages, tools, stream)
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         except (TypeError, ValueError, UnicodeError):
             raise APIError("Messages or tools cannot be encoded as JSON") from None
-        for attempt in range(self.config.max_retries + 1):
+        without_thinking = False
+        for attempt in range(self.config.max_retries + 2):
             self.check_cancelled()
             progress = {"generated": False}
+            missing_reasoning = False
             request_id = None
             phase_fields = set() if phase_diagnostics else None
             request = urllib.request.Request(
@@ -489,6 +496,7 @@ class ChatClient:
                     error.close()
                 failure = APIError(f"API HTTP {error.code}: {detail}", error.code,
                                    error.code in TRANSIENT_STATUSES)
+                missing_reasoning = error.code == 400 and MISSING_REASONING.fullmatch(detail)
             except (TimeoutError, socket.timeout):
                 failure = APIError("API request timed out; try again or increase --timeout", retryable=True)
             except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
@@ -498,7 +506,16 @@ class ChatClient:
             finally:
                 self._release_socket()
             self.check_cancelled()
-            if progress["generated"] or not failure.retryable or attempt >= self.config.max_retries:
+            if (missing_reasoning and self.config.uses_responses
+                    and not progress["generated"] and not without_thinking):
+                # The server could not recover the history's reasoning. Retry
+                # only this request, leaving the persisted history intact.
+                payload["reasoning"] = {"effort": "none"}
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                without_thinking = True
+                continue
+            if (progress["generated"] or without_thinking
+                    or not failure.retryable or attempt >= self.config.max_retries):
                 failure.request_id = failure.request_id or request_id
                 raise failure from None
             delay = min(0.5 * 2 ** attempt, 4.0)

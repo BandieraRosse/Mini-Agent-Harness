@@ -217,7 +217,10 @@ class APITests(unittest.TestCase):
 
     def test_deepseek_responses_stream_replays_reasoning_phase_and_tool_pair(self):
         client = ChatClient(Config(max_retries=0), "secret-token")
-        reasoning = {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "Need to inspect."}]}
+        reasoning = {"type": "reasoning", "content": [
+            {"type": "reasoning_text", "text": "Need to inspect. "},
+            {"type": "reasoning_text", "text": "Check the workspace."},
+        ]}
         commentary = {"type": "message", "role": "assistant", "phase": "commentary",
                       "content": [{"type": "output_text", "text": "Checking."}]}
         call = {"type": "function_call", "id": "item-1", "call_id": "call-1",
@@ -252,6 +255,68 @@ class APITests(unittest.TestCase):
         self.assertEqual(body["input"][1:], [reasoning, commentary,
                          {key: value for key, value in call.items() if key != "id"},
                          {"type": "function_call_output", "call_id": "call-1", "output": "README.md"}])
+
+    def test_deepseek_responses_sends_legacy_automatic_polls_as_context(self):
+        client = ChatClient(Config(max_retries=0), "secret-token")
+        arguments = ['{"job_id":"job-1"}', '{"job_id":"job-2"}']
+        observations = ['{"complete":true,"stdout":"done"}', '{"error_code":"OUTCOME_UNKNOWN"}']
+        calls = [{"id": f"runtime_{index}", "type": "function",
+                  "function": {"name": "poll_command", "arguments": args}}
+                 for index, args in enumerate(arguments)]
+        history = [{"role": "assistant", "content": None, "tool_calls": calls},
+                   *[{"role": "tool", "tool_call_id": call["id"], "content": result}
+                     for call, result in zip(calls, observations)]]
+        self.assertEqual(client._payload(history, [], True)["input"], [
+            {"type": "message", "role": "user",
+             "content": f"MiniAgent runtime: Automatic poll_command observation for {args}:\n{result}"}
+            for args, result in zip(arguments, observations)])
+        chat = ChatClient(Config(base_url=DEEPSEEK_CHAT_URL), "secret-token")
+        self.assertEqual(chat._payload(history, [], True)["messages"], history)
+
+    def test_deepseek_responses_retries_missing_reasoning_once_for_this_request(self):
+        detail = "The `reasoning_text` in the thinking mode must be passed back to the API."
+        output = [{"type": "message", "role": "assistant", "phase": "final_answer",
+                   "content": [{"type": "output_text", "text": "Done."}]}]
+        event = {"type": "response.completed", "response": {"status": "completed", "output": output}}
+        success = ("data: " + json.dumps(event) + "\n\n").encode()
+
+        def rejected(client, message):
+            return urllib.error.HTTPError(client.config.endpoint, 400, "Bad Request", {"x-request-id": "test-id"},
+                                          io.BytesIO(json.dumps({"error": {"message": message}}).encode()))
+
+        client = ChatClient(Config(max_retries=0), "secret-token")
+        with patch.object(client._opener, "open", side_effect=[
+                rejected(client, detail + " (request_id: provider-id)"), io.BytesIO(success), io.BytesIO(success)
+        ]) as opener:
+            client.complete([{"role": "user", "content": "Continue"}])
+            client.complete([{"role": "user", "content": "Continue"}])
+        first, fallback, later = [json.loads(call.args[0].data) for call in opener.call_args_list]
+        self.assertEqual(fallback, {**first, "reasoning": {"effort": "none"}})
+        self.assertEqual(later, first)
+
+        for config, message, attempts in [(Config(), detail, 2),
+                                          (Config(), "Other bad request", 1),
+                                          (Config(base_url=DEEPSEEK_CHAT_URL), detail, 1)]:
+            with self.subTest(endpoint=config.endpoint, message=message):
+                client = ChatClient(config, "secret-token")
+                with patch.object(client._opener, "open", side_effect=[
+                        rejected(client, message) for _ in range(attempts)]) as opener:
+                    with self.assertRaises(APIError) as failure:
+                        client.complete([])
+                self.assertEqual(opener.call_count, attempts)
+                self.assertEqual(failure.exception.status, 400)
+                self.assertEqual(failure.exception.request_id, "test-id")
+
+    def test_deepseek_responses_does_not_retry_missing_reasoning_after_output(self):
+        client = ChatClient(Config(), "secret-token")
+        detail = "The reasoning_text in the thinking mode must be passed back to the API."
+        events = [{"type": "response.reasoning_text.delta", "delta": "Partial reasoning"},
+                  {"type": "error", "error": {"message": detail}}]
+        raw = "".join("data: " + json.dumps(event) + "\n\n" for event in events).encode()
+        with patch.object(client._opener, "open", return_value=io.BytesIO(raw)) as opener:
+            with self.assertRaisesRegex(APIError, "reasoning_text"):
+                client.complete([])
+        opener.assert_called_once()
 
     def test_deepseek_responses_incomplete_stream_never_accepts_a_tool(self):
         client = ChatClient(Config(max_retries=1), "secret-token")

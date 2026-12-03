@@ -13,11 +13,19 @@ PHASE_INSTRUCTION = (
 
 def payload(config, messages, tools, stream):
     items = []
+    runtime_polls = {}
     for message in messages:
         role = message["role"]
         content = message.get("content")
         if role == "tool":
-            items.append({"type": "function_call_output", "call_id": message["tool_call_id"], "output": content})
+            call_id = message["tool_call_id"]
+            if call_id in runtime_polls:
+                arguments = runtime_polls[call_id]
+                items.append({"type": "message", "role": "user",
+                              "content": f"MiniAgent runtime: Automatic poll_command observation for {arguments}:\n"
+                                         + content})
+            else:
+                items.append({"type": "function_call_output", "call_id": call_id, "output": content})
             continue
         if role != "assistant":
             items.append({"type": "message", "role": role, "content": content})
@@ -44,7 +52,13 @@ def payload(config, messages, tools, stream):
                 item["phase"] = phase
             items.append(item)
         for call in message.get("tool_calls", ()):
-            items.append({"type": "function_call", "call_id": call["id"], **call["function"]})
+            call_id, function = call["id"], call["function"]
+            # Older sessions persist automatic polls as assistant/tool pairs.
+            if (call_id.startswith("runtime_") and function["name"] == "poll_command"
+                    and content is None and phase is None and not replay and not message.get("reasoning_content")):
+                runtime_polls[call_id] = function["arguments"]
+            else:
+                items.append({"type": "function_call", "call_id": call_id, **function})
     result = {"model": config.model, "input": items, "stream": stream,
               "max_output_tokens": config.max_tokens, "instructions": PHASE_INSTRUCTION}
     if tools:
@@ -85,7 +99,7 @@ def project_items(output):
         value = "".join(part["text"] for part in parts)
         if kind == "reasoning":
             reasoning.append(value)
-            items.append({"type": kind, "content": [{"type": part_type, "text": value}]})
+            items.append({"type": kind, "content": [{"type": part_type, "text": part["text"]} for part in parts]})
             continue
         phase = item.get("phase")
         if item.get("role") != "assistant" or (phase is not None and phase not in PHASES):
