@@ -32,7 +32,7 @@ class ScriptedClient:
         self.responses = iter(responses)
         self.requests = []
 
-    def complete(self, messages, tools=None, on_text=None, stream=True, on_tool=None, *, phase_diagnostics=False):
+    def complete(self, messages, tools=None, on_text=None, stream=True, on_tool=None, *, phase_diagnostics=False, compaction_limit=None):
         self.requests.append({"messages": copy.deepcopy(messages), "tools": tools, "stream": stream})
         if phase_diagnostics:
             self.requests[-1]["phase_diagnostics"] = True
@@ -275,9 +275,9 @@ class AgentTests(unittest.TestCase):
         self.session.data["messages"] = self.compaction_history()
         previous = copy.deepcopy(self.session.data)
         agent = self.agent(completion("x" * 16_001))
-        with self.assertRaises(ValueError):
-            agent.compact(force=True)
-        self.assertEqual(self.session.data, previous)
+        self.assertTrue(agent.compact(force=True))
+        self.assertTrue(self.session.data["context_failure"])
+        self.assertEqual(self.session.messages, previous["messages"])
 
     def test_old_large_results_keep_stable_previews_after_restore_and_continue(self):
         result = {"ok": True, "content": "x" * 8000, "total_lines": 1}

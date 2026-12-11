@@ -10,6 +10,7 @@ import threading
 from time import monotonic
 
 from . import __version__
+from .budget import add_usage, estimate_tokens, model_observation, usage_counts
 from .input import SlashCompleter, help_text
 from .markdown_display import markdown_fragments
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
@@ -48,6 +49,7 @@ class TextRecord:
     text: str
     style: str = ''
     markdown: bool = False
+    body_tokens: int | None = None
     _rendered_source: str | None = field(default=None, init=False, repr=False)
     _rendered: list = field(default_factory=list, init=False, repr=False)
 
@@ -82,8 +84,9 @@ class Terminal:
         self.stream_record = None
         self.stream_redactor = None
         self.streaming = False
-        self.tokens = {'prompt': 0, 'cached': 0, 'completion': 0, 'reasoning': 0}
-        self.usage_missing = set()
+        self.local_usage = {}
+        self.usage_provider = None
+        self.threshold_provider = None
         self.context_provider = None
         self._header = None
         self._app = None
@@ -153,20 +156,33 @@ class Terminal:
         from prompt_toolkit.lexers import SimpleLexer
         return SimpleLexer('class:input')
 
-    def statistics(self):
-        context = '上下文剩余: 未知'
+    def statistics(self, *, include_compression=False):
+        context = '上下文占用未知'
         if self.context_provider is not None:
             used, window = self.context_provider()
-            remaining = max(0, window - used)
-            context = f'上下文剩余 ≈{remaining / window:.1%} · {remaining:,}/{window:,} tokens（估算）'
-        values = []
-        for key, label in [('prompt', 'input'), ('cached', '缓存 input'),
-                           ('completion', 'output'), ('reasoning', 'reasoning')]:
-            value = f'{self.tokens[key]:,}'
-            if key in self.usage_missing:
-                value += '+未知'
-            values.append(f'{label} {value}')
-        return context + '\n累计: ' + ' · '.join(values)
+            context = f'上下文 ≈{used:,}/{window:,}（{used / window:.1%}）'
+            threshold = self.threshold_provider() if self.threshold_provider else None
+            if threshold is not None:
+                context += f' · 距自动压缩 ≈{max(0, threshold - used):,} tokens'
+        totals = self.usage_provider() if self.usage_provider else self.local_usage
+
+        def count(key, source):
+            value = f"{source.get(key, 0):,}"
+            return value + '+未知' if source.get(key + '_missing') else value
+
+        def total(source):
+            value = source.get('prompt', 0) + source.get('completion', 0)
+            missing = source.get('prompt_missing') or source.get('completion_missing')
+            return f"{value:,}" + ('+未知' if missing else '')
+
+        label = '自恢复起累计' if totals.get('partial_history') else '本会话累计'
+        lines = [context, f"{label} {total(totals)} · 输入 {count('prompt', totals)}"
+                 f"（含缓存 {count('cached', totals)}）· 输出 {count('completion', totals)}"
+                 f"（含推理 {count('reasoning', totals)}）"]
+        if include_compression:
+            compact = totals.get('compression', {})
+            lines.append(f"其中压缩请求 · 输入 {count('prompt', compact)} · 输出 {count('completion', compact)}")
+        return '\n'.join(lines)
 
     def _changed(self):
         self._fragments_cache = None
@@ -200,7 +216,11 @@ class Terminal:
         self.print(f'! {text}', '31')
 
     def user(self, text):
-        self.print('› ' + text, '36')
+        body = self._safe(text)
+        record = TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body))
+        self._append(record)
+        if self.editor is None:
+            self._write(list(self._message_fragments(record)))
 
     def work_summary(self, elapsed):
         seconds = max(0, round(elapsed))
@@ -228,10 +248,14 @@ class Terminal:
                 return
             text = self._safe(self.stream_redactor.feed('', final=True)) + '\n\n'
             self.stream_record.text += text
+            record = self.stream_record
+            record.body_tokens = estimate_tokens(record.text[:-2])
             self.streaming, self.stream_redactor, self.stream_record = False, None, None
             self._changed()
         if self.editor is None:
             self._write([('', text)])
+            if self.detailed:
+                self._write([self._body_count(record)])
 
     def tool_stream(self, update):
         """Show a display-only tool call while its arguments are still arriving."""
@@ -307,8 +331,12 @@ class Terminal:
         if self.editor is None and (self.detailed or not self.current_tool.compact_hidden):
             self._write(tool_fragments(self.current_tool, detailed=self.detailed))
 
-    def _store_tool_result(self, record, result):
+    def _store_tool_result(self, record, result, content=None):
         record.result = self.redact.value(result)
+        if content is None:
+            content = json.dumps(record.result, ensure_ascii=False)
+        projected = model_observation({"content": content}, record.name)
+        record.result_tokens = estimate_tokens(projected["content"])
         record.live_status = None
         if result.get('complete'):
             record.status_provider = None
@@ -323,6 +351,7 @@ class Terminal:
         if original is None:
             return None
         record.compact_hidden = True
+        original.poll_tokens += record.result_tokens
         latest = record.result.copy()
         if not (latest.get('output') or latest.get('output_tail')):
             latest.pop('output', None)
@@ -379,22 +408,12 @@ class Terminal:
                 self._changed()
 
     def usage(self, usage):
-        counts = {
-            'prompt': usage.get('prompt_tokens', usage.get('input_tokens')),
-            'completion': usage.get('completion_tokens', usage.get('output_tokens')),
-            'cached': (usage.get('prompt_tokens_details') or usage.get('input_tokens_details') or {}).get(
-                'cached_tokens', usage.get('prompt_cache_hit_tokens')),
-            'reasoning': (usage.get('completion_tokens_details') or usage.get('output_tokens_details') or {}).get('reasoning_tokens'),
-        }
+        counts = usage_counts(usage)
         with self._lock:
-            for key, value in counts.items():
-                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                    self.tokens[key] += value
-                else:
-                    counts[key] = None
-                    self.usage_missing.add(key)
+            if self.usage_provider is None:
+                add_usage(self.local_usage, counts)
             shown = {key: f'{value:,}' if value is not None else '未知' for key, value in counts.items()}
-            text = (f'  模型用量 · 输入 {shown["prompt"]}（缓存 {shown["cached"]}）'
+            text = (f'  本次请求用量 · 输入 {shown["prompt"]}（缓存 {shown["cached"]}）'
                     f' · 输出 {shown["completion"]}（推理 {shown["reasoning"]}）\n\n')
             self._append(TextRecord(text, 'notice'))
         if self.editor is None:
@@ -444,6 +463,16 @@ class Terminal:
         self.check_cancelled()
         return request['allowed']
 
+    @staticmethod
+    def _body_count(record):
+        label = '回复正文' if record.markdown else '用户正文'
+        return 'class:tool.muted', f'  {label} ≈{record.body_tokens:,} tokens\n\n'
+
+    def _message_fragments(self, record):
+        yield from record.render(enhanced=self.editor is not None, live=record is self.stream_record)
+        if self.detailed and record.body_tokens is not None:
+            yield self._body_count(record)
+
     def fragments(self, start=0):
         with self._lock:
             if start == 0 and self._fragments_cache is not None:
@@ -456,8 +485,7 @@ class Terminal:
                     result.extend(tool_fragments(event, self.detailed))
                     result.append(('', '\n'))
                 else:
-                    result.extend(event.render(enhanced=self.editor is not None,
-                                               live=event is self.stream_record))
+                    result.extend(self._message_fragments(event))
             if self._approval is not None:
                 result.append(('class:tool.running', '\n需要确认的操作：\n'))
                 for line in self._approval['details'].splitlines(keepends=True):
@@ -592,14 +620,16 @@ class Terminal:
         for message in messages:
             role = message.get('role')
             if role == 'user':
-                self.events.append(TextRecord('› ' + self._safe(message['content']) + '\n\n', 'user'))
+                body = self._safe(message['content'])
+                self.events.append(TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body)))
             elif role == 'assistant':
                 if message.get('completion_deferred'):
                     self.events.append(TextRecord('必需任务结果未齐，曾暂缓最终答复。\n', 'notice'))
                 elif message.get('phase_confirmation'):
                     self.events.append(TextRecord(PHASE_CONFIRMED_NOTICE + '\n', 'notice'))
                 elif message.get('content'):
-                    self.events.append(TextRecord(self._safe(message['content']) + '\n\n', markdown=True))
+                    body = self._safe(message['content'])
+                    self.events.append(TextRecord(body + '\n\n', markdown=True, body_tokens=estimate_tokens(body)))
                 if message.get('phase_missing'):
                     self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
                 for call in message.get('tool_calls', []):
@@ -620,7 +650,7 @@ class Terminal:
                     result = {'output': message['content']}
                 if not isinstance(result, dict):
                     result = {'output': result}
-                self._store_tool_result(records[message['tool_call_id']], result)
+                self._store_tool_result(records[message['tool_call_id']], result, message['content'])
         self._changed()
 
     def choose(self, title, options):

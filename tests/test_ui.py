@@ -1,3 +1,4 @@
+import json
 import contextlib
 import io
 import importlib.util
@@ -130,12 +131,12 @@ class UITests(unittest.TestCase):
             terminal.usage({'input_tokens': 50, 'output_tokens': 10,
                             'input_tokens_details': {'cached_tokens': 0},
                             'output_tokens_details': {'reasoning_tokens': 0}})
-        self.assertEqual(terminal.tokens, {'prompt': 150, 'cached': 60,
+        self.assertEqual(terminal.local_usage, {'prompt': 150, 'cached': 60,
                                            'completion': 40, 'reasoning': 20})
-        self.assertIn('75.0%', terminal.statistics())
-        self.assertIn('192,000/256,000', terminal.statistics())
+        self.assertIn('25.0%', terminal.statistics())
+        self.assertIn('64,000/256,000', terminal.statistics())
         text = ''.join(text for _, text in terminal.fragments())
-        self.assertEqual(text.count('模型用量'), 2)
+        self.assertEqual(text.count('本次请求用量'), 2)
         self.assertIn('输入 100（缓存 60） · 输出 30（推理 20）', text)
         self.assertIn('输入 50（缓存 0） · 输出 10（推理 0）', text)
 
@@ -145,10 +146,37 @@ class UITests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             terminal.usage({})
             terminal.usage({'prompt_tokens': 12, 'completion_tokens': 5})
-        self.assertIn('0.0%', terminal.statistics())
-        self.assertIn('input 12+未知', terminal.statistics())
+        terminal.threshold_provider = lambda: 236000
+        self.assertIn('距自动压缩 ≈0 tokens', terminal.statistics())
+        self.assertIn('输入 12+未知', terminal.statistics())
         self.assertIn('输入 12（缓存 未知） · 输出 5（推理 未知）',
                       ''.join(text for _, text in terminal.fragments()))
+
+    def test_body_and_tool_counts_survive_restore_and_folding(self):
+        terminal = Terminal(Redactor(), plain=True)
+        body = 'abc' * 10
+        result = {'ok': True, 'diff': '+' * 500}
+        with contextlib.redirect_stdout(io.StringIO()):
+            terminal.user(body)
+            terminal.stream(body)
+            terminal.end_stream()
+            terminal.tool('apply_patch', {})
+            terminal.result(result)
+        def transcript():
+            return ''.join(text for _, text in terminal.fragments())
+        for restored in (False, True):
+            if restored:
+                terminal.restore([{'role': 'user', 'content': body},
+                                  {'role': 'assistant', 'content': body, 'tool_calls': [
+                                      {'id': 'id', 'function': {'name': 'apply_patch', 'arguments': '{}'}}]},
+                                  {'role': 'tool', 'tool_call_id': 'id', 'content': json.dumps(result)}])
+            self.assertIn('结果 ≈4 tokens', transcript())
+            self.assertNotIn('用户正文', transcript())
+            terminal.toggle_details()
+            self.assertIn('结果 ≈4 tokens', transcript())
+            self.assertIn('用户正文 ≈10 tokens', transcript())
+            self.assertIn('回复正文 ≈10 tokens', transcript())
+            terminal.toggle_details()
 
     def test_message_spacing_in_live_and_restored_transcripts(self):
         terminal = Terminal(Redactor(), plain=True)

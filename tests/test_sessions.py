@@ -29,6 +29,22 @@ class SessionTests(unittest.TestCase):
         self.addCleanup(restored.close)
         return restored
 
+    def test_request_usage_survives_journal_recovery(self):
+        self.session.append({"role": "user", "content": "work"})
+        self.session.record_usage({"input_tokens": 100, "output_tokens": 10}, compact=True)
+        self.session.record_usage({"prompt_tokens": 50, "completion_tokens": 25})
+        self.session.append({"role": "assistant", "content": "done"})
+        totals = self.reopen().data["usage"]
+        self.assertEqual((totals["prompt"], totals["completion"]), (150, 35))
+        self.assertEqual(totals["compression"]["prompt"], 100)
+        self.assertTrue(totals["cached_missing"])
+
+    def test_old_session_marks_historical_usage_unknown(self):
+        del self.session.data["usage"]
+        self.session.append({"role": "user", "content": "old"})
+        totals = self.reopen().data["usage"]
+        self.assertTrue(totals["partial_history"])
+
     def test_crash_checkpoint_repairs_all_unrecorded_outcomes_without_replay(self):
         self.session.data["status"] = "running"
         self.session.append({"role": "user", "content": "run three commands"})

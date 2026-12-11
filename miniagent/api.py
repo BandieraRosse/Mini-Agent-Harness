@@ -424,7 +424,7 @@ class ChatClient:
         on_text: Callable[[str], None] | None = None,
         stream: bool = True,
         on_tool: Callable[[dict], None] | None = None,
-        *, phase_diagnostics: bool = False,
+        *, phase_diagnostics: bool = False, compaction_limit: int | None = None,
     ) -> dict:
         """Return a complete response, or raise without exposing executable partial calls.
 
@@ -438,6 +438,16 @@ class ChatClient:
         self.check_cancelled()
         try:
             payload = self._payload(messages, tools, stream)
+            if compaction_limit is not None:
+                name = tools[0]["function"]["name"]
+                if self.config.uses_responses:
+                    payload["tool_choice"] = {"type": "function", "name": name}
+                    payload["reasoning"] = {"effort": "none"}
+                else:
+                    payload["tool_choice"] = {"type": "function", "function": {"name": name}}
+                for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+                    if key in payload:
+                        payload[key] = min(payload[key], compaction_limit)
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         except (TypeError, ValueError, UnicodeError):
             raise APIError("Messages or tools cannot be encoded as JSON") from None
@@ -506,6 +516,8 @@ class ChatClient:
             finally:
                 self._release_socket()
             self.check_cancelled()
+            if compaction_limit is not None:
+                raise failure
             if (missing_reasoning and self.config.uses_responses
                     and not progress["generated"] and not without_thinking):
                 # The server could not recover the history's reasoning. Retry

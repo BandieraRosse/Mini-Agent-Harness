@@ -134,6 +134,8 @@ def main(argv=None):
         agent = Agent(client, session, registry, redact.value(fixed), ui, args.max_rounds, args.context_chars,
                       args.context_tokens, phase_diagnostics=args.phase_diagnostics)
         ui.context_provider = agent.context_usage
+        ui.threshold_provider = lambda: agent.compaction_threshold() if agent.context_chars is None else None
+        ui.usage_provider = lambda: agent.session.data["usage"]
 
         def connect(edit=False, *, saved_only=False):
             nonlocal key, client, connected
@@ -335,8 +337,7 @@ def main(argv=None):
                                  f"消息数: {len(session.messages)}\n保存: {session.enabled}")
                         ui.print(f"上下文窗口: {args.context_tokens} estimated tokens | 输入预算: {agent.input_budget}" +
                                  (' chars (legacy override)' if args.context_chars is not None else ' estimated tokens'))
-                        ui.print(f"本次运行 tokens: {ui.tokens['prompt']} in | {ui.tokens['completion']} out")
-                        ui.print(ui.statistics())
+                        ui.print(ui.statistics(include_compression=True))
                     elif command == "/stats":
                         show_tool_statistics(ui, agent, argument)
                     elif command == "/paste" and ui.editor:

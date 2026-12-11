@@ -6,6 +6,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+from .compaction import Budgets, TOOL, check_view, excerpt, failure_message, history_index, prompt, rebuild, tool_receipt, validated
 from .api import APIError
 from .tool_errors import tool_failure
 from .messages import (PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE, MessageDisplay, classify,
@@ -36,6 +37,7 @@ class Agent:
         self.client, self.session, self.tools = client, session, tools
         self.fixed, self.ui = fixed, ui
         self.max_rounds, self.context_chars = max_rounds, context_chars
+        self.compaction_budgets = Budgets()
         self.context_tokens = context_tokens
         self.phase_diagnostics = phase_diagnostics
         if hasattr(tools, "bind_session"):
@@ -51,7 +53,12 @@ class Agent:
         return len(json.dumps(value, ensure_ascii=False)) if self.context_chars is not None else estimate_tokens(value)
 
     def context_usage(self):
-        return estimate_tokens([*self.request_messages(), self.tools.schemas]), self.context_tokens
+        return estimate_tokens([*self.request_messages(fit=False), self.tools.schemas]), self.context_tokens
+
+    def compaction_threshold(self):
+        b = self.compaction_budgets
+        reserve = b.index + b.instructions + b.output + b.margin
+        return min(self.input_budget, max(self.input_budget // 2, self.context_tokens - reserve))
 
     def tool_statistics(self):
         """Estimate each archived call once, independently of request retries."""
@@ -117,15 +124,129 @@ class Agent:
         return bounded
 
     def _save_context(self, **updates):
-        previous = {key: self.session.data[key] for key in updates}
+        previous = {key: self.session.data[key] for key in updates if key in self.session.data}
         self.session.data.update(updates)
         try:
             self.session.save()
         except BaseException:
+            for key in updates.keys() - previous.keys():
+                self.session.data.pop(key)
             self.session.data.update(previous)
             raise
 
     def compact(self, force=False):
+        if self.context_chars is not None and "context_refs" not in self.session.data:
+            return self._compact_chars(force)
+        self.ui.check_cancelled()
+        b = self.compaction_budgets
+        prefix = self.request_messages(fit=False)
+        before = self._request_size(prefix)
+        reserve = b.index + b.instructions + b.output + b.margin
+        if not force and before < self.compaction_threshold():
+            return False
+        started = time.monotonic()
+        session = self.session
+        raw = session.messages
+        refs = session.active_refs()
+        prior = session.data["summary"]
+        summary = prior
+        discarded = []
+        users, keep = {}, {}
+        failed = False
+        usage = {}
+        stats = {}
+        review = []
+        for i,r in refs.items():
+            msg = excerpt(raw[i-1], r)
+            count, tokens = stats.get(msg["role"], (0, 0))
+            stats[msg["role"]] = count + 1, tokens + estimate_tokens(msg)
+            if msg["role"] == "user" and estimate_tokens(raw[i-1]["content"]) > b.user_review:
+                review.append(i)
+        self.ui.notice(f"压缩准备 {before} tokens，角色(数量, tokens) {stats}，审查 {review}，目标 {b.target}，预留 {reserve}")
+        try:
+            index = history_index(raw, refs, b)
+            request = [*prefix, {"role": "user", "content": prompt(b) + index}]
+            self.ui.notice(f"{index}\n索引 {estimate_tokens(index)} tokens")
+            if estimate_tokens([*request, TOOL]) + b.output + b.margin > self.context_tokens:
+                raise ValueError("压缩请求超过窗口")
+            self.ui.notice("发送压缩请求，等待摘要与保留策略")
+            finished = threading.Event()
+
+            def report_wait():
+                while not finished.wait(5):
+                    self.ui.notice(f"正在生成摘要与保留策略，已用 {time.monotonic() - started:.0f}s")
+
+            timer = threading.Thread(target=report_wait, daemon=True)
+            timer.start()
+            try:
+                response = self.client.complete(request, tools=[TOOL], stream=False, compaction_limit=b.output)
+            finally:
+                finished.set()
+                timer.join()
+            usage = response.get("usage") or {}
+            self.session.record_usage(usage, compact=True)
+            self.ui.usage(usage)
+            call, = response["choices"][0]["message"]["tool_calls"]
+            if call["function"]["name"] != "compact_context":
+                raise ValueError("缺少 compact_context")
+            result = json.loads(call["function"]["arguments"])
+            memory = result["summary"]
+            if (not isinstance(memory, str) or not memory.strip() or estimate_tokens(memory) > b.summary
+                    or not all(isinstance(result[k], list) for k in ("keep", "compress_users"))):
+                raise ValueError("压缩参数或摘要无效")
+            users = validated(result["compress_users"], raw, refs, True, b.user_review, discarded)
+            keep = validated(result["keep"], raw, refs, False, b.user_review, discarded)
+            summary = session.redact(f"[Working memory through archive ID {len(raw)}. The handoff is complete. "
+                                     "Continue the original user task.]\n" + memory)
+            self.ui.notice(session.redact(json.dumps(result, ensure_ascii=False)))
+            for i, ranges in {**users, **keep}.items():
+                original = raw[i - 1]
+                selected = estimate_tokens(excerpt(original, ranges)) if ranges != [] else 0
+                self.ui.notice(f"ID {i} 区间 {ranges}，原文 {estimate_tokens(original)}，选择 {selected} tokens")
+        except (APIError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
+            failed = True
+            self.ui.notice(session.redact(f"压缩失败，使用程序兜底。{error}"))
+        self.ui.check_cancelled()
+
+        recent_limit = b.fallback if failed else b.recent
+        observation = session.data.get("context_observation", "") if len(raw) == session.data["context_start"] else ""
+        if raw and raw[-1]["role"] == "tool" and len(raw) in refs:
+            start = len(raw) - 1
+            while start > 0 and raw[start]["role"] == "tool":
+                start -= 1
+            entries = list(range(start + 1, len(raw) + 1))
+            if all(i in refs for i in entries) and sum(
+                    estimate_tokens(excerpt(raw[i - 1], refs[i])) for i in entries) > recent_limit:
+                observation = tool_receipt(raw, start)
+
+        def size(view):
+            messages = [excerpt(raw[i-1], view[i]) for i in sorted(view)]
+            if observation:
+                messages.append({"role": "user", "content": observation})
+            if failed:
+                messages.insert(0, failure_message())
+            if summary:
+                messages.insert(0, session.memory_message(summary))
+            return self._request_size(self.request_messages(messages, fit=False))
+
+        view = rebuild(raw, refs, keep, users, recent_limit, b,
+                       lambda v: size(v) <= min(b.target, self.input_budget), discarded)
+        after = size(view)
+        if after > min(b.emergency, self.input_budget):
+            raise ValueError(f"受保护上下文 {after} tokens 超过可用预算；已暂停并保留旧上下文")
+        check_view(raw, list(view.items()), len(raw))
+        self._save_context(context_refs=list(view.items()), context_failure=failed, context_observation=observation, summary=summary,
+                           context_start=len(raw), context_preview_until=len(raw))
+        retained = sum(estimate_tokens(excerpt(raw[i-1],r)) for i,r in view.items())
+        saved = sum(estimate_tokens(excerpt(raw[i-1],refs[i])) -
+                    (estimate_tokens(excerpt(raw[i-1],view[i])) if i in view else 0) for i in users)
+        self.ui.notice(f"{before} → {after} tokens，{before/max(after,1):.2f} 倍，生成 "
+                       f"{usage.get('completion_tokens', usage.get('output_tokens', '未知'))}，原文 {retained}，用户节省 {saved}，"
+                       f"本轮归档 {len(refs)-len(view)}，舍弃 {discarded}，应急 {after>b.regular}，"
+                       f"兜底 {failed}，耗时 {time.monotonic()-started:.2f}s，上下文已就绪")
+        return True
+
+    def _compact_chars(self, force=False):
         self.ui.check_cancelled()
         size = self._request_size(self.request_messages(fit=False))
         if not force and size <= self.input_budget:
@@ -166,6 +287,7 @@ class Agent:
         if self._size(summary_messages) > self.input_budget:
             raise ValueError("Summary input exceeds context budget; original history preserved.")
         response = self.client.complete(summary_messages, tools=None, stream=False)
+        self.session.record_usage(response.get("usage"), compact=True)
         self.ui.usage(response.get("usage") or {})
         summary = response["choices"][0]["message"].get("content")
         if not summary or len(summary) > 16_000:
@@ -395,7 +517,7 @@ class Agent:
                     pending_jobs = self._completion_blockers()
                 wait_before_request = False
                 stage = 'model_request'
-                self.compact()
+                compacted = self.compact()
                 display = MessageDisplay(self.ui.stream, stream_final=not pending_jobs)
                 # A standalone repair may return the same text with a phase.
                 # Wait for the whole reply before deciding whether to display it.
@@ -405,11 +527,14 @@ class Agent:
                     on_tool=self.ui.tool_stream if repair_text is None else None,
                     **({"phase_diagnostics": True} if self.phase_diagnostics else {}),
                 )
+                self.session.record_usage(response.get("usage"))
                 self.ui.check_cancelled()
                 choice = response["choices"][0]
                 if choice.get("finish_reason") not in ("stop", "tool_calls"):
                     raise APIError("Incomplete model response; no tools executed")
                 message = classify(choice["message"], choice.get("end_turn"))
+                if compacted:
+                    self.ui.notice("压缩后已收到正常工作请求的回复，任务已恢复。")
                 calls = message.get("tool_calls") or []
                 self.ui.discard_tool_stream()
                 ids = [call.get("id") for call in calls]

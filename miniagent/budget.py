@@ -123,3 +123,29 @@ def preview_result(message, limit):
                   preview=content[:limit // 2] + "\n[... omitted ...]\n" + content[-limit // 2:])
     bounded = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
     return {**message, "content": bounded} if len(bounded) < len(content) else message
+
+
+def usage_counts(usage):
+    """Normalize provider usage, preserving the difference between zero and unknown."""
+    usage = usage if isinstance(usage, dict) else {}
+
+    def detail(current, alternate, key, fallback=None):
+        details = usage.get(current) or usage.get(alternate)
+        return details.get(key, fallback) if isinstance(details, dict) else fallback
+
+    counts = {
+        "prompt": usage.get("prompt_tokens", usage.get("input_tokens")),
+        "completion": usage.get("completion_tokens", usage.get("output_tokens")),
+        "cached": detail("prompt_tokens_details", "input_tokens_details", "cached_tokens",
+                         usage.get("prompt_cache_hit_tokens")),
+        "reasoning": detail("completion_tokens_details", "output_tokens_details", "reasoning_tokens"),
+    }
+    return {k: v if type(v) is int and v >= 0 else None for k, v in counts.items()}
+
+
+def add_usage(totals, counts):
+    for key, value in counts.items():
+        if value is None:
+            totals[key + "_missing"] = True
+        else:
+            totals[key] = totals.get(key, 0) + value

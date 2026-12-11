@@ -194,7 +194,7 @@ class CLIInteractionTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(len(requests), 2)
         self.assertIn("模型: deepseek/model-after", output)
-        self.assertIn("40 in | 10 out", output)
+        self.assertIn("本会话累计 50 · 输入 40（含缓存 0+未知）· 输出 10", output)
 
     def test_read_only_rejects_stale_mutating_call_until_permissions_change(self):
         status, _, requests, _ = self.invoke(

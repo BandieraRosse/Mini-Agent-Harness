@@ -825,7 +825,7 @@ class LiveTerminalTests(unittest.TestCase):
         with self.terminal() as env:
             rendered = threading.Event()
             failure = 'Search needle in . · 失败'
-            usage = '模型用量 · 输入 100（缓存 未知） · 输出 20（推理 未知）'
+            usage = '本次请求用量 · 输入 100（缓存 未知） · 输出 20（推理 未知）'
 
             def inspect(app, text):
                 if usage in text:

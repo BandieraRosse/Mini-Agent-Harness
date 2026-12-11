@@ -20,6 +20,8 @@ class ToolRecord:
     latest_result: dict | None = None
     compact_hidden: bool = False
     streaming: bool = False
+    result_tokens: int | None = None
+    poll_tokens: int = 0
 
 
 def _short(value, limit=160):
@@ -199,6 +201,13 @@ def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
     if result.get("status") in {"timed_out", "cancelled"}:
         status = {"timed_out": "超时", "cancelled": "已取消"}[result["status"]]
     fragments.append((f"class:tool.{state}", f" · {status}"))
+    if record.result_tokens is not None:
+        count = record.result_tokens
+        label = "结果"
+        if not detailed and record.poll_tokens:
+            count += record.poll_tokens
+            label = "含后续工具结果"
+        fragments.append(("class:tool.muted", f" · {label} ≈{count:,} tokens"))
     if running and record.name == "run_command" and result.get("job_id"):
         fragments.append(("class:tool.muted", f" · {result['job_id']}"))
     if result.get("exit_code") is not None:

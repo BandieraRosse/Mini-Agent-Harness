@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .security import Redactor
 from .tool_errors import tool_failure
@@ -52,7 +53,7 @@ def read_checkpoint(path):
         if sequence != last + 1 or not isinstance(event.get('state'), dict) or not isinstance(event.get('message'), dict):
             raise ValueError('Invalid or out-of-order session journal')
         if set(event['state']) - {'provider', 'model', 'updated_at', 'summary', 'context_start', 'status',
-                                  'active_turn', 'paused_turns'}:
+                                  'active_turn', 'paused_turns', 'usage'}:
             raise ValueError('Invalid session journal state')
         data.update(event['state'])
         data['messages'].append(event['message'])
@@ -133,7 +134,7 @@ class Session:
         self.data = {
             "version": 1, "id": datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8],
             "workspace": str(self.workspace), "provider": provider, "model": model,
-            "created_at": now(), "updated_at": now(), "messages": [],
+            "usage": {}, "created_at": now(), "updated_at": now(), "messages": [],
             "summary": "", "context_start": 0, "context_preview_until": 0, "status": "idle",
         }
 
@@ -209,7 +210,7 @@ class Session:
         sequence = self.data.get('_journal_seq', 0) + 1
         self.data.update(_journal_seq=sequence, updated_at=now())
         state = {key: self.data[key] for key in ('provider', 'model', 'updated_at', 'summary', 'context_start',
-                                               'status', 'active_turn', 'paused_turns') if key in self.data}
+                                               'status', 'active_turn', 'paused_turns', 'usage') if key in self.data}
         event = self.redact.value({'seq': sequence, 'message': self.messages[-1], 'state': state})
         fd = os.open(journal_path(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, 'a', encoding='utf-8', newline='\n') as stream:
@@ -220,8 +221,30 @@ class Session:
         if self._pending_appends >= 32:
             self.save()
 
+    def record_usage(self, usage, *, compact=False):
+        totals = self.data["usage"].copy()
+        counts = usage_counts(usage)
+        add_usage(totals, counts)
+        if compact:
+            compression = totals.get("compression", {}).copy()
+            add_usage(compression, counts)
+            totals["compression"] = compression
+        self.data["usage"] = totals
+
+    def active_refs(self):
+        """Stable one-based archive IDs, followed by the uncompressed tail."""
+        refs = {i: ranges for i, ranges in self.data.get("context_refs", [])}
+        refs.update((i, None) for i in range(self.data["context_start"] + 1, len(self.messages) + 1))
+        return refs
+
     def active_messages(self):
-        history = self.messages[self.data["context_start"]:]
+        from .compaction import excerpt, failure_message
+        history = [excerpt(self.messages[i-1], r) for i,r in self.active_refs().items()]
+        if observation := self.data.get("context_observation"):
+            history.insert(len(self.data["context_refs"]), {"role": "user", "content": observation})
+        if self.data.get("context_failure"):
+            history.insert(0, failure_message())
+
         if self.data["summary"]:
             return [self.memory_message(self.data["summary"]), *history]
         return list(history)
@@ -303,10 +326,25 @@ class Session:
                        or (index < len(messages) and messages[index]["role"] == "tool")
                        for index in (start, preview_until))):
             raise ValueError("Invalid session context boundary")
+        from .compaction import check_view
+        if not isinstance(data.get("context_observation", ""), str) or (
+                data.get("context_observation") and "context_refs" not in data):
+            raise ValueError("Invalid saved tool observation")
+        check_view(messages, data.get("context_refs", []), start)
         data["messages"] = messages
         data["context_start"] = start
         data["context_preview_until"] = max(start, preview_until)
         data.setdefault("summary", "")
+        usage = data.setdefault("usage", {"partial_history": bool(messages)})
+        if not isinstance(usage, dict) or type(usage.get("partial_history", False)) is not bool:
+            raise ValueError("Invalid session usage")
+        for totals in (usage, usage.get("compression", {})):
+            if not isinstance(totals, dict):
+                raise ValueError("Invalid session usage totals")
+            for key in ("prompt", "completion", "cached", "reasoning"):
+                value = totals.get(key, 0)
+                if type(value) is not int or value < 0 or type(totals.get(key + "_missing", False)) is not bool:
+                    raise ValueError("Invalid session usage count")
         if data.get("status") in ("running", "waiting_jobs"):
             data["status"] = "interrupted"
         elif data.get("status") not in ("interrupted", "limit", "awaiting_model", "stalled"):

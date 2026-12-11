@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import difflib
 import errno
 import fnmatch
+import json
 import math
 import os
 from pathlib import Path
@@ -61,6 +62,9 @@ OUTPUT_BUDGET = {"type": "integer", "minimum": 256, "maximum": 65536,
 
 
 SCHEMAS = [
+    _schema("read_history", "Read a page of an archived session message as JSON by its one-based history ID.",
+            {"id": {"type": "integer", "minimum": 1}, "offset": {"type": "integer", "minimum": 0},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 24000}}, ["id"]),
     _schema("read_tool_result", "Read the full archived result behind a context-truncated result_ref; never executes the original tool again.",
             {"tool_call_id": _string("Original call ID / result_ref"),
              "offset": {"type": "integer", "minimum": 0, "description": "Character offset, default 0"},
@@ -199,7 +203,7 @@ def _literal_matching_lines(content: str, needle: str):
 
 
 class ToolRegistry:
-    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "list_symbols", "read_tool_result"})
+    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "list_symbols", "read_tool_result", "read_history"})
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None):
         self.workspace = Path(workspace).resolve(strict=True)
@@ -220,6 +224,16 @@ class ToolRegistry:
 
     def bind_session(self, session):
         self.session = session
+
+    def _read_history(self, id: int, offset: int = 0, limit: int = 8000):
+        if self.session is None or id > len(self.session.messages):
+            raise ToolError("No archived message for this ID.", "NOT_FOUND")
+        text = json.dumps(self.session.messages[id - 1], ensure_ascii=False)
+        if offset > len(text):
+            raise ToolError("Offset exceeds archived message.", "INVALID_OFFSET")
+        end = min(len(text), offset + limit)
+        return {"ok": True, "id": id, "content": text[offset:end], "next_offset": end,
+                "total_chars": len(text), "truncated": end < len(text)}
 
     def _read_tool_result(self, tool_call_id: str, offset: int = 0, limit: int = 8000):
         if self.session is not None:
