@@ -67,6 +67,26 @@ class TextRecord:
             yield '', self.text[boundary:]
 
 
+@dataclass
+class SummaryRecord:
+    text: str = ''
+    elapsed: float | None = None
+    interrupted: bool = False
+
+    def fragments(self, detailed):
+        lines = self.text.strip().splitlines()
+        status = '已中断' if self.interrupted else '思考摘要'
+        timing = '' if self.elapsed is None else f' · {self.elapsed:.1f}s'
+        if detailed or self.elapsed is None:
+            visible = lines if detailed else lines[-3:]
+            body = '\n'.join(visible)
+            if not detailed:
+                body = body[-240:]
+            yield 'class:notice', f'{status}{timing}\n{body}\n\n'
+        else:
+            yield 'class:notice', f'▸ {status}{timing} · {(lines or [""])[0][:80]}\n\n'
+
+
 class Terminal:
     def __init__(self, redact, *, approval='trust', plain=False):
         self.redact, self.approval = redact, approval
@@ -81,6 +101,10 @@ class Terminal:
         self._stream_tool_raw = {}
         self._stream_tool_arguments = {}
         self._stream_tool_redactors = {}
+        self.summary_record = None
+        self.request_started = None
+        self.thinking = False
+        self.summary_redactor = None
         self.stream_record = None
         self.stream_redactor = None
         self.streaming = False
@@ -228,8 +252,58 @@ class Terminal:
         duration = f'{minutes}分{seconds:02d}秒' if minutes else f'{seconds}秒'
         self.notice(f'工作用时 {duration} · 结束于 {datetime.now().astimezone():%Y-%m-%d %H:%M:%S %Z}')
 
+    def begin_request(self):
+        with self._lock:
+            self.summary_record = None
+            self.request_started = monotonic()
+            self._changed()
+            self.summary_redactor = StreamRedactor(self.redact)
+
+    def end_request(self):
+        with self._lock:
+            self.thinking = False
+            self.request_started = None
+            self.summary_record = self.summary_redactor = None
+            self._changed()
+
+    def set_thinking(self, active):
+        with self._lock:
+            self.thinking = active
+            self._changed()
+
+    def summary_delta(self, part):
+        with self._lock:
+            if self.summary_record is None:
+                self.summary_record = SummaryRecord()
+                self.events.append(self.summary_record)
+            self.summary_record.text += self._safe(self.summary_redactor.feed(part))
+            self._changed()
+
+    def finish_summary(self, canonical=None, *, interrupted=False):
+        with self._lock:
+            if self.request_started is None:
+                return
+            if self.summary_record is None:
+                if not canonical:
+                    return
+                self.summary_record = SummaryRecord()
+                self.events.append(self.summary_record)
+            record = self.summary_record
+            if canonical:
+                record.text = self._safe(canonical)
+            record.interrupted |= interrupted
+            if record.elapsed is None:
+                if not canonical:
+                    record.text += self._safe(self.summary_redactor.feed('', final=True))
+                record.elapsed = monotonic() - self.request_started
+                if self.editor is None:
+                    self._write(list(record.fragments(self.detailed)))
+            self._changed()
+            return record.elapsed
+
     def stream(self, fragment):
         self.check_cancelled()
+        self.finish_summary()
         with self._lock:
             if not self.streaming:
                 self.streaming = True
@@ -266,6 +340,7 @@ class Terminal:
         index, name, arguments = update.get('index'), update.get('name'), update.get('arguments')
         if type(index) is not int or not isinstance(name, str) or not isinstance(arguments, str):
             return
+        self.finish_summary()
         with self._lock:
             previous = self._stream_tool_raw.get(index, '')
             redactor = self._stream_tool_redactors.get(index)
@@ -296,25 +371,30 @@ class Terminal:
             else:
                 record.name = self._safe(name or record.name)
                 record.args = self.redact.value(parsed)
+            record.preview_arguments = self._safe(safe_arguments)
+            record.call_id = update.get("id")
             self._changed()
 
-    def discard_tool_stream(self):
-        """Remove preview records once the complete response has been validated."""
+    def discard_tool_stream(self, *, keep_ids=(), interrupted=False):
+        """Keep matching previews for execution or mark interrupted ones in place."""
         with self._lock:
             if not self._stream_tools and not self._stream_tool_raw:
                 return
-            for record in self._stream_tools.values():
-                try:
-                    self.events.remove(record)
-                except ValueError:
-                    pass
-            self._stream_tools.clear()
+            for index, record in list(self._stream_tools.items()):
+                if record.call_id in keep_ids:
+                    continue
+                if interrupted:
+                    record.interrupted = True
+                    record.streaming = False
+                else:
+                    self.events[:] = [event for event in self.events if event is not record]
+                del self._stream_tools[index]
             self._stream_tool_raw.clear()
             self._stream_tool_arguments.clear()
             self._stream_tool_redactors.clear()
             self._changed()
 
-    def tool(self, name, arguments=None):
+    def tool(self, name, arguments=None, *, call_id=None):
         if isinstance(arguments, str):
             try:
                 arguments = json.loads(arguments)
@@ -322,12 +402,22 @@ class Terminal:
                 arguments = {'raw_arguments': arguments}
         if not isinstance(arguments, dict):
             arguments = {'arguments': arguments} if arguments is not None else {}
-        self.current_tool = ToolRecord(self._safe(name), self.redact.value(arguments))
+        with self._lock:
+            index = next((i for i, r in self._stream_tools.items() if call_id and r.call_id == call_id), None)
+            if index is None:
+                self.current_tool = ToolRecord(self._safe(name), self.redact.value(arguments))
+                self.events.append(self.current_tool)
+            else:
+                self.current_tool = self._stream_tools.pop(index)
+                self.current_tool.name = self._safe(name)
+                self.current_tool.args = self.redact.value(arguments)
+                self.current_tool.streaming = False
+                self.current_tool.preview_arguments = ""
         if name in {'poll_command', 'cancel_command'} and isinstance(arguments.get('job_id'), str):
             self.current_tool.compact_hidden = arguments['job_id'] in self._job_records
         if name in {'poll_command', 'cancel_command'} and self._processes is not None:
             self._track_job(arguments.get('job_id'))
-        self._append(self.current_tool)
+        self._changed()
         if self.editor is None and (self.detailed or not self.current_tool.compact_hidden):
             self._write(tool_fragments(self.current_tool, detailed=self.detailed))
 
@@ -479,7 +569,9 @@ class Terminal:
                 return self._fragments_cache
             result = []
             for event in self.events[start:]:
-                if isinstance(event, ToolRecord):
+                if isinstance(event, SummaryRecord):
+                    result.extend(event.fragments(self.detailed))
+                elif isinstance(event, ToolRecord):
                     if event.compact_hidden and not self.detailed:
                         continue
                     result.extend(tool_fragments(event, self.detailed))
@@ -623,6 +715,11 @@ class Terminal:
                 body = self._safe(message['content'])
                 self.events.append(TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body)))
             elif role == 'assistant':
+                summary = message.get('reasoning_summary')
+                if isinstance(summary, str) and summary.strip():
+                    record = SummaryRecord(self._safe(summary))
+                    record.elapsed = message.get('summary_seconds')
+                    self.events.append(record)
                 if message.get('completion_deferred'):
                     self.events.append(TextRecord('必需任务结果未齐，曾暂缓最终答复。\n', 'notice'))
                 elif message.get('phase_confirmation'):

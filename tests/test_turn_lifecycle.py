@@ -1,4 +1,4 @@
-"""Turn completion depends on explicit phase and observed job outcomes."""
+"""Turn completion with optional phases and required job observations."""
 
 import copy
 import json
@@ -69,45 +69,61 @@ class TurnLifecycleTests(unittest.TestCase):
                 self.assertEqual(validate_and_repair(messages), messages)
                 self.assertFalse(pending)
 
-    def test_untagged_text_never_silently_finishes(self):
-        untagged = completion("I will inspect the files")
-        untagged["choices"][0]["message"].pop("phase")
-        retry = completion("I still need to inspect the files")
-        retry["choices"][0]["message"].pop("phase")
-        agent = self.agent(untagged, retry)
-        self.assertFalse(agent.run("work"))
+    def test_untagged_answer_completes_once_without_inventing_a_phase(self):
+        for native in (False, True):
+            with self.subTest(responses=native):
+                self.session = Session(self.root, 'openai', 'fake', save=False)
+                self.ui.reset_mock()
+                reply = completion("你好")
+                reply["choices"][0]["message"].pop("phase")
+                agent = self.agent(reply, max_rounds=1)
+                agent.client.config.uses_responses = native
+                self.assertTrue(agent.run("介绍你自己"))
+                self.assertEqual(len(agent.client.requests), 1)
+                self.assertEqual(self.session.data["status"], "complete")
+                self.assertEqual(len(self.session.messages), 2)
+                self.assertEqual(self.session.messages[-1], {"role": "assistant", "content": "你好"})
+                self.ui.stream.assert_called_once_with("你好")
+
+    def test_empty_or_incomplete_reply_cannot_end_turn(self):
+        for body, reason in ((None, "stop"), ("  ", "stop"), ("partial", "length"),
+                             ("missing call", "tool_calls"), ("[final_answer]", "stop")):
+            with self.subTest(body=body):
+                self.session = Session(self.root, 'openai', 'fake', save=False)
+                reply = completion(body)
+                reply["choices"][0]["message"].pop("phase")
+                reply["choices"][0]["finish_reason"] = reason
+                with self.assertRaises(APIError):
+                    self.agent(reply).run("work")
+                self.assertEqual(self.session.data["status"], "interrupted")
+                self.assertEqual(self.session.messages[-1]["role"], "user")
+
+    def test_end_turn_false_continues_then_untagged_answer_finishes(self):
+        progress, answer = completion("Checking"), completion("Done")
+        for reply in (progress, answer):
+            reply["choices"][0]["message"].pop("phase")
+        progress["choices"][0]["end_turn"] = False
+        agent = self.agent(progress, answer)
+        self.assertTrue(agent.run("work"))
         self.assertEqual(len(agent.client.requests), 2)
-        self.assertEqual(self.session.data["status"], "stalled")
-        self.assertEqual([entry.args[0] for entry in self.ui.stream.call_args_list],
-                         ["I will inspect the files", "I still need to inspect the files"])
-        self.assertTrue(self.session.messages[-1]["phase_missing"])
+        self.assertEqual(self.session.messages[1]["phase"], "commentary")
+        self.assertNotIn("phase", self.session.messages[-1])
 
-    def test_untagged_reply_repair_displays_answer_only_once(self):
-        draft = completion('Same answer')
-        draft['choices'][0]['message'].pop('phase')
-        agent = self.agent(draft, completion('[final_answer] Same answer'))
-        self.assertTrue(agent.run('answer'))
-        self.assertEqual(''.join(c.args[0] for c in self.ui.stream.call_args_list), 'Same answer')
-        self.assertTrue(self.session.messages[1]['phase_missing'])
-        self.assertTrue(self.session.messages[-1]['phase_confirmation'])
-        self.assertEqual(self.session.messages[-1]['phase'], 'final_answer')
-
-    def test_phase_diagnostics_show_missing_and_repair_without_saving_metadata(self):
+    def test_phase_diagnostics_show_missing_without_saving_metadata(self):
         draft = completion('private answer')
         draft['choices'][0]['message'].pop('phase')
         draft['phase_diagnostic'] = {'transport': 'chat/sse', 'fields': ['delta.end_turn']}
-        repair = completion('[final_answer] private answer')
         for enabled in (False, True):
             with self.subTest(enabled=enabled):
                 self.session = Session(self.root, 'openai', 'fake', save=False)
                 self.ui.reset_mock()
-                agent = self.agent(draft, repair, phase_diagnostics=enabled)
+                agent = self.agent(draft, phase_diagnostics=enabled)
                 self.assertTrue(agent.run('answer'))
                 notices = [entry.args[0] for entry in self.ui.notice.call_args_list]
                 traces = [json.loads(text.split('：', 1)[1]) for text in notices if text.startswith('阶段诊断：')]
                 if enabled:
                     self.assertEqual([(t['round'], t['stage'], t['phase']) for t in traces],
-                                     [(1, 'reply', 'missing'), (2, 'repair', 'final_answer')])
+                                     [(1, 'reply', 'missing')])
                     self.assertEqual(traces[0]['fields'], ['delta.end_turn'])
                     self.assertNotIn('private answer', repr(traces))
                 else:
@@ -122,16 +138,14 @@ class TurnLifecycleTests(unittest.TestCase):
         self.ui.take_pending_inputs.side_effect = [[], ['面向 Windows，用 PowerShell'], [], []]
         self.assertTrue(agent.run('大型 C 和 Vulkan 项目'))
         self.assertEqual(len(agent.client.requests), 2)
-        prior, reminder, followup = agent.client.requests[1]['messages'][-3:]
+        prior, followup = agent.client.requests[1]['messages'][-2:]
         self.assertEqual(prior['content'], 'C and Vulkan project advice')
-        self.assertTrue(prior['phase_missing'])
-        self.assertIn('address them directly', reminder['content'])
-        self.assertNotIn('If there are no further user requirements', reminder['content'])
+        self.assertNotIn('phase_missing', prior)
         self.assertEqual(followup, {'role': 'user', 'content': '面向 Windows，用 PowerShell'})
         self.assertEqual([entry.args[0] for entry in self.ui.stream.call_args_list],
                          ['C and Vulkan project advice', 'Windows and PowerShell advice'])
 
-    def test_untagged_replies_prioritize_required_job_result_over_phase_repair(self):
+    def test_untagged_replies_wait_for_required_job_result(self):
         job = self.manager.run(python_command("raise SystemExit(3)"), yield_time_ms=0)
         self.assertTrue(self.manager._jobs[job["job_id"]].done.wait(5))
         draft = completion('The required job still needs checking')
@@ -141,9 +155,10 @@ class TurnLifecycleTests(unittest.TestCase):
         self.assertTrue(agent.run('verify'))
         for request in agent.client.requests[1:3]:
             reminder = request['messages'][-1]['content']
-            self.assertIn('observe these required job results', reminder)
+            self.assertIn('Required job results must be observed', reminder)
             self.assertIn(job['job_id'], reminder)
-            self.assertNotIn('reissue the reply with its phase', reminder)
+        self.assertTrue(self.session.messages[1]['completion_deferred'])
+        self.ui.stream.assert_called_once_with('Verification failed')
         tool_result = agent.client.requests[-1]['messages'][-1]
         self.assertEqual(tool_result['tool_call_id'], 'poll')
         self.assertEqual(json.loads(tool_result['content'])['exit_code'], 3)

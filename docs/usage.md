@@ -24,6 +24,9 @@ miniagent -C /path/to/project --ask
 # GPT API（默认使用 CLIProxy）
 miniagent --provider openai --model gpt-6.2-sol
 
+# 默认中转的 Luna，使用 Responses 和高思考档
+miniagent --provider openai --model gpt-6-luna
+
 # Google AI Pro 经同一 CLIProxy 网关调用 Gemini
 miniagent --provider openai --base-url https://124.221.221.10:8443/v1 --model gemini-4-neon-xhigh
 
@@ -40,11 +43,11 @@ miniagent --provider openai --base-url https://example.com:8443/v1 --model your-
 miniagent --no-save --plain
 ```
 
-`--base-url` 可填服务根路径、API 前缀（如 `/v1`），或以 `/chat/completions` 结尾的完整接口。`openai` 来源填写根路径时自动调用 `/v1/chat/completions`；有自定义路径时保留该前缀。只允许 HTTPS；本机 loopback 服务可用 HTTP，证书校验保持开启。
+`--base-url` 可填服务根路径、API 前缀（如 `/v1`），或完整接口路径。`openai` 来源填写根地址时自动补上 `/v1`。在默认中转选择 `gpt-6-luna` 时使用 Responses，以高思考档请求公开摘要。其他 OpenAI 兼容模型和自定义网关默认使用 Chat Completions。要为本次运行指定协议，可传入以 `/responses` 或 `/chat/completions` 结尾的完整 URL。同一服务前缀沿用已保存的密钥。只允许 HTTPS；本机 loopback 服务可用 HTTP，证书校验保持开启。
 
 官方 DeepSeek 地址上的 `deepseek-flash` 和 `deepseek-v4-pro` 默认使用 Responses。现有 API key 可以直接使用。可通过 `--base-url https://api.deepseek.com/chat/completions` 显式选择 Chat Completions。自定义 DeepSeek 网关及其他模型继续使用 Chat Completions。 [DeepSeek Responses 指南](https://api-docs.deepseek.com/guides/responses_api/)
 
-排查「回复阶段未确认」时，可运行 `miniagent --provider openai --model gpt-6.2-sol --phase-diagnostics`。该选项默认关闭；启用后，终端在阶段缺失的回复及其独立自动纠正时显示诊断，包括接口类型、结束原因、常见位置是否出现阶段字段，以及正文标记是否被采纳。诊断不显示字段原值、正文、请求头或密钥，也不写入会话文件。它只反映客户端看到的响应，不能单独判断是模型还是网关漏发。
+排查模型是否提供阶段信号时，可运行 `miniagent --provider openai --model gpt-6.2-sol --phase-diagnostics`。该选项默认关闭；启用后，终端在收到无阶段正文时显示诊断，包括接口类型、结束原因、常见位置是否出现阶段字段，以及正文标记是否被采纳。诊断不显示字段原值、正文、请求头或密钥，也不写入会话文件。它只反映客户端看到的响应，不能单独判断是模型还是网关漏发。
 
 提供 `deepseek` 和 `openai` 两种来源，后者使用 OpenAI 兼容接口及服务 API key。默认模型分别为 `deepseek-flash` 和 `gpt-6-astra`。`login`、`logout`、`login-status` 和 `--account` 已移除。
 
@@ -102,7 +105,7 @@ API key 隐藏输入后可选「保存到用户目录」或「仅本次运行使
 
 只读分析可以用 `--read-only` 启动，或输入 `/permissions read-only`；该模式不允许文件修改或 Shell 命令，与 `--trust` 互斥。命令审批时按 A 可记住当前完整命令及目录，避免相同命令反复确认；参数或目录变化仍需审批。规则不写入磁盘，新建/恢复会话时清除；`/permissions reset` 可随时清除。只读模式不会自动停止先前已经启动的进程。
 
-模型可以在执行中输出没有工具调用的进度消息，之后继续工作。最终答复会等必需后台任务的终态返回。回复缺少阶段时，正文仍会显示，并标注阶段未确认。有追加输入或待检查的后台任务时，下一轮优先处理它们，否则自动纠正一次。纠正后仍缺少阶段时，任务停为 `stalled`。阶段标记由程序指令管理，用户无需手动输入。只支持非交互式 Shell 子进程，当前不提供 stdin/PTY 或沙箱。
+模型可以在执行中输出没有工具调用的进度消息，之后继续工作。最终答复会等必需后台任务的终态返回。接口未提供阶段信号时，正常完成的非空正文可直接通过收尾检查，无需额外请求确认。若模型只说“我先检查文件”却没有发出工具调用或继续信号，本轮可能提前结束，可用 `/continue` 继续。阶段标记由程序指令管理，用户无需手动输入。只支持非交互式 Shell 子进程，当前不提供 stdin/PTY 或沙箱。
 
 Ctrl+C 中断当前模型生成或命令执行，回到可继续输入的状态；中断会终止本进程的后台任务。已建立连接的模型流可主动关闭；DNS、建立连接或 TLS 握手阶段仍可能等待 `--timeout`。Ctrl+D 退出（Windows 普通控制台可用 Ctrl+Z 后 Enter）。新建/切换会话和退出也会清理后台任务。
 

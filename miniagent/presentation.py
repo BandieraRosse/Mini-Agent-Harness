@@ -19,6 +19,9 @@ class ToolRecord:
     status_provider: object = None
     latest_result: dict | None = None
     compact_hidden: bool = False
+    call_id: str | None = None
+    preview_arguments: str = ""
+    interrupted: bool = False
     streaming: bool = False
     result_tokens: int | None = None
     poll_tokens: int = 0
@@ -187,7 +190,7 @@ def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
     """Render one stored tool call; never redact, mutate, or discard its data."""
     latest = {} if detailed else (record.latest_result or {})
     result = {**(record.result or {}), **latest, **(record.live_status or {})}
-    failed = result.get("ok") is False or result.get("exit_code") not in (None, 0)
+    failed = record.interrupted or result.get("ok") is False or result.get("exit_code") not in (None, 0)
     running = record.streaming or not failed and (
         (record.result is None and not record.live_status) or result.get("status") == "running")
     state = "error" if failed else "running" if running else "success"
@@ -200,6 +203,8 @@ def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
     status = "失败" if failed else "生成中" if record.streaming else "执行中" if running else "完成"
     if result.get("status") in {"timed_out", "cancelled"}:
         status = {"timed_out": "超时", "cancelled": "已取消"}[result["status"]]
+    if record.interrupted:
+        status = "已中断"
     fragments.append((f"class:tool.{state}", f" · {status}"))
     if record.result_tokens is not None:
         count = record.result_tokens
@@ -225,6 +230,8 @@ def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
                           ("class:path", (cwd if detailed else _short(cwd)) + "\n")])
     if result.get("error"):
         fragments.extend(_block("错误", result["error"], style="class:tool.error"))
+    if detailed and record.preview_arguments:
+        fragments.extend(_block("已接收参数", record.preview_arguments))
     if detailed and not record.streaming:
         fragments.extend(_details(record, result))
     elif not detailed:

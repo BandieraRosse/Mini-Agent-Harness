@@ -235,6 +235,48 @@ class UITests(unittest.TestCase):
         self.assertEqual(terminal.events, [])
         self.assertEqual(terminal.fragments(), [])
 
+    def test_summary_folds_stays_expandable_and_survives_restore(self):
+        terminal = Terminal(Redactor("hidden-key"), plain=True)
+        terminal.editor = object()
+        def shown():
+            return ''.join(text for _, text in terminal.fragments())
+        terminal.begin_request()
+        terminal.summary_delta("first\nsecond\nthird\nfourth hidden-")
+        self.assertNotIn("hidden-", shown())
+        self.assertNotIn("first", shown())
+        terminal.summary_delta("key")
+        terminal.toggle_details()
+        self.assertIn("first", shown())
+        terminal.stream("answer")
+        self.assertIn("fourth [REDACTED]", shown())
+        terminal.toggle_details()
+        self.assertIn("▸ 思考摘要", shown())
+        self.assertNotIn("fourth", shown())
+        duration = terminal.finish_summary()
+        terminal.end_request()
+        terminal.end_stream()
+        terminal.restore([{"role": "assistant", "reasoning_summary": "first\nsecond",
+                           "summary_seconds": duration, "content": "answer"}])
+        self.assertIn("▸ 思考摘要", shown())
+        terminal.toggle_details()
+        self.assertIn("second", shown())
+
+    def test_parallel_previews_promoted_by_id_and_partial_call_marked(self):
+        terminal = Terminal(Redactor(), plain=True)
+        terminal.editor = object()
+        for i in (1, 0):
+            terminal.tool_stream({"index": i, "id": str(i), "name": "read_file", "arguments": '{"path":'})
+        records = list(terminal.events)
+        terminal.discard_tool_stream(keep_ids=["0", "1"])
+        terminal.tool("read_file", {"path": "a"}, call_id="0")
+        self.assertIs(terminal.current_tool, records[1])
+        terminal.result({"ok": True, "content": "text"})
+        terminal.discard_tool_stream(interrupted=True)
+        self.assertTrue(records[0].interrupted)
+        self.assertEqual(len(terminal.events), 2)
+        terminal.toggle_details()
+        self.assertIn('已接收参数', ''.join(text for _, text in terminal.fragments()))
+
     def test_tool_stream_is_not_printed_in_plain_mode(self):
         terminal = Terminal(Redactor(), plain=True)
         with contextlib.redirect_stdout(io.StringIO()) as output:

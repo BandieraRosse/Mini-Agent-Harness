@@ -9,16 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 from .compaction import Budgets, TOOL, check_view, excerpt, failure_message, history_index, prompt, rebuild, tool_receipt, validated
 from .api import APIError
 from .tool_errors import tool_failure
-from .messages import (PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE, MessageDisplay, classify,
-                       unapplied_marker)
+from .messages import MessageDisplay, classify, unapplied_marker
 from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result
 
 
-PHASE_REMINDER = (
-    "The previous reply was shown with its phase unconfirmed. Use [commentary] or [final_answer] "
-    "as appropriate. Do not repeat completed operations. If the user supplied more requirements, "
-    "address them directly instead of reissuing the previous reply."
-)
 CONTINUE_PROMPT = ("Continue the current task after your commentary. Use tools as needed; "
                    "finish with [final_answer] only when ready.")
 PHASE_CONFLICT_PROMPT = ("Your previous reply was treated as commentary and mentioned {marker} in its body. "
@@ -89,6 +83,8 @@ class Agent:
         for index, item in enumerate(messages):
             if item["role"] != "tool":
                 names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
+                if "reasoning_summary" in item or "summary_seconds" in item:
+                    item = {k: v for k, v in item.items() if k not in ("reasoning_summary", "summary_seconds")}
                 yield item
             else:
                 name = names.get(item["tool_call_id"])
@@ -462,13 +458,11 @@ class Agent:
                 manager.followup_pending = None
             self.ui.work_summary(time.monotonic() - started)
 
-    def _append_pending_inputs(self, *, runtime_note=None):
+    def _append_pending_inputs(self):
         take = getattr(self.ui, 'take_pending_inputs', None)
         pending = take() if take is not None else []
         if self.session.data.get('active_turn', {}).get('jobs'):
             pending = [prompt for prompt in pending if prompt.strip() != '继续']
-        if pending and runtime_note:
-            self.session.append({"role": "user", "content": "MiniAgent runtime: " + runtime_note})
         for prompt in pending:
             self.ui.user(prompt)
             self.session.append({'role': 'user', 'content': prompt})
@@ -485,13 +479,8 @@ class Agent:
         if prompt is not None:
             self.ui.user(prompt)
             self.session.append({"role": "user", "content": prompt})
-        phase_repair_text = None
         commentary_rounds = 0
         native_phases = getattr(self.client.config, "uses_responses", False)
-        phase_reminder = PHASE_REMINDER
-        if native_phases:
-            phase_reminder = phase_reminder.replace("Use [commentary] or [final_answer]",
-                                                    "Use the native commentary or final_answer phase")
         stage = 'waiting_jobs'
         wait_before_request = prompt is None
         try:
@@ -500,8 +489,6 @@ class Agent:
                 followup = self._append_pending_inputs()
                 if followup:
                     commentary_rounds = 0
-                repair_text = None if followup else phase_repair_text
-                phase_repair_text = None
                 pending_jobs = self._completion_blockers()
                 if managed_wait and not followup and pending_jobs and (
                         wait_before_request or self.tools.process_manager.turn_wait_ms == 0):
@@ -519,12 +506,13 @@ class Agent:
                 stage = 'model_request'
                 compacted = self.compact()
                 display = MessageDisplay(self.ui.stream, stream_final=not pending_jobs)
-                # A standalone repair may return the same text with a phase.
-                # Wait for the whole reply before deciding whether to display it.
+                self.ui.begin_request()
                 response = self.client.complete(
                     self.request_messages(), self.tools.schemas,
-                    on_text=display.feed if repair_text is None and not native_phases else None,
-                    on_tool=self.ui.tool_stream if repair_text is None else None,
+                    on_text=None if native_phases else display.feed,
+                    on_thinking=self.ui.set_thinking,
+                    on_summary=self.ui.summary_delta,
+                    on_tool=self.ui.tool_stream,
                     **({"phase_diagnostics": True} if self.phase_diagnostics else {}),
                 )
                 self.session.record_usage(response.get("usage"))
@@ -536,42 +524,42 @@ class Agent:
                 if compacted:
                     self.ui.notice("压缩后已收到正常工作请求的回复，任务已恢复。")
                 calls = message.get("tool_calls") or []
-                self.ui.discard_tool_stream()
+                phase = message.get("phase")
+                if bool(calls) != (choice["finish_reason"] == "tool_calls"):
+                    raise APIError("Tool calls do not match the completion finish reason")
+                # Keep an absent phase absent in history. Only a complete, nonempty
+                # reply can reach the same completion checks as an explicit answer.
+                final = not calls and phase != "commentary"
+                if final and not any((message.get(key) or "").strip() for key in ("content", "refusal")):
+                    raise APIError("Model returned an empty answer")
                 ids = [call.get("id") for call in calls]
                 previous_ids = {call["id"] for item in self.session.messages for call in item.get("tool_calls", [])}
                 if len(ids) != len(set(ids)) or any(not item or item in previous_ids for item in ids):
                     raise APIError("Duplicate/missing tool call IDs; no tools executed")
+                self.ui.discard_tool_stream(keep_ids=ids)
+                summary = message.get("reasoning_summary")
+                if isinstance(summary, str) and summary.strip():
+                    duration = self.ui.finish_summary(summary)
+                    if type(duration) in (int, float):
+                        message["summary_seconds"] = duration
+                else:
+                    self.ui.finish_summary()
+                self.ui.end_request()
                 blockers = self._completion_blockers() if not calls else []
-                phase = message.get("phase")
-                if phase != "commentary" or calls:
+                if final or calls:
                     commentary_rounds = 0
-                final = phase == "final_answer"
                 if final and blockers:
-                    message['completion_deferred'] = True
-                if not phase:
-                    message['phase_missing'] = True
-                confirms_previous_text = (
-                    bool(repair_text) and phase is not None and not calls and not blockers
-                    and message.get("content") == repair_text
-                )
-                if confirms_previous_text:
-                    message["phase_confirmation"] = True
-                self.session.data['status'] = 'running'
+                    message["completion_deferred"] = True
+                self.session.data["status"] = "running"
                 self.session.append(message)
-                diagnostic_notice = None
-                if self.phase_diagnostics and (phase is None or repair_text is not None):
-                    diagnostic = {**response.get("phase_diagnostic", {}), "round": number,
-                                  "stage": "repair" if repair_text is not None else "reply",
-                                  "phase": phase or "missing", "deferred": bool(final and blockers)}
-                    diagnostic_notice = "阶段诊断：" + json.dumps(diagnostic, sort_keys=True)
                 if not calls:
-                    display.finish(message, admitted=not confirms_previous_text and (not final or not blockers))
+                    display.finish(message, admitted=not (final and blockers))
                     self.ui.end_stream()
                     self.ui.usage(response.get("usage") or {})
-                    if diagnostic_notice:
-                        self.ui.notice(diagnostic_notice)
-                    if confirms_previous_text:
-                        self.ui.notice(PHASE_CONFIRMED_NOTICE)
+                    if self.phase_diagnostics and phase is None:
+                        diagnostic = {**response.get("phase_diagnostic", {}), "round": number,
+                                      "stage": "reply", "phase": "missing", "deferred": bool(blockers)}
+                        self.ui.notice("阶段诊断：" + json.dumps(diagnostic, sort_keys=True))
                     if final and not blockers:
                         if number < self.max_rounds and self._append_pending_inputs():
                             continue
@@ -581,7 +569,7 @@ class Agent:
                     if final:
                         self.ui.notice("必需任务尚未完成或结果未被观察，继续检查后再收尾。")
                         continuation = "Final answer deferred. Required job results must be observed: " + json.dumps(blockers)
-                    elif phase == "commentary":
+                    else:
                         commentary_rounds += 1
                         if commentary_rounds >= COMMENTARY_LIMIT:
                             if number < self.max_rounds and self._append_pending_inputs():
@@ -597,32 +585,12 @@ class Agent:
                         else:
                             marker = unapplied_marker(message)
                             continuation = PHASE_CONFLICT_PROMPT.format(marker=marker) if marker else CONTINUE_PROMPT
-                    else:
-                        self.ui.notice(PHASE_UNCONFIRMED_NOTICE)
-                        if blockers:
-                            continuation = (phase_reminder + " Before ending, observe these required job results: "
-                                            + json.dumps(blockers))
-                        elif number < self.max_rounds and self._append_pending_inputs(runtime_note=phase_reminder):
-                            continue
-                        elif repair_text is not None:
-                            self.session.data["status"] = "stalled"
-                            self.session.save()
-                            self.ui.notice("自动纠正后仍缺少阶段标记，任务未标记完成。")
-                            return False
-                        elif number == self.max_rounds:
-                            break
-                        else:
-                            phase_repair_text = message.get("content") or ""
-                            continuation = (phase_reminder + " If there are no further user requirements, "
-                                            "reissue the reply with its phase.")
                     self.session.append({"role": "user", "content": "MiniAgent runtime: " + continuation})
-                    if managed_wait and blockers and (final or phase is None):
+                    if managed_wait and blockers and final:
                         wait_before_request = True
                     continue
                 display.finish(message)
                 self.ui.end_stream()
-                if diagnostic_notice:
-                    self.ui.notice(diagnostic_notice)
                 stage = 'tool_execution'
                 dispatch = self.execute_calls(calls)
                 try:
@@ -639,8 +607,13 @@ class Agent:
             self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可用 /continue 或补充指令继续；未自动重放任何操作。")
             return False
         except BaseException as error:
-            self.ui.discard_tool_stream()
+            if stage == "model_request":
+                self.ui.finish_summary(interrupted=True)
+                self.ui.end_request()
+            self.ui.discard_tool_stream(interrupted=True)
             self.ui.end_stream()
+            if stage == 'model_request':
+                self.ui.notice('模型请求已中断。')
             awaiting = self.session.data['status'] == 'awaiting_model'
             if isinstance(error, (APIError, OSError, ValueError)) and (prompt is None or awaiting):
                 diagnostic = self.session.redact.value({
@@ -658,7 +631,7 @@ class Agent:
             self.ui.check_cancelled()
             function = call.get("function", {})
             name = function.get("name", "unknown")
-            self.ui.tool(name, function.get("arguments", ""))
+            self.ui.tool(name, function.get("arguments", ""), call_id=call["id"])
             result = future.result() if future is not None else self._execute(call)
             if name in {'run_command', 'poll_command', 'cancel_command'}:
                 self._track_job(name, result)

@@ -502,7 +502,7 @@ def build_app(terminal, styles):
     rendered_seconds = None
 
     def elapsed_seconds():
-        started_at = terminal._action_started_at
+        started_at = terminal.request_started or terminal._action_started_at
         if started_at is None or not terminal._busy or terminal._approval is not None:
             return None
         return int(monotonic() - started_at)
@@ -526,6 +526,8 @@ def build_app(terminal, styles):
             state = '正在停止…'
         elif terminal._approval:
             state = '等待审批'
+        elif terminal._busy and terminal.thinking:
+            state = '模型正在思考'
         elif terminal._busy:
             tool = terminal.current_tool
             state = '正在等待后台任务' if tool and tool.name == 'poll_command' else (

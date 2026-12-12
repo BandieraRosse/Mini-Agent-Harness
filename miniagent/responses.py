@@ -1,4 +1,4 @@
-"""Project DeepSeek Responses items onto MiniAgent's message and tool history."""
+"""Project Responses items onto MiniAgent's message and tool history."""
 
 import json
 
@@ -6,8 +6,8 @@ from .messages import PHASES
 
 
 PHASE_INSTRUCTION = (
-    "This endpoint provides assistant message phases. Use commentary for progress and final_answer "
-    "for the terminal answer. Put each phase in its own message. Omit bracketed markers from the text."
+    "Use the native message phase commentary for progress and final_answer for the terminal reply. "
+    "Keep phases in separate messages. Omit bracketed markers from the text."
 )
 
 
@@ -61,6 +61,8 @@ def payload(config, messages, tools, stream):
                 items.append({"type": "function_call", "call_id": call_id, **function})
     result = {"model": config.model, "input": items, "stream": stream,
               "max_output_tokens": config.max_tokens, "instructions": PHASE_INSTRUCTION}
+    if config.provider == "openai" and config.model == "gpt-6-luna":
+        result["reasoning"] = {"effort": "high", "summary": "auto"}
     if tools:
         result["tools"] = [{"type": "function", **tool["function"]} for tool in tools]
     return result
@@ -90,6 +92,17 @@ def project_items(output):
             continue
         if kind not in ("message", "reasoning"):
             raise ValueError("Responses API returned an unsupported output item")
+        if kind == "reasoning":
+            summary = item.get("summary", [])
+            if not isinstance(summary, list) or any(not isinstance(part, dict)
+                    or part.get("type") != "summary_text" or not isinstance(part.get("text"), str)
+                    for part in summary):
+                raise ValueError("Invalid public reasoning summary")
+            if summary:
+                message["reasoning_summary"] = "\n".join(filter(None, [
+                    message.get("reasoning_summary"), *(part["text"] for part in summary)]))
+            if item.get("content") is None:
+                continue
         parts = item.get("content")
         part_type = "output_text" if kind == "message" else "reasoning_text"
         if not isinstance(parts, list) or any(

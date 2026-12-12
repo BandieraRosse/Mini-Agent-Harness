@@ -8,6 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from miniagent.cli import main
+from miniagent.security import Redactor
+from miniagent.ui import Terminal
 from miniagent.sessions import Session
 
 
@@ -35,7 +37,7 @@ class CLITests(unittest.TestCase):
             def __init__(inner, config, key):
                 inner.config = config
 
-            def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None, *, phase_diagnostics=False):
+            def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None, *, on_summary=None, on_thinking=None, phase_diagnostics=False):
                 requests.append(copy.deepcopy(messages))
                 result = copy.deepcopy(next(queued))
                 if phase_diagnostics:
@@ -64,16 +66,27 @@ class CLITests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse((self.workspace / ".miniagent").exists())
 
-    def test_phase_diagnostics_flag_shows_repair_without_sending_or_saving_trace(self):
+    def test_phase_diagnostics_flag_shows_fallback_without_sending_or_saving_trace(self):
         draft = completion('draft answer')
         draft['choices'][0]['message'].pop('phase')
-        code, output, requests, _ = self.invoke(['--phase-diagnostics', 'answer'], [draft, completion('done')])
+        code, output, requests, _ = self.invoke(['--phase-diagnostics', 'answer'], [draft])
         self.assertEqual(code, 0)
-        self.assertEqual(output.count('阶段诊断：'), 2)
+        self.assertEqual(output.count('阶段诊断：'), 1)
+        self.assertEqual(len(requests), 1)
         self.assertIn('"transport": "chat/sse"', output)
         self.assertNotIn('phase_diagnostic', json.dumps(requests))
         saved, = (self.workspace / '.miniagent' / 'sessions').glob('*.json')
         self.assertNotIn('phase_diagnostic', saved.read_text(encoding='utf-8'))
+        history = json.loads(saved.read_text(encoding='utf-8'))['messages']
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[-1]['content'], 'draft answer')
+        self.assertNotIn('phase', history[-1])
+        terminal = Terminal(Redactor(), plain=True)
+        terminal.restore(history)
+        restored = ''.join(text for _, text in terminal.fragments())
+        for text in (output, restored):
+            self.assertEqual(text.count('draft answer'), 1)
+            self.assertNotIn('回复阶段未确认', text)
 
     def test_cancelled_input_does_not_stop_background_work(self):
         with patch('miniagent.cli.Terminal.read', side_effect=[KeyboardInterrupt(), '/quit']), \

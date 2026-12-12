@@ -77,6 +77,11 @@ def validate_and_repair(messages):
             raise ValueError("Invalid message content")
         if message["role"] == "user" and not isinstance(message.get("content"), str):
             raise ValueError("User messages must contain text")
+        if "reasoning_summary" in message and not isinstance(message["reasoning_summary"], str):
+            raise ValueError("Invalid stored public summary")
+        if "summary_seconds" in message and (type(message["summary_seconds"]) not in (int, float)
+                                             or not 0 <= message["summary_seconds"] < float("inf")):
+            raise ValueError("Invalid stored summary duration")
         if message.get("reasoning_content") is not None and not isinstance(message["reasoning_content"], str):
             raise ValueError("Invalid stored reasoning content")
         if message.get("phase") is not None and (message["role"] != "assistant" or message["phase"] not in ("commentary", "final_answer")):

@@ -49,7 +49,9 @@ def classify(message, end_turn=None):
     if end_turn is not None and type(end_turn) is not bool:
         raise ValueError("Invalid end_turn signal")
     content = message.get("content")
-    if isinstance(content, str) and not (native_phase is not None and "responses_items" in message):
+    # Responses uses native metadata. Bracketed examples there are ordinary text.
+    chat = "responses_items" not in message
+    if chat and isinstance(content, str):
         candidate = content.lstrip()
         for marker, marked_phase in MARKERS.items():
             if candidate.startswith(marker):
@@ -61,7 +63,8 @@ def classify(message, end_turn=None):
     # Some models append the terminal marker as its own line instead of starting the
     # message with it. Native metadata stays authoritative; without it, a marker that
     # begins a non-fenced line defines the phase so the turn cannot loop.
-    if phase != "final_answer" and native_phase is None and end_turn is None and not message.get("tool_calls"):
+    if (chat and phase != "final_answer" and native_phase is None
+            and end_turn is None and not message.get("tool_calls")):
         body = message.get("content") or ""
         marker = "[final_answer]"
         for offset, line in _prose_lines(body):

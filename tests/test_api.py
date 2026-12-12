@@ -3,6 +3,7 @@ import errno
 import io
 import json
 import socket
+import tempfile
 import threading
 from types import SimpleNamespace
 import urllib.error
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 from miniagent.api import APIError, ChatClient, _events
 from miniagent.config import Config
+from miniagent.context import fixed_messages
 
 
 DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
@@ -92,6 +94,26 @@ class APITests(unittest.TestCase):
             'transport': 'chat/json', 'finish_reason': 'stop', 'fields': ['message.end_turn'],
             'body_marker': True, 'body_marker_used': True,
         })
+
+    def test_responses_end_turn_controls_phase_and_rejects_conflicts(self):
+        item = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}
+        result = {"status": "completed", "output": [item]}
+        for end_turn, phase in ((True, "final_answer"), (False, "commentary")):
+            reply = ChatClient._responses_completion(dict(result, end_turn=end_turn))
+            self.assertEqual(reply["choices"][0]["message"]["phase"], phase)
+        with self.assertRaises(APIError):
+            ChatClient._responses_completion(dict(result, end_turn="true"))
+        item["phase"] = "final_answer"
+        with self.assertRaises(APIError):
+            ChatClient._responses_completion(dict(result, end_turn=False))
+
+    def test_responses_without_phase_preserves_literal_chat_markers(self):
+        body = "[commentary]\nExample:\n[final_answer]\nHello"
+        item = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": body}]}
+        result = ChatClient._responses_completion({"status": "completed", "output": [item]})
+        message = result["choices"][0]["message"]
+        self.assertNotIn("phase", message)
+        self.assertEqual(message["content"], body)
 
     def test_responses_phase_diagnostic_distinguishes_event_from_terminal_item(self):
         client = ChatClient(Config(provider='deepseek', model='deepseek-flash', max_retries=0), 'secret-token')
@@ -255,6 +277,68 @@ class APITests(unittest.TestCase):
         self.assertEqual(body["input"][1:], [reasoning, commentary,
                          {key: value for key, value in call.items() if key != "id"},
                          {"type": "function_call_output", "call_id": "call-1", "output": "README.md"}])
+
+    def test_responses_public_summary_and_streamed_tool_arguments(self):
+        client = ChatClient(Config(max_retries=0), "test-token")
+        call = {"type": "function_call", "call_id": "c", "name": "read_file", "arguments": ""}
+        summary = {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Inspecting."}]}
+        events = [
+            {"type": "response.reasoning_text.delta", "delta": "private"},
+            {"type": "response.reasoning_summary_text.delta", "delta": "Inspect"},
+            {"type": "response.reasoning_summary_text.done", "text": "Inspecting."},
+            {"type": "response.output_item.added", "output_index": 2, "item": call},
+            {"type": "response.function_call_arguments.delta", "output_index": 2, "delta": "{}"},
+            {"type": "response.completed", "response": {"status": "completed",
+             "output": [summary, {**call, "arguments": "{}"}]}},
+        ]
+        for chunks in (events, events[-1:]):
+            stream = "".join(f"data: {json.dumps(event)}\n\n" for event in chunks).encode()
+            parts, previews = [], []
+            with patch.object(client._opener, "open", return_value=io.BytesIO(stream)):
+                message = client.complete([], on_tool=previews.append,
+                                          on_summary=parts.append)["choices"][0]["message"]
+            self.assertEqual("".join(parts), "Inspecting." if chunks == events else "")
+            self.assertEqual(message["reasoning_summary"], "Inspecting.")
+            self.assertEqual(previews[-1]["arguments"], "{}")
+            self.assertEqual(len(previews), 2 if chunks == events else 1)
+
+    def test_phase_instructions_follow_transport_without_mutating_fixed_context(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            fixed = fixed_messages(workspace)
+        shared = fixed[0]["content"]
+        chat = ChatClient(Config(base_url=DEEPSEEK_CHAT_URL), "key")
+        native = ChatClient(Config(provider="openai", model="gpt-6-luna"), "key")
+        for stream in (True, False):
+            prompt = chat._payload(fixed, [], stream)["messages"][0]["content"]
+            self.assertTrue(prompt.startswith(shared))
+            self.assertEqual(prompt.count("[commentary]"), 1)
+            self.assertEqual(prompt.count("[final_answer]"), 1)
+            body = native._payload(fixed, [], stream)
+            self.assertEqual(body["input"][0]["content"], shared)
+            self.assertIn("commentary", body["instructions"])
+            self.assertIn("final_answer", body["instructions"])
+            for marker in ("[commentary]", "[final_answer]"):
+                self.assertNotIn(marker, shared + body["instructions"])
+        self.assertEqual(fixed[0]["content"], shared)
+
+    def test_luna_responses_requests_high_effort_public_summary(self):
+        client = ChatClient(Config(provider="openai", model="gpt-6-luna"), "key")
+        body = client._payload([{"role": "user", "content": "solve"}], [], True)
+        self.assertEqual(body["reasoning"], {"summary": "auto", "effort": "high"})
+        self.assertTrue(body["stream"])
+        self.assertEqual(body["input"][0]["content"], "solve")
+
+    def test_chat_public_summary_is_separate_from_reasoning_and_replay(self):
+        client = ChatClient(Config(base_url=DEEPSEEK_CHAT_URL, max_retries=0), "test-token")
+        raw = (self.stream_chunk({"reasoning_content": "private", "reasoning_summary": "Checking."})
+               + self.stream_chunk({"content": "[final_answer] Done"}, "stop") + b"data: [DONE]\n\n")
+        parts, states = [], []
+        with patch.object(client._opener, "open", return_value=io.BytesIO(raw)):
+            message = client.complete([], on_summary=parts.append, on_thinking=states.append)["choices"][0]["message"]
+        self.assertEqual(states, [True, False])
+        self.assertEqual(parts, ["Checking."])
+        self.assertEqual(message["reasoning_summary"], "Checking.")
+        self.assertNotIn("reasoning_summary", client._payload([message], [], True)["messages"][0])
 
     def test_deepseek_responses_sends_legacy_automatic_polls_as_context(self):
         client = ChatClient(Config(max_retries=0), "secret-token")

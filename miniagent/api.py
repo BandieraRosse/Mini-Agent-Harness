@@ -23,6 +23,10 @@ from . import responses
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_EVENT_BYTES = 1024 * 1024
+CHAT_PHASE_INSTRUCTION = (
+    "Start each assistant text message with exactly one marker: [commentary] for progress "
+    "or [final_answer] for the terminal reply. Tool calls alone need no text."
+)
 TRANSIENT_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
 MISSING_REASONING = re.compile(
     r"The `?reasoning_text`? in the thinking mode must be passed back to the API\."
@@ -186,7 +190,7 @@ def _validate_completion(result: Any, *, phase_fields=None, transport=None) -> d
         raise APIError("API response has no valid assistant message")
     if message.get("content") is not None and not isinstance(message["content"], str):
         raise APIError("API assistant content must be text")
-    for field in ("refusal", "reasoning_content"):
+    for field in ("refusal", "reasoning_content", "reasoning_summary"):
         if message.get(field) is not None and not isinstance(message[field], str):
             raise APIError("API assistant metadata must be text")
     calls = message.get("tool_calls") or []
@@ -374,6 +378,8 @@ class ChatClient:
         clean_messages = []
         for message in messages:
             clean = dict(message)
+            clean.pop("summary_seconds", None)
+            clean.pop("reasoning_summary", None)
             clean.pop("responses_reasoning", None)
             clean.pop("responses_items", None)
             clean.pop("phase_confirmation", None)
@@ -388,6 +394,8 @@ class ChatClient:
             if self.config.provider == "openai":
                 clean.pop("reasoning_content", None)
             clean_messages.append(clean)
+        if clean_messages and clean_messages[0]["role"] == "system":
+            clean_messages[0]["content"] += "\n\n" + CHAT_PHASE_INSTRUCTION
         payload: dict = {"model": self.config.model, "messages": clean_messages, "stream": stream}
         limit_field = "max_completion_tokens" if self.config.provider == "openai" else "max_tokens"
         payload[limit_field] = self.config.max_tokens
@@ -424,7 +432,8 @@ class ChatClient:
         on_text: Callable[[str], None] | None = None,
         stream: bool = True,
         on_tool: Callable[[dict], None] | None = None,
-        *, phase_diagnostics: bool = False, compaction_limit: int | None = None,
+        *, on_summary: Callable[[str], None] | None = None,
+        on_thinking: Callable[[bool], None] | None = None, phase_diagnostics: bool = False, compaction_limit: int | None = None,
     ) -> dict:
         """Return a complete response, or raise without exposing executable partial calls.
 
@@ -472,8 +481,8 @@ class ChatClient:
                     self.check_cancelled()
                     if stream:
                         if self.config.uses_responses:
-                            return self._stream_responses(response, on_text, on_tool, progress, phase_fields)
-                        return self._stream(response, on_text, on_tool, progress, phase_fields)
+                            return self._stream_responses(response, on_text, on_tool, progress, phase_fields, on_summary)
+                        return self._stream(response, on_text, on_tool, progress, phase_fields, on_summary, on_thinking)
                     raw = response.read(MAX_RESPONSE_BYTES + 1)
                     self.check_cancelled()
                     if len(raw) > MAX_RESPONSE_BYTES:
@@ -518,7 +527,7 @@ class ChatClient:
             self.check_cancelled()
             if compaction_limit is not None:
                 raise failure
-            if (missing_reasoning and self.config.uses_responses
+            if (missing_reasoning and self.config.provider == "deepseek" and self.config.uses_responses
                     and not progress["generated"] and not without_thinking):
                 # The server could not recover the history's reasoning. Retry
                 # only this request, leaving the persisted history intact.
@@ -557,11 +566,14 @@ class ChatClient:
                 _phase_fields(phase_fields, "output[*]", item)
         reason = "tool_calls" if message.get("tool_calls") else "stop"
         usage = result.get("usage")
-        return _validate_completion({"choices": [{"index": 0, "message": message, "finish_reason": reason}],
+        return _validate_completion({"choices": [{"index": 0, "message": message, "finish_reason": reason,
+                                                  "end_turn": result.get("end_turn")}],
                                      "usage": usage if isinstance(usage, dict) else {}},
                                     phase_fields=phase_fields, transport=transport)
 
-    def _stream_responses(self, response, on_text, on_tool, progress, phase_fields=None):
+    def _stream_responses(self, response, on_text, on_tool, progress, phase_fields=None, on_summary=None):
+        previews = {}
+        summary_parts = {}
         terminal = ("response.completed", "response.incomplete", "response.failed", "error")
         for event in _events(response, "a Responses terminal event", terminal_events=terminal):
             self.check_cancelled()
@@ -584,14 +596,48 @@ class ChatClient:
                 if kind != "response.completed" and (not isinstance(result, dict) or result.get("status") == "completed"):
                     raise APIError("Responses API did not finish successfully; no tool calls were accepted")
                 completion = self._responses_completion(result, phase_fields, "responses/sse")
+                message = completion["choices"][0]["message"]
+                if summary_parts and not message.get("reasoning_summary"):
+                    message["reasoning_summary"] = "\n".join(summary_parts[k] for k in sorted(summary_parts))
                 if on_tool:
                     calls = completion["choices"][0]["message"].get("tool_calls", [])
                     for index, call in enumerate(calls):
                         self.check_cancelled()
-                        on_tool({"index": index, "id": call["id"], **call["function"]})
+                        if not any(p["id"] == call["id"] for p in previews.values()):
+                            on_tool({"index": len(previews) + index, "id": call["id"], **call["function"]})
                 return completion
             if kind.startswith("response.output_item.") or kind.endswith(".delta"):
                 progress["generated"] = True
+            if kind in ("response.reasoning_summary_text.delta", "response.reasoning_summary_text.done"):
+                key = (chunk.get("output_index", 0), chunk.get("summary_index", 0))
+                if any(type(i) is not int or i < 0 for i in key):
+                    raise APIError("Invalid reasoning summary index")
+                part = chunk.get("delta" if kind.endswith(".delta") else "text")
+                if not isinstance(part, str):
+                    raise APIError("Invalid public reasoning summary")
+                first = key not in summary_parts
+                previous = summary_parts.get(key, "")
+                current = previous + part if kind.endswith(".delta") else part
+                summary_parts[key] = current
+                if on_summary and current.startswith(previous) and current != previous:
+                    on_summary(("\n" if first and len(summary_parts) > 1 else "") + current[len(previous):])
+            index = chunk.get("output_index")
+            if kind == "response.output_item.added" and type(index) is int and isinstance(chunk.get("item"), dict):
+                item = chunk["item"]
+                if item.get("type") == "function_call":
+                    preview = {"index": len(previews), "id": item.get("call_id", ""),
+                               "name": item.get("name", ""), "arguments": item.get("arguments", "")}
+                    if not all(isinstance(preview[k], str) for k in ("id", "name", "arguments")):
+                        raise APIError("Invalid streaming function metadata")
+                    previews[index] = preview
+                    if on_tool:
+                        on_tool(preview.copy())
+            if kind == "response.function_call_arguments.delta" and type(index) is int:
+                preview = previews.get(index)
+                if preview and isinstance(chunk.get("delta"), str):
+                    preview["arguments"] += chunk["delta"]
+                    if on_tool:
+                        on_tool(preview.copy())
             if kind == "response.output_text.delta":
                 delta = chunk.get("delta")
                 if not isinstance(delta, str):
@@ -601,9 +647,10 @@ class ChatClient:
         raise AssertionError("SSE parser returned without a Responses terminal event")
 
     def _stream(self, response: Any, on_text: Callable[[str], None] | None,
-                on_tool: Callable[[dict], None] | None, progress: dict, phase_fields=None) -> dict:
+                on_tool: Callable[[dict], None] | None, progress: dict, phase_fields=None, on_summary=None, on_thinking=None) -> dict:
         content: list[str] = []
         reasoning: list[str] = []
+        summary: list[str] = []
         refusal: list[str] = []
         calls: dict[int, dict] = {}
         finish = native_finish = None
@@ -662,19 +709,29 @@ class ChatClient:
                     if end_turn is not None and end_turn != choice["end_turn"]:
                         raise APIError("API stream changed end_turn signal")
                     end_turn = choice["end_turn"]
-                for name, target in (("content", content), ("reasoning_content", reasoning), ("refusal", refusal)):
+                for name, target in (("content", content), ("reasoning_content", reasoning), ("reasoning_summary", summary), ("refusal", refusal)):
                     part = delta.get(name)
                     if part is not None and not isinstance(part, str):
                         raise APIError("API stream contains non-text content")
                     if part:
                         progress["generated"] = True
+                        if on_thinking and name == "reasoning_content" and not target:
+                            on_thinking(True)
                         target.append(part)
+                        if name == "reasoning_summary" and on_summary:
+                            on_summary(part)
+                        if name in ("content", "refusal") and reasoning and on_thinking:
+                            on_thinking(False)
+                            on_thinking = None
                         if name in ("content", "refusal") and on_text:
                             self.check_cancelled()
                             on_text(part)
                 updates = delta.get("tool_calls") or []
                 if not isinstance(updates, list):
                     raise APIError("API stream contains invalid tool calls")
+                if updates and reasoning and on_thinking:
+                    on_thinking(False)
+                    on_thinking = None
                 for update in updates:
                     progress["generated"] = True
                     if not isinstance(update, dict) or type(update.get("index")) is not int:
@@ -711,6 +768,8 @@ class ChatClient:
             message["phase"] = phase
         if reasoning:
             message["reasoning_content"] = "".join(reasoning)
+        if summary:
+            message["reasoning_summary"] = "".join(summary)
         if refusal:
             message["refusal"] = "".join(refusal)
         if calls:

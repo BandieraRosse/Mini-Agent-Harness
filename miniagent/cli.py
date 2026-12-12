@@ -51,7 +51,7 @@ def parser():
     result.add_argument("--plain", action="store_true", help="Disable colors and enhanced input")
     result.add_argument("--no-update-check", action="store_true", help="Skip the startup update check")
     result.add_argument("--verbose", action="store_true", help="Show complete tool arguments and results")
-    result.add_argument("--phase-diagnostics", action="store_true", help="Show phase metadata for unconfirmed replies and their automatic repair")
+    result.add_argument("--phase-diagnostics", action="store_true", help="Show diagnostics for replies without phase signals")
     result.add_argument("--version", action="version", version=f"MiniAgent {__version__}")
     return result
 
@@ -413,7 +413,7 @@ def show_sessions(ui, session):
 def preferred_models(config):
     if config.provider != "openai":
         return ()
-    if config.endpoint == PROVIDERS["openai"][0] + "/chat/completions":
+    if config.endpoint.removesuffix("/chat/completions").removesuffix("/responses") == PROVIDERS["openai"][0]:
         return (*GPT_62_MODELS, CLIPROXY_OPUS_MODEL, *GEMINI_MODELS)
     return (*GPT_62_MODELS, *GEMINI_MODELS)
 

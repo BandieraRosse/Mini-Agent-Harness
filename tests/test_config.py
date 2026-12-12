@@ -69,6 +69,20 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(Preferences().config().model, "deep-model")
         self.assertNotIn("account", restarted.data)
 
+    def test_luna_protocol_is_scoped_to_relay_and_can_be_overridden(self):
+        relay = "https://124.221.221.10:8443"
+        for base in (relay, relay + "/v1", relay + "/v1/responses"):
+            config = Config(provider="openai", model="gpt-6-luna", base_url=base)
+            self.assertEqual(config.endpoint, relay + "/v1/responses")
+            chat = Config(provider="openai", model=config.model, base_url=relay + "/v1/chat/completions")
+            self.assertFalse(chat.uses_responses)
+            self.assertEqual(key_path(config), key_path(chat))
+        other = Config(provider="openai", model="gpt-6-luna", base_url="https://example.com")
+        self.assertFalse(other.uses_responses)
+        self.assertNotEqual(key_path(other), key_path(config))
+        explicit = Config(provider="openai", model="another-model", base_url="https://example.com/v1/responses")
+        self.assertEqual(explicit.endpoint, explicit.base_url)
+
     def test_user_key_wins_and_endpoint_changes_cannot_reuse_it(self):
         config = Config()
         save_api_key(config, "user-secret")

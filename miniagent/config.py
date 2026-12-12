@@ -111,7 +111,7 @@ def key_path(config: Config) -> Path:
     # Bind credentials to the exact endpoint; editing a URL never forwards a saved key.
     endpoint = config.endpoint
     if config.uses_responses:
-        # Official DeepSeek uses the same credential for its two APIs.
+        # Sibling APIs on the same base URL share one credential.
         endpoint = endpoint.removesuffix("/responses") + "/chat/completions"
     suffix = hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:24]
     return user_directory() / "keys" / f"{config.provider}-{suffix}.key"
@@ -178,19 +178,27 @@ class Config:
 
     @property
     def uses_responses(self) -> bool:
+        if self.provider == "openai":
+            base = self._openai_base()
+            return base.endswith("/responses") or (
+                self.model == "gpt-6-luna" and base == PROVIDERS["openai"][0])
         return (self.provider == "deepseek" and self.model in DEEPSEEK_RESPONSES_MODELS
                 and str(self.base_url).removesuffix("/responses") in DEEPSEEK_OFFICIAL_BASES)
+
+    def _openai_base(self) -> str:
+        base = str(self.base_url)
+        return base if urlsplit(base).path else base + "/v1"
 
     @property
     def endpoint(self) -> str:
         base = str(self.base_url)
+        if self.provider == "openai":
+            base = self._openai_base()
         official_base = base.removesuffix("/responses")
         if self.provider == "deepseek" and official_base in DEEPSEEK_OFFICIAL_BASES:
             base = official_base
         if self.uses_responses:
-            return base + "/responses"
-        if self.provider == "openai" and not urlsplit(base).path:
-            base += "/v1"
+            return base.removesuffix("/responses") + "/responses"
         return base if base.endswith("/chat/completions") else base + "/chat/completions"
 
 
