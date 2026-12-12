@@ -40,7 +40,9 @@ def _expand_transcript_tabs(fragments, tab_width=4):
     for style, text in fragments:
         parts = []
         if style == 'class:user' and text.startswith('› '):
-            column = -2
+            column = -get_cwidth('› ')
+        elif style in {'class:diff.add', 'class:diff.remove'} and text.startswith(('    +', '    -')):
+            column = -1  # The diff marker is outside the source text.
         for char in text:
             if char == '\t':
                 count = tab_width - column % tab_width

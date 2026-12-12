@@ -55,7 +55,7 @@ def _short(value, limit=160):
 
 
 _DIAGNOSTIC = re.compile(
-    r"\b(?:fail(?:ed|ure)?|[\w.]*error|[\w.]*exception|fatal|panic|denied|not found)\b"
+    r"\b(?:fail(?:ed|ure)?|\w*error|\w*exception|fatal|panic|denied|not found)\b"
     r"|错误|失败|异常|拒绝|找不到", re.I)
 _LOCATION = re.compile(r'File ".+", line \d+|:\d+(?::\d+)?:?\s|^\s*--> ')
 
@@ -233,7 +233,7 @@ def _details(record, result):
         yield from _block("变更预览" if record.review else "变更", diff, diff=True)
 
 
-def tool_fragments(record: ToolRecord, detailed=False, *, width=100) -> list[tuple[str, str]]:
+def tool_fragments(record: ToolRecord, detailed=False, *, width=100, interactive=True) -> list[tuple[str, str]]:
     """Render one stored tool call; never redact, mutate, or discard its data."""
     latest = {} if detailed else (record.latest_result or {})
     result = {**(record.result or {}), **latest, **(record.live_status or {})}
@@ -265,19 +265,22 @@ def tool_fragments(record: ToolRecord, detailed=False, *, width=100) -> list[tup
         fragments.append(("class:tool.muted", f" · 总时限 {result['timeout']:g}s"))
     if result.get("status") == "running" and result.get("remaining") is not None:
         fragments.append(("class:tool.muted", f" · 剩余 {result['remaining']:g}s"))
+    token_note = ""
     if record.result_tokens is not None:
         count = record.result_tokens
         label = "结果"
         if not detailed and record.poll_tokens:
             count += record.poll_tokens
             label = "含后续工具结果"
-        fragments.append(("class:tool.muted", f" · {label} ≈{count:,} tokens"))
-    fragments.append(("", "\n"))
+        token_note = f" · {label} ≈{count:,} tokens"
     cwd = str(result.get("cwd", record.args.get("cwd", ".")))
-    if (record.name in {"run_command", "poll_command", "cancel_command"}
-            and not record.streaming and (detailed or cwd != ".")):
-        fragments.extend([("class:tool.muted", "  工作目录: "),
-                          ("class:tool.muted", (cwd if detailed else _short(cwd, max(12, width - 12))) + "\n")])
+    command = record.name in {"run_command", "poll_command", "cancel_command"}
+    if command and not record.streaming and (detailed or cwd != "."):
+        directory = cwd if detailed else _short(cwd, max(12, width - 12 - len(token_note)))
+        fragments.append(("class:tool.muted", f"\n  工作目录: {directory}"))
+    if token_note:
+        fragments.append(("class:tool.muted", token_note))
+    fragments.append(("", "\n"))
     generic_exit = result.get("error_code") == "COMMAND_FAILED" and result.get("exit_code") is not None
     if result.get("error") and (detailed or not generic_exit):
         error = result["error"] if detailed else _short(result["error"], max(8, width - 4))
@@ -289,7 +292,7 @@ def tool_fragments(record: ToolRecord, detailed=False, *, width=100) -> list[tup
     elif not detailed:
         if result.get("output") or result.get("output_tail"):
             if result.get("output_tail"):
-                fragments.append(("class:tool.muted", "  最新输出尾部（与前部分页不连续）\n"))
+                fragments.append(("class:tool.muted", "  输出含首尾两段（分页不连续）\n"))
             lines = str(result.get("output") or "").splitlines()
             lines.extend(str(result.get("output_tail") or "").splitlines())
             visible = _failure_lines(lines) if failed else lines[-3:]
@@ -300,7 +303,8 @@ def tool_fragments(record: ToolRecord, detailed=False, *, width=100) -> list[tup
                 fragments.append((style, "  └ " + line + "\n"))
             if omitted or clipped != visible:
                 label = f"{omitted} 行" if omitted else "长行"
-                fragments.append(("class:tool.muted", f"  … {label}已折叠（Ctrl+T 查看）\n"))
+                hint = "Ctrl+T 查看" if interactive else "启动时加 --verbose 查看详情"
+                fragments.append(("class:tool.muted", f"  … {label}已折叠（{hint}）\n"))
         elif failed and result.get("exit_code") is not None and (generic_exit or not result.get("error")):
             fragments.append(("class:tool.muted", "  （无输出）\n"))
     hint = result.get("guidance") or result.get("next_action")

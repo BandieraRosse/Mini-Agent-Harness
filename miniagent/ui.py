@@ -501,9 +501,9 @@ class Terminal:
             self._changed()
         if self.editor is None:
             if self.detailed or not record.compact_hidden:
-                self._write([*tool_fragments(record, detailed=self.detailed), ('', '\n')])
+                self._write([*tool_fragments(record, detailed=self.detailed, interactive=False), ('', '\n')])
             elif original is not None and result.get('complete'):
-                self._write([*tool_fragments(original), ('', '\n')])
+                self._write([*tool_fragments(original, interactive=False), ('', '\n')])
 
     def _track_job(self, job_id):
         with self._lock:

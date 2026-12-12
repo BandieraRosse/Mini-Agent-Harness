@@ -62,6 +62,19 @@ class LiveTerminalTests(unittest.TestCase):
                 self.observe(env.ui, rendered)
                 env.ui.run_action(lambda: self.wait(ready))
 
+    def test_paste_keeps_tabs_and_diff_uses_source_tab_stops(self):
+        from miniagent.terminal_app import _expand_transcript_tabs, _copy_transcript_range
+        with self.terminal() as env:
+            env.pipe.send_text('\x1b[200~中\tX\nA\tB\x1b[201~\r')
+            self.assertEqual(env.ui.read(), '中\tX\nA\tB')
+            env.ui.tool('apply_patch', {'patch': '+\tnew\n-\told'})
+            env.ui.result({'ok': True})
+            env.ui.toggle_details()
+            expanded, tabs = _expand_transcript_tabs(env.ui.fragments())
+            text = ''.join(value for _, value in expanded)
+            self.assertIn('    +    new\n    -    old', text)
+            self.assertIn('+\tnew', _copy_transcript_range(text, tabs, 0, len(text)))
+
     def test_transcript_tabs_align_by_cell_width_and_copy_as_tabs(self):
         from miniagent.terminal_app import _copy_transcript_range, _expand_transcript_tabs
 

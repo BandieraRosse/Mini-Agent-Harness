@@ -9,6 +9,27 @@ from miniagent.security import Redactor, StreamRedactor
 from miniagent.ui import Terminal, terminal_text
 
 
+def send_after_prompt(terminal, pipe, *keys):
+    """Send exactly one input per rendered request, including configuration prompts."""
+    build = terminal._make_app
+    inputs = iter(keys)
+    previous = None
+
+    def rendered(app):
+        nonlocal previous
+        request = terminal._request
+        if request is not None and request is not previous:
+            previous = request
+            pipe.send_text(next(inputs))
+
+    def make_app():
+        app = build()
+        app.after_render += rendered
+        return app
+
+    terminal._make_app = make_app
+
+
 class UITests(unittest.TestCase):
     def test_reasoning_usage_note_depends_on_current_public_summary(self):
         ui = Terminal(Redactor(), plain=True)
@@ -394,27 +415,17 @@ class UITests(unittest.TestCase):
             self.addCleanup(terminal.close)
             preferences = Mock()
             preferences.config.return_value = Config(provider="openai")
-            ask = terminal.ask
-
-            def enter_url(label):
-                pipe.send_text("  https://example.com:8444/  \r")
-                return ask(label)
-
-            pipe.send_text("\x1b[B\r")
-            with patch.object(terminal, "ask", side_effect=enter_url):
-                config = select_source(terminal, preferences, Config())
+            send_after_prompt(terminal, pipe, "\x1b[B\r", "  https://example.com:8444/  \r",
+                              "\r", "\x03", "\x04", "continue\r")
+            config = select_source(terminal, preferences, Config())
             self.assertEqual(config.endpoint, "https://example.com:8444/v1/chat/completions")
-            pipe.send_text("\r")
             self.assertEqual(terminal.ask("default"), "")
-            pipe.send_text("\x03")
             with self.assertRaises(KeyboardInterrupt):
                 terminal.ask("cancel")
-            pipe.send_text("\x04")
             with self.assertRaises(EOFError):
                 terminal.ask("exit")
             self.assertEqual(list(terminal.editor.history.get_strings()), [])
             self.assertEqual(terminal.events, [])
-            pipe.send_text("continue\r")
             self.assertEqual(terminal.read(), "continue")
 
     @unittest.skipUnless(importlib.util.find_spec("prompt_toolkit"), "Optional terminal extra is not installed")
@@ -432,14 +443,11 @@ class UITests(unittest.TestCase):
             self.addCleanup(terminal.close)
             self.assertTrue(terminal.editor.show_frame)
             self.assertEqual(terminal.editor.app.layout.current_window.style, 'class:input')
-            pipe.send_text("first\x1b\rsecond\r")
+            send_after_prompt(terminal, pipe, "first\x1b\rsecond\r", "\x03", "continue\r", "\x04")
             self.assertEqual(terminal.read(), "first\nsecond")
-            pipe.send_text("\x03")
             with self.assertRaises(EOFError):
                 terminal.read()
-            pipe.send_text("continue\r")
             self.assertEqual(terminal.read(), "continue")
-            pipe.send_text("\x04")
             with self.assertRaises(EOFError):
                 terminal.read()
 

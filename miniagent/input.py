@@ -59,6 +59,7 @@ def help_text():
         "",
         "增强输入：输入 / 显示菜单；↑/↓ 选择，Tab 补全，Enter 执行。",
         "任务开头输入 $ 后可用 Tab 补全 Skill 名称。",
+        "运行中按 Enter 排队，输入框为空时按 Shift+← 撤回最新一条。",
         "Ctrl+T 切换工具摘要/详情；执行中即时切换，输入时可查看历史工具调用。",
         "Enter 提交；Alt+Enter 或 Ctrl+J 换行；支持直接粘贴多行。",
         "←/→、Backspace、Delete 按字符操作；Ctrl+W 删除一个英文单词或一个汉字。",
