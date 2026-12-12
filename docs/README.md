@@ -17,6 +17,7 @@ MiniAgent 是面向日常编程的轻量终端工具，重点是可靠的核心�
 | [Agent Skills](usage.md#agent-skills) | 本地目录、显式调用与模型选择 | 复用任务指令 |
 | [工具参考](tools.md) | 工具参数、文件编辑、分页及进程限制 | 使用或修改工具 |
 | [终端交互](terminal.md) | 统一界面与 `terminal_app.py`、摘要与详情、快捷键、输入及设计参考 | 修改终端体验 |
+| [终端改进清单](terminal-plan.md) | 终端改进、流式响应和 Skill 验收 | 跟踪实现与实机验证范围 |
 | [分发与安装](distribution.md) | 构建、服务器分发、安装与升级 | 发布或部署 |
 | [验收记录](validation.md) | 已执行的验证、历史结果及未验证范围 | 评估验证证据 |
 

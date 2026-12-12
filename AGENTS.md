@@ -19,6 +19,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 | Skill 发现、选择和读取 | [使用指南](docs/usage.md#agent-skills)、[架构](docs/architecture.md) | `miniagent/skills.py`、`core.py`、`tools.py` |
 | 文件工具、补丁、命令和后台任务 | [工具参考](docs/tools.md) | `miniagent/tools.py`、`processes.py`、`security.py` |
 | 终端显示、输入、快捷键和审批 | [终端交互](docs/terminal.md) | `miniagent/ui.py`、`terminal_app.py`、`input.py`、`presentation.py` |
+| 终端与流式响应验收 | [实施清单](docs/terminal-plan.md) | `miniagent/terminal_app.py`、`presentation.py`、`api.py`、`responses.py` |
 | 构建、分发、安装和升级 | [分发与安装](docs/distribution.md) | `scripts/`、`pyproject.toml` |
 | 了解已有验证及其局限 | [验收记录](docs/validation.md) | `tests/` |
 
