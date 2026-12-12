@@ -16,6 +16,52 @@ from miniagent.ui import Terminal
 
 @unittest.skipUnless(importlib.util.find_spec("prompt_toolkit"), "prompt-toolkit is not installed")
 class LiveTerminalTests(unittest.TestCase):
+    def test_transcript_margin_groups_tabs_and_copy_after_restore(self):
+        from miniagent.terminal_app import _copy_transcript_range, _transcript_layout, InputTabs
+        task = '中文\t\te\u0301\t😀\tX\nnext'
+        terminal = Terminal(Redactor(), plain=True)
+        terminal.editor = object()
+        def call(name):
+            return {'id': name, 'function': {'name': 'read_file', 'arguments': '{}'}}
+        terminal.restore([{'role': 'user', 'content': task},
+                          {'role': 'assistant', 'tool_calls': [call('1'), call('2')]},
+                          {'role': 'assistant', 'tool_calls': [call('3')]},
+                          {'role': 'assistant', 'content': '```\na\tb\n```'}])
+        snapshot, tabs, decorations, rows, indented = _transcript_layout(terminal.fragments())
+        self.assertEqual(rows, {0, 1, 2, 3})
+        self.assertEqual(indented, {2})
+        shown = ''.join(text for _, text in snapshot)
+        self.assertIn('› 中文        e\u0301   😀  X', shown)
+        self.assertEqual(shown.count('────────────'), 1)
+        copied = _copy_transcript_range(shown, tabs, 0, len(shown), decorations)
+        self.assertTrue(copied.startswith('› ' + task))
+        self.assertNotIn('──', copied)
+        self.assertIn('a\tb', copied)
+        transformed = InputTabs().apply_transformation(SimpleNamespace(fragments=[('', '中\tX')]))
+        self.assertEqual(transformed.fragments, [('', '中  X')])
+        self.assertEqual(transformed.source_to_display(2), 3)
+        self.assertEqual(transformed.display_to_source(2), 1)
+
+    def test_user_band_fills_three_rows_and_wraps_at_body_indent(self):
+        from prompt_toolkit.data_structures import Size
+        for width in (40, 80, 120):
+            with self.subTest(width=width), self.terminal() as env:
+                env.ui.editor.app.output.get_size = lambda: Size(rows=24, columns=width)
+                env.ui.user('hello')
+                env.ui.user('x' * (width + 2))
+                ready = threading.Event()
+                def rendered(app, text):
+                    screen = app.renderer.last_rendered_screen
+                    lines = screen.data_buffer
+                    for y in range(7):
+                        self.assertIn('class:user', lines[y][width - 1].style)
+                    self.assertEqual(lines[1][0].char, '›')
+                    self.assertEqual(lines[5][2].char, 'x')
+                    self.assertEqual(lines[5][1].char, ' ')
+                    ready.set()
+                self.observe(env.ui, rendered)
+                env.ui.run_action(lambda: self.wait(ready))
+
     def test_transcript_tabs_align_by_cell_width_and_copy_as_tabs(self):
         from miniagent.terminal_app import _copy_transcript_range, _expand_transcript_tabs
 

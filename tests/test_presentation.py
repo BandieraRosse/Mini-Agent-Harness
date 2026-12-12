@@ -8,6 +8,38 @@ def rendered(record, detailed=False):
 
 
 class PresentationTests(unittest.TestCase):
+    def test_real_command_failure_keeps_diagnostics_and_hides_generic_advice(self):
+        from miniagent.tool_errors import tool_failure
+        for position in (0, 5, 10):
+            lines = [f"step {i}" for i in range(10)]
+            lines[position:position] = ['FAIL: test_one', '  File "test.py", line 9', 'AssertionError: bad']
+            result = tool_failure("COMMAND_FAILED", "Command exited with code 1.",
+                                  exit_code=1, output="\n".join(lines))
+            record = ToolRecord("run_command", {"command": "test"}, result)
+            text = rendered(record)
+            self.assertLess(text.index("FAIL:"), text.index("test.py"))
+            self.assertLess(text.index("test.py"), text.index("AssertionError"))
+            self.assertNotIn("Command exited", text)
+            self.assertNotIn("Inspect the exit", text)
+            self.assertIn("Command exited", rendered(record, True))
+            result["output"] = ""
+            self.assertIn("无输出", rendered(record))
+
+    def test_fallback_and_width_preserve_both_ends(self):
+        record = ToolRecord("run_command", {"command": "python " + "中" * 200 + ".py"},
+                            {"exit_code": 1, "output": "first\n2\n3\n4\n5\nlast"})
+        text = rendered(record)
+        self.assertIn("first", text)
+        self.assertIn("last", text)
+        record.result["output"] = "Error: " + "中" * 150 + "/test.py"
+        for width in (40, 80, 120):
+            text = "".join(t for _, t in tool_fragments(record, width=width))
+            self.assertIn("python", text)
+            self.assertIn(".py · 失败 · exit 1", text)
+            self.assertIn("Error:", text)
+            self.assertIn("/test.py", text)
+            self.assertIn("长行已折叠", text)
+
     def test_streaming_call_shows_progress_and_readable_command(self):
         record = ToolRecord("run_command", {}, streaming=True)
         self.assertIn("生成中", rendered(record))

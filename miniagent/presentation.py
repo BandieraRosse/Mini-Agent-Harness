@@ -7,6 +7,8 @@ The tuples work with prompt_toolkit, but this module needs only the stdlib.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
+import unicodedata
 
 
 @dataclass
@@ -25,11 +27,56 @@ class ToolRecord:
     streaming: bool = False
     result_tokens: int | None = None
     poll_tokens: int = 0
+    group: int = 0
+
+
+def _clip(text, limit):
+    """Keep both ends of paths and diagnostics within a terminal cell budget."""
+    def cells(c):
+        if unicodedata.combining(c):
+            return 0
+        return 2 if unicodedata.east_asian_width(c) in "WF" else 4 if c == "\t" else 1
+
+    def take(chars, budget):
+        for char in chars:
+            budget -= cells(char)
+            if budget < 0:
+                break
+            yield char
+
+    if len(text) <= limit and sum(map(cells, text)) <= limit:
+        return text
+    left = limit // 2
+    return "".join(take(text, left)) + "…" + "".join(take(reversed(text), limit - left - 1))[::-1]
 
 
 def _short(value, limit=160):
-    text = " ".join(str(value).splitlines())
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+    return _clip(" ".join(str(value).splitlines()), limit)
+
+
+_DIAGNOSTIC = re.compile(
+    r"\b(?:fail(?:ed|ure)?|[\w.]*error|[\w.]*exception|fatal|panic|denied|not found)\b"
+    r"|错误|失败|异常|拒绝|找不到", re.I)
+_LOCATION = re.compile(r'File ".+", line \d+|:\d+(?::\d+)?:?\s|^\s*--> ')
+
+
+def _failure_lines(lines):
+    indices = [i for i, line in enumerate(lines) if line.strip()]
+    errors = [i for i in indices if _DIAGNOSTIC.search(lines[i])]
+    locations = [i for i in indices if _LOCATION.search(lines[i])]
+    candidates = errors + locations
+    if candidates:
+        context = [j for i in candidates for j in (i - 1, i + 1) if 0 <= j < len(lines)]
+        candidates = errors[-3:] + locations[-1:] + errors[:-3][::-1] + context + indices
+    else:
+        candidates = indices[:2] + indices[-2:]
+    chosen = {}
+    for i in candidates:
+        if lines[i].strip():
+            chosen.setdefault(lines[i], i)
+        if len(chosen) == 4:
+            break
+    return [lines[i] for i in sorted(chosen.values())]
 
 
 def _diff_style(line):
@@ -59,7 +106,7 @@ def _edit_paths(record):
     return ", ".join(paths) or str(result.get("path", record.args.get("path", "files")))
 
 
-def _heading(record):
+def _heading(record, width):
     args, result = record.args, record.result or {}
     path = result.get("path", args.get("path", "."))
     name = record.name
@@ -99,7 +146,7 @@ def _heading(record):
             title += " · no changes"
         return ("Create" if name == "create_file" else "Edit", _short(_edit_paths(record)), title)
     if name == "run_command":
-        command = _short(args.get("command", ""))
+        command = _short(args.get("command", ""), max(12, width - 24))
         return "Run", "", " " + command if command else ""
     if name in {"poll_command", "cancel_command"}:
         return ("Poll" if name == "poll_command" else "Cancel", "", " " + _short(args.get("job_id", "")))
@@ -186,7 +233,7 @@ def _details(record, result):
         yield from _block("变更预览" if record.review else "变更", diff, diff=True)
 
 
-def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
+def tool_fragments(record: ToolRecord, detailed=False, *, width=100) -> list[tuple[str, str]]:
     """Render one stored tool call; never redact, mutate, or discard its data."""
     latest = {} if detailed else (record.latest_result or {})
     result = {**(record.result or {}), **latest, **(record.live_status or {})}
@@ -194,18 +241,30 @@ def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
     running = record.streaming or not failed and (
         (record.result is None and not record.live_status) or result.get("status") == "running")
     state = "error" if failed else "running" if running else "success"
-    action, path, suffix = _heading(record)
+    action, path, suffix = _heading(record, width)
     fragments = [(f"class:tool.{state}", "• "), ("class:tool.command", action)]
     if path:
-        fragments.extend([("", " "), ("class:path", path)])
+        fragments.extend([("", " "), ("class:path", _clip(path, max(12, width - 24)))])
     if suffix:
         fragments.append(("" if record.name == "run_command" else "class:tool.muted", suffix))
     status = "失败" if failed else "生成中" if record.streaming else "执行中" if running else "完成"
     if result.get("status") in {"timed_out", "cancelled"}:
         status = {"timed_out": "超时", "cancelled": "已取消"}[result["status"]]
+    if result.get("denied") or result.get("declined"):
+        status = "已拒绝"
     if record.interrupted:
         status = "已中断"
     fragments.append((f"class:tool.{state}", f" · {status}"))
+    if running and record.name == "run_command" and result.get("job_id"):
+        fragments.append(("class:tool.muted", f" · {result['job_id']}"))
+    if result.get("exit_code") is not None:
+        fragments.append((f"class:tool.{state}", f" · exit {result['exit_code']}"))
+    if result.get("elapsed") is not None:
+        fragments.append(("class:tool.muted", f" · {result['elapsed']}s"))
+    if result.get("timeout") is not None and (running or detailed):
+        fragments.append(("class:tool.muted", f" · 总时限 {result['timeout']:g}s"))
+    if result.get("status") == "running" and result.get("remaining") is not None:
+        fragments.append(("class:tool.muted", f" · 剩余 {result['remaining']:g}s"))
     if record.result_tokens is not None:
         count = record.result_tokens
         label = "结果"
@@ -213,23 +272,16 @@ def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
             count += record.poll_tokens
             label = "含后续工具结果"
         fragments.append(("class:tool.muted", f" · {label} ≈{count:,} tokens"))
-    if running and record.name == "run_command" and result.get("job_id"):
-        fragments.append(("class:tool.muted", f" · {result['job_id']}"))
-    if result.get("exit_code") is not None:
-        fragments.append((f"class:tool.{state}", f" · exit {result['exit_code']}"))
-    if result.get("elapsed") is not None:
-        fragments.append(("class:tool.muted", f" · {result['elapsed']}s"))
-    if result.get("timeout") is not None:
-        fragments.append(("class:tool.muted", f" · 总时限 {result['timeout']:g}s"))
-    if result.get("status") == "running" and result.get("remaining") is not None:
-        fragments.append(("class:tool.muted", f" · 剩余 {result['remaining']:g}s"))
     fragments.append(("", "\n"))
-    if record.name in {"run_command", "poll_command", "cancel_command"} and not record.streaming:
-        cwd = str(result.get("cwd", record.args.get("cwd", ".")))
+    cwd = str(result.get("cwd", record.args.get("cwd", ".")))
+    if (record.name in {"run_command", "poll_command", "cancel_command"}
+            and not record.streaming and (detailed or cwd != ".")):
         fragments.extend([("class:tool.muted", "  工作目录: "),
-                          ("class:path", (cwd if detailed else _short(cwd)) + "\n")])
-    if result.get("error"):
-        fragments.extend(_block("错误", result["error"], style="class:tool.error"))
+                          ("class:tool.muted", (cwd if detailed else _short(cwd, max(12, width - 12))) + "\n")])
+    generic_exit = result.get("error_code") == "COMMAND_FAILED" and result.get("exit_code") is not None
+    if result.get("error") and (detailed or not generic_exit):
+        error = result["error"] if detailed else _short(result["error"], max(8, width - 4))
+        fragments.extend(_block("错误", error, style="class:tool.error"))
     if detailed and record.preview_arguments:
         fragments.extend(_block("已接收参数", record.preview_arguments))
     if detailed and not record.streaming:
@@ -238,18 +290,21 @@ def tool_fragments(record: ToolRecord, detailed=False) -> list[tuple[str, str]]:
         if result.get("output") or result.get("output_tail"):
             if result.get("output_tail"):
                 fragments.append(("class:tool.muted", "  最新输出尾部（与前部分页不连续）\n"))
-            lines = str(result.get("output_tail") or result["output"]).splitlines()
-            visible = lines[-(4 if failed else 3):]
+            lines = str(result.get("output") or "").splitlines()
+            lines.extend(str(result.get("output_tail") or "").splitlines())
+            visible = _failure_lines(lines) if failed else lines[-3:]
             omitted = len(lines) - len(visible)
-            if omitted:
-                fragments.append(("class:tool.muted", f"  … {omitted} 行已折叠（Ctrl+T 查看）\n"))
             style = "class:tool.error" if failed else "class:tool.muted"
-            for line in visible:
-                fragments.append((style, "  └ " + _short(line, 240) + "\n"))
-            if any(len(line) > 240 for line in visible):
-                fragments.append(("class:tool.muted", "  … 长行已折叠（Ctrl+T 查看）\n"))
+            clipped = [_short(line, max(8, width - 4)) for line in visible]
+            for line in clipped:
+                fragments.append((style, "  └ " + line + "\n"))
+            if omitted or clipped != visible:
+                label = f"{omitted} 行" if omitted else "长行"
+                fragments.append(("class:tool.muted", f"  … {label}已折叠（Ctrl+T 查看）\n"))
+        elif failed and result.get("exit_code") is not None and (generic_exit or not result.get("error")):
+            fragments.append(("class:tool.muted", "  （无输出）\n"))
     hint = result.get("guidance") or result.get("next_action")
-    if hint:
+    if hint and (detailed or not generic_exit):
         fragments.extend(_block("提示", hint))
     for notice in _limitations(result, record.name):
         fragments.append(("class:tool.muted", "  " + notice + "\n"))

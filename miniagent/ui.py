@@ -23,7 +23,7 @@ STYLES = {
     'tool.running': 'ansiyellow', 'tool.success': 'ansigreen bold',
     'tool.error': 'ansired bold', 'tool.muted': 'ansibrightblack',
     'tool.command': 'bold', 'diff.add': 'ansigreen', 'diff.remove': 'ansired',
-    'diff.header': 'ansicyan', 'user': 'ansicyan bold', 'notice': 'ansibrightblack',
+    'diff.header': 'ansicyan', 'user': 'bg:#e4e7eb #202428 bold', 'divider': 'ansibrightblack', 'notice': 'ansibrightblack',
     'error': 'ansired', 'heading': 'bold', 'toolbar': 'reverse',
     'path': 'ansicyan', 'md.code': 'ansicyan', 'md.link': 'ansiblue underline',
     'input': 'bg:ansibrightblack ansiwhite', 'input.prompt': 'ansicyan bold',
@@ -97,6 +97,9 @@ class Terminal:
         self.detailed = False
         self.events = []
         self.current_tool = None
+        self._group = 0
+        self._plain_group = None
+        self._fragment_width = None
         self._stream_tools = {}
         self._stream_tool_raw = {}
         self._stream_tool_arguments = {}
@@ -240,6 +243,7 @@ class Terminal:
         self.print(f'! {text}', '31')
 
     def user(self, text):
+        self._plain_group = None
         body = self._safe(text)
         record = TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body))
         self._append(record)
@@ -254,6 +258,7 @@ class Terminal:
 
     def begin_request(self):
         with self._lock:
+            self._group += 1
             self.summary_record = None
             self.request_started = monotonic()
             self._changed()
@@ -365,6 +370,7 @@ class Terminal:
                 parsed = {}
             if record is None:
                 record = ToolRecord(self._safe(name or '工具调用'), self.redact.value(parsed))
+                record.group = self._group
                 record.streaming = True
                 self._stream_tools[index] = record
                 self.events.append(record)
@@ -405,7 +411,7 @@ class Terminal:
         with self._lock:
             index = next((i for i, r in self._stream_tools.items() if call_id and r.call_id == call_id), None)
             if index is None:
-                self.current_tool = ToolRecord(self._safe(name), self.redact.value(arguments))
+                self.current_tool = ToolRecord(self._safe(name), self.redact.value(arguments), group=self._group)
                 self.events.append(self.current_tool)
             else:
                 self.current_tool = self._stream_tools.pop(index)
@@ -419,6 +425,10 @@ class Terminal:
             self._track_job(arguments.get('job_id'))
         self._changed()
         if self.editor is None and (self.detailed or not self.current_tool.compact_hidden):
+            if name not in {'poll_command', 'cancel_command'}:
+                if self._plain_group not in (None, self._group):
+                    self._write([('class:notice', '────────────\n')])
+                self._plain_group = self._group
             self._write(tool_fragments(self.current_tool, detailed=self.detailed))
 
     def _store_tool_result(self, record, result, content=None):
@@ -563,20 +573,27 @@ class Terminal:
         if self.detailed and record.body_tokens is not None:
             yield self._body_count(record)
 
-    def fragments(self, start=0):
+    def fragments(self, start=0, *, width=100):
         with self._lock:
-            if start == 0 and self._fragments_cache is not None:
+            if start == 0 and self._fragments_cache is not None and self._fragment_width == width:
                 return self._fragments_cache
             result = []
+            last_group = None
             for event in self.events[start:]:
                 if isinstance(event, SummaryRecord):
                     result.extend(event.fragments(self.detailed))
                 elif isinstance(event, ToolRecord):
                     if event.compact_hidden and not self.detailed:
                         continue
-                    result.extend(tool_fragments(event, self.detailed))
+                    if event.name not in {'poll_command', 'cancel_command'}:
+                        if last_group not in (None, event.group):
+                            result.append(('class:divider', '────────────\n'))
+                        last_group = event.group
+                    result.extend(tool_fragments(event, self.detailed, width=width))
                     result.append(('', '\n'))
                 else:
+                    if event.style == 'user':
+                        last_group = None
                     result.extend(self._message_fragments(event))
             if self._approval is not None:
                 result.append(('class:tool.running', '\n需要确认的操作：\n'))
@@ -588,6 +605,7 @@ class Terminal:
                     result.append(('class:tool.running', 'A 本会话记住此完整命令及工作目录\n'))
             result = [(style, self._safe(text)) for style, text in result]
             if start == 0:
+                self._fragment_width = width
                 self._fragments_cache = result
             return result
 
@@ -715,6 +733,7 @@ class Terminal:
                 body = self._safe(message['content'])
                 self.events.append(TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body)))
             elif role == 'assistant':
+                self._group += 1
                 summary = message.get('reasoning_summary')
                 if isinstance(summary, str) and summary.strip():
                     record = SummaryRecord(self._safe(summary))
@@ -737,7 +756,7 @@ class Terminal:
                         args = {'raw_arguments': function['arguments']}
                     if not isinstance(args, dict):
                         args = {'arguments': args}
-                    record = ToolRecord(function['name'], self.redact.value(args))
+                    record = ToolRecord(function['name'], self.redact.value(args), group=self._group)
                     records[call['id']] = record
                     self.events.append(record)
             elif role == 'tool' and message.get('tool_call_id') in records:

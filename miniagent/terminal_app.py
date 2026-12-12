@@ -1,5 +1,7 @@
 """One persistent renderer; transcript scrolling never owns keyboard focus."""
 import asyncio
+from bisect import bisect_right
+from heapq import merge
 import threading
 from time import monotonic
 
@@ -19,7 +21,7 @@ from prompt_toolkit.layout.containers import ConditionalContainer, Float, FloatC
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.margins import ScrollbarMargin
 from prompt_toolkit.layout.menus import CompletionsMenu
-from prompt_toolkit.layout.processors import BeforeInput, ConditionalProcessor, PasswordProcessor
+from prompt_toolkit.layout.processors import BeforeInput, ConditionalProcessor, PasswordProcessor, Processor, Transformation
 from prompt_toolkit.layout.screen import Char
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType, MouseModifier
 from prompt_toolkit.styles import Style
@@ -37,6 +39,8 @@ def _expand_transcript_tabs(fragments, tab_width=4):
     column = offset = 0
     for style, text in fragments:
         parts = []
+        if style == 'class:user' and text.startswith('› '):
+            column = -2
         for char in text:
             if char == '\t':
                 count = tab_width - column % tab_width
@@ -49,14 +53,53 @@ def _expand_transcript_tabs(fragments, tab_width=4):
     return expanded, tabs
 
 
-def _copy_transcript_range(text, tabs, start, end):
+class InputTabs(Processor):
+    def apply_transformation(self, ti):
+        if not any('\t' in text for _, text in ti.fragments):
+            return Transformation(ti.fragments)
+        expanded, tabs = _expand_transcript_tabs(ti.fragments)
+        positions = [0]
+        stops = dict(tabs)
+        for _, text in ti.fragments:
+            for _ in text:
+                pos = positions[-1]
+                positions.append(stops.get(pos, pos + 1))
+        return Transformation(expanded, lambda i: positions[min(i, len(positions) - 1)],
+                              lambda i: bisect_right(positions, i) - 1)
+
+
+def _transcript_layout(fragments):
+    """Decorate only the viewport. Prefixes and row fills never enter selection text."""
+    rows, indented, decorations = set(), set(), []
+    padded = []
+    row = offset = 0
+    for style, text in fragments:
+        if style == 'class:user' and text.startswith('› '):
+            padded.append(('class:margin', '\n'))
+        padded.append((style, text))
+    snapshot, tabs = _expand_transcript_tabs(padded)
+    for style, text in snapshot:
+        count = text.count('\n')
+        if style == 'class:user' and text.startswith('› '):
+            rows.update(range(row - 1, row + count))
+            indented.update(range(row + 1, row + count - 1))
+        if style in {'class:divider', 'class:margin'}:
+            decorations.append((offset, offset + len(text)))
+        row += count
+        offset += len(text)
+    return snapshot, tabs, decorations, rows, indented
+
+
+def _copy_transcript_range(text, tabs, start, end, decorations=()):
     parts = []
-    for left, right in tabs:
-        if right > end:
+    for left, right, replacement in merge(
+            ((a, b, '') for a, b in decorations), ((a, b, '\t') for a, b in tabs)):
+        if left >= end:
             break
-        if start <= left:
-            parts.extend([text[start:left], '\t'])
-            start = right
+        if right <= start or (replacement and (left < start or right > end)):
+            continue
+        parts.extend([text[start:max(left, start)], replacement])
+        start = min(right, end)
     parts.append(text[start:end])
     return ''.join(parts)
 
@@ -128,17 +171,18 @@ def build_app(terminal, styles):
                             key_bindings=ConditionalKeyBindings(editing, available),
                             # Mask only the value; adding the label first would
                             # turn the configuration prompt into stars as well.
-                            input_processors=[ConditionalProcessor(PasswordProcessor(), secret),
+                            input_processors=[ConditionalProcessor(PasswordProcessor(), secret), InputTabs(),
                                 BeforeInput(lambda: terminal._safe(
                                     (terminal._request or {}).get('label', '') + ' › '))])
     composer = Window(control, height=Dimension(min=1, max=8), always_hide_cursor=~available,
                       dont_extend_height=True, wrap_lines=True, style='class:input')
+    user_rows, indented = set(), set()
     snapshot = []
     rows = [Point(0, 0)]
     row_starts = [0]
     cached = None
     viewport_width = 1
-    selection = {'start': None, 'end': None, 'dragging': False, 'edge': 0, 'text': '', 'tabs': []}
+    selection = {'start': None, 'end': None, 'dragging': False, 'edge': 0, 'text': '', 'tabs': [], 'decorations': []}
     drag_task = None
 
     def clear_selection():
@@ -148,30 +192,37 @@ def build_app(terminal, styles):
         if selection['start'] is None or selection['end'] is None:
             return ''
         start, end = sorted((selection['start'], selection['end']))
-        return _copy_transcript_range(selection['text'], selection['tabs'], start, end)
+        return _copy_transcript_range(selection['text'], selection['tabs'], start, end, selection['decorations'])
 
     def offset(point):
         lines = selection['text'].split('\n')
         y = min(max(0, point.y), len(lines) - 1)
         return sum(len(line) + 1 for line in lines[:y]) + min(max(0, point.x), len(lines[y]))
 
+    def line_prefix(row, wrap):
+        if viewport_width >= 5 and (row in indented or (wrap and row in user_rows)):
+            return '  '
+        return ''
+
     def content():
         nonlocal snapshot, rows, row_starts, cached
-        fragments = terminal.fragments()
+        nonlocal user_rows, indented
         width = viewport_width
+        fragments = terminal.fragments(width=width)
         if cached is None or cached[0] is not fragments or cached[1] != width:
-            snapshot, selection['tabs'] = _expand_transcript_tabs(fragments)
+            (snapshot, selection['tabs'], selection['decorations'],
+             user_rows, indented) = _transcript_layout(fragments)
             rows = []
             row_starts = []
             for y, line in enumerate(fragment_list_to_text(snapshot).split('\n')):
                 row_starts.append(len(rows))
                 rows.append(Point(0, y))
-                used = 0
+                used = len(line_prefix(y, 0))
                 for x, char in enumerate(line):
                     cells = get_cwidth(Char.display_mappings.get(char, char))
                     if used and used + cells > width:
                         rows.append(Point(x, y))
-                        used = 0
+                        used = len(line_prefix(y, 1))
                     used += cells
             cached = (fragments, width)
         text = fragment_list_to_text(snapshot)
@@ -226,6 +277,14 @@ def build_app(terminal, styles):
             original = mouse_handlers.mouse_handlers[write_position.ypos][write_position.xpos]
             info = self.render_info
 
+            for y, (row, _) in info.visible_line_to_row_col.items():
+                if row in user_rows:
+                    line = screen.data_buffer[write_position.ypos + y]
+                    for x in range(write_position.xpos, write_position.xpos + write_position.width):
+                        cell = line[x]
+                        if cell.char == ' ':
+                            line[x] = Char(' ', 'class:user ' + cell.style)
+
             def handle(mouse_event):
                 release = selection['dragging'] and mouse_event.event_type == MouseEventType.MOUSE_UP
                 if (mouse_event.button != MouseButton.LEFT and not release
@@ -268,7 +327,7 @@ def build_app(terminal, styles):
             self.vertical_scroll_2 = index - row_starts[point.y]
 
     body = TranscriptWindow(TranscriptControl(content, get_cursor_position=anchor,
-                                             show_cursor=False), wrap_lines=True)
+                                             show_cursor=False), wrap_lines=True, get_line_prefix=line_prefix)
 
     def scroll_by(amount):
         info = body.render_info
