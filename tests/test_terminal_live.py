@@ -197,6 +197,54 @@ class LiveTerminalTests(unittest.TestCase):
                 self.assertEqual(main(['-C', directory, '--provider', 'deepseek', '--model', 'model-before',
                                        '--no-save', '--no-update-check']), 0)
 
+    def test_shift_left_withdraws_only_newest_and_preserves_draft(self):
+        with self.terminal() as env:
+            ready, resubmit, submitted = [threading.Event() for _ in range(3)]
+            def rendered(app, text):
+                if app.current_buffer.text == 'B' and env.ui._pending_inputs == ['A']:
+                    ready.set()
+                if env.ui._pending_inputs == ['B']:
+                    submitted.set()
+            self.observe(env.ui, rendered)
+            def keys():
+                self.wait(env.ui._ui_ready)
+                env.pipe.send_text('A\rB\r\x1b[1;2D')
+                self.wait(resubmit)
+                env.pipe.send_text('\r')
+            def work():
+                env.ui.tool('poll_command', {'job_id': 'j'})
+                self.wait(ready)
+                buf = env.ui._input_buffer
+                self.assertEqual(buf.cursor_position, 1)
+                self.assertFalse(env.ui.withdraw_pending_input(buf))
+                self.assertEqual(env.ui.take_pending_inputs(), ['A'])
+                resubmit.set()
+                self.wait(submitted)
+                self.assertEqual(env.ui.take_pending_inputs(), ['B'])
+                self.assertFalse(env.ui.withdraw_pending_input(buf))
+                env.ui.result({'ok': True})
+            env.send(keys)
+            env.ui.run_action(work, allow_input=True)
+
+    def test_withdraw_and_take_are_exclusive(self):
+        from prompt_toolkit.buffer import Buffer
+        ui = Terminal(Redactor(), plain=True)
+        ui._busy = ui._accept_followups = True
+        for _ in range(20):
+            ui._pending_inputs = ['A', 'B']
+            buf = Buffer()
+            taken = []
+            gate = threading.Barrier(2)
+            def take():
+                gate.wait()
+                taken.extend(ui.take_pending_inputs())
+            worker = threading.Thread(target=take)
+            worker.start()
+            gate.wait()
+            ui.withdraw_pending_input(buf)
+            worker.join()
+            self.assertEqual(taken + ([buf.text] if buf.text else []), ['A', 'B'])
+
     def test_running_task_accepts_followups_and_preserves_unsubmitted_draft(self):
         with self.terminal() as env:
             queued = threading.Event()

@@ -618,6 +618,17 @@ class Terminal:
         from .terminal_app import build_app
         return build_app(self, STYLES if self.color else {})
 
+    def withdraw_pending_input(self, buffer):
+        with self._lock:
+            if (not self._busy or not self._accept_followups or self._stopping
+                    or self._approval is not None or self._request is not None
+                    or buffer.text or buffer.complete_state or not self._pending_inputs):
+                return False
+            buffer.insert_text(self._pending_inputs[-1])
+            self._pending_inputs.pop()
+            self._changed()
+            return True
+
     def take_pending_inputs(self):
         with self._lock:
             pending, self._pending_inputs = self._pending_inputs, []

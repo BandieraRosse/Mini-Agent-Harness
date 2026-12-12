@@ -167,6 +167,13 @@ def build_app(terminal, styles):
                     complete_while_typing=reading,
                     multiline=reading, accept_handler=accept,
                     read_only=~available)
+    withdrawable = following & Condition(lambda: bool(terminal._pending_inputs)
+                                         and not buffer.text and not buffer.complete_state)
+
+    @bindings.add('s-left', filter=withdrawable, eager=True)
+    def withdraw(event):
+        terminal.withdraw_pending_input(buffer)
+
     control = BufferControl(buffer=buffer, lexer=terminal._input_lexer(),
                             key_bindings=ConditionalKeyBindings(editing, available),
                             # Mask only the value; adding the label first would
@@ -600,6 +607,8 @@ def build_app(terminal, styles):
                        'Ctrl+C / Esc 取消' if terminal._request and terminal._request['kind'] != 'read' else
                        'Ctrl+C 清空输入' if buffer.text else 'Ctrl+C 退出')
         queued = f' · 已排队 {len(terminal._pending_inputs)} 条' if terminal._pending_inputs else ''
+        if withdrawable():
+            queued += ' · Shift+← 撤回'
         follow_hint = ' · Enter 追加指令' if following() else ''
         return f' {state}{queued}{follow_hint} · {cancel_hint} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
