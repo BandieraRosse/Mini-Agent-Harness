@@ -59,6 +59,72 @@ class AgentTests(unittest.TestCase):
         client = ScriptedClient(responses)
         return Agent(client, self.session, self.tools, [], self.ui, **kwargs)
 
+    def test_responses_preview_reconciles_once_after_validation_and_redacts(self):
+        from miniagent.ui import Terminal
+        ui = self.ui = Terminal(Redactor("test-secret-key"), plain=True)
+        ui.editor = object()
+        agent = self.agent()
+        agent.client.config.uses_responses = True
+        def request(*args, on_text, **kwargs):
+            on_text("preview test-secret-")
+            self.assertIn("preview", ui.stream_record.text)
+            self.assertNotIn("test-secret", ui.stream_record.text)
+            on_text("key")
+            self.assertIn("[REDACTED]", ui.stream_record.text)
+            self.assertEqual(len(self.session.messages), 1)
+            result = completion("confirmed")
+            result['choices'][0]['message']['reasoning_summary'] = 'public'
+            return result
+        agent.client.complete = request
+        self.assertTrue(agent.run("work"))
+        for restored in (False, True):
+            if restored:
+                ui.restore(self.session.messages)
+            shown = "".join(t for _, t in ui.fragments())
+            self.assertNotIn("preview", shown)
+            self.assertEqual(shown.count("confirmed"), 1)
+            self.assertEqual(shown.count("public"), 1)
+            self.assertLess(shown.index("public"), shown.index("confirmed"))
+
+    def test_responses_interruption_removes_provisional_answer_without_tools(self):
+        from miniagent.ui import Terminal
+        for exception in (APIError("EOF"), KeyboardInterrupt()):
+            ui = self.ui = Terminal(Redactor(), plain=True)
+            ui.editor = object()
+            agent = self.agent()
+            agent.client.config.uses_responses = True
+            def request(*args, on_text, on_tool, **kwargs):
+                on_text("provisional")
+                on_tool({"index": 0, "id": "call", "name": "read_file", "arguments": "{}"})
+                raise exception
+            agent.client.complete = request
+            with self.assertRaises(type(exception)):
+                agent.run("work")
+            shown = "".join(t for _, t in ui.fragments())
+            self.assertNotIn("provisional", shown)
+            self.assertIn("已中断", shown)
+            self.assertFalse(ui.streaming)
+            self.assertNotIn("provisional", str(self.session.messages))
+            self.tools.execute.assert_not_called()
+
+    def test_native_pending_job_blocks_preview_and_validated_final(self):
+        from miniagent.ui import Terminal
+        ui = self.ui = Terminal(Redactor(), plain=True)
+        ui.editor = object()
+        agent = self.agent(completion("premature"), completion("verified"))
+        agent.client.config.uses_responses = True
+        agent._completion_blockers = Mock(side_effect=[[{'id': 1}], [{'id': 1}], [], []])
+        original = agent.client.complete
+        def request(*args, on_text, **kwargs):
+            if not agent.client.requests:
+                self.assertIsNone(on_text)
+            return original(*args, on_text=on_text, **kwargs)
+        agent.client.complete = request
+        self.assertTrue(agent.run("work"))
+        shown = "".join(t for _, t in ui.fragments())
+        self.assertNotIn("premature", shown)
+        self.assertEqual(shown.count("verified"), 1)
+
     def test_context_statistics_include_fixed_messages_and_tools(self):
         agent = self.agent(context_tokens=256000)
         agent.fixed = [{'role': 'system', 'content': 'fixed instructions'}]

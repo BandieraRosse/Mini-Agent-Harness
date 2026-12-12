@@ -518,10 +518,12 @@ class Agent:
                 stage = 'model_request'
                 compacted = self.compact()
                 display = MessageDisplay(self.ui.stream, stream_final=not pending_jobs)
+                preview = native_phases and self.ui.editor is not None and not pending_jobs
+                on_text = self.ui.stream if preview else None
                 self.ui.begin_request()
                 response = self.client.complete(
                     self.request_messages(), self.tools.schemas,
-                    on_text=None if native_phases else display.feed,
+                    on_text=on_text if native_phases else display.feed,
                     on_thinking=self.ui.set_thinking,
                     on_summary=self.ui.summary_delta,
                     on_tool=self.ui.tool_stream,
@@ -564,9 +566,14 @@ class Agent:
                     message["completion_deferred"] = True
                 self.session.data["status"] = "running"
                 self.session.append(message)
-                if not calls:
-                    display.finish(message, admitted=not (final and blockers))
+                admitted = not (final and blockers)
+                if preview:
+                    content = message.get("content") or message.get("refusal")
+                    self.ui.reconcile_preview(content if admitted else None)
+                else:
+                    display.finish(message, admitted=admitted)
                     self.ui.end_stream()
+                if not calls:
                     self.ui.usage(response.get("usage") or {})
                     if self.phase_diagnostics and phase is None:
                         diagnostic = {**response.get("phase_diagnostic", {}), "round": number,
@@ -601,8 +608,6 @@ class Agent:
                     if managed_wait and blockers and final:
                         wait_before_request = True
                     continue
-                display.finish(message)
-                self.ui.end_stream()
                 stage = 'tool_execution'
                 dispatch = self.execute_calls(calls)
                 try:
@@ -623,7 +628,10 @@ class Agent:
                 self.ui.finish_summary(interrupted=True)
                 self.ui.end_request()
             self.ui.discard_tool_stream(interrupted=True)
-            self.ui.end_stream()
+            if native_phases and self.ui.editor is not None:
+                self.ui.reconcile_preview(None)
+            else:
+                self.ui.end_stream()
             if stage == 'model_request':
                 self.ui.notice('模型请求已中断。')
             awaiting = self.session.data['status'] == 'awaiting_model'

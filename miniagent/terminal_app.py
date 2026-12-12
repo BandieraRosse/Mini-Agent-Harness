@@ -594,6 +594,8 @@ def build_app(terminal, styles):
             state = '等待审批'
         elif terminal._busy and terminal.thinking:
             state = '模型正在思考'
+        elif terminal._busy and terminal.streaming:
+            state = '正在接收正文'
         elif terminal._busy:
             tool = terminal.current_tool
             state = '正在等待后台任务' if tool and tool.name == 'poll_command' else (

@@ -262,6 +262,7 @@ class Terminal:
             self._group += 1
             self._had_summary = False
             self.summary_record = None
+            self._request_start_index = len(self.events)
             self.request_started = monotonic()
             self._changed()
             self.summary_redactor = StreamRedactor(self.redact)
@@ -285,7 +286,7 @@ class Terminal:
         with self._lock:
             if self.summary_record is None:
                 self.summary_record = SummaryRecord()
-                self.events.append(self.summary_record)
+                self.events.insert(self._request_start_index, self.summary_record)
             self.summary_record.text += self._safe(self.summary_redactor.feed(part))
             self._changed()
 
@@ -297,7 +298,7 @@ class Terminal:
                 if not canonical:
                     return
                 self.summary_record = SummaryRecord()
-                self.events.append(self.summary_record)
+                self.events.insert(self._request_start_index, self.summary_record)
             record = self.summary_record
             if canonical:
                 record.text = self._safe(canonical)
@@ -319,12 +320,32 @@ class Terminal:
                 self.streaming = True
                 self.stream_redactor = StreamRedactor(self.redact)
                 self.stream_record = TextRecord('', markdown=True)
-                self.events.append(self.stream_record)
+                if self._stream_tools:
+                    first = next(i for i, event in enumerate(self.events)
+                                 if isinstance(event, ToolRecord) and event.streaming)
+                    self.events.insert(first, self.stream_record)
+                else:
+                    self.events.append(self.stream_record)
             text = self._safe(self.stream_redactor.feed(fragment))
             self.stream_record.text += text
             self._changed()
         if self.editor is None:
             self._write([('', text)])
+
+    def reconcile_preview(self, content):
+        """Replace the provisional Responses text without flushing partial secrets."""
+        with self._lock:
+            if self.stream_record is not None:
+                if content:
+                    self.stream_record.text = self._safe(content) + '\n\n'
+                    self.stream_record.body_tokens = estimate_tokens(self.stream_record.text[:-2])
+                else:
+                    self.events[:] = [e for e in self.events if e is not self.stream_record]
+                self.streaming, self.stream_redactor, self.stream_record = False, None, None
+                self._changed()
+            elif content:
+                self.stream(content)
+                self.end_stream()
 
     def end_stream(self):
         with self._lock:
@@ -577,6 +598,8 @@ class Terminal:
 
     def _message_fragments(self, record):
         yield from record.render(enhanced=self.editor is not None, live=record is self.stream_record)
+        if record is self.stream_record and self._stream_tools:
+            yield '', '\n\n'
         if self.detailed and record.body_tokens is not None:
             yield self._body_count(record)
 

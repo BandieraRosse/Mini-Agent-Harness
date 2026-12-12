@@ -21,6 +21,30 @@ DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
 
 
 class APITests(unittest.TestCase):
+    def test_responses_ordered_preview_and_authoritative_completion(self):
+        client = ChatClient(Config(max_retries=0), "test-token")
+        events = [
+            {"type": "response.output_text.delta", "output_index": 1, "content_index": 0, "delta": "one"},
+            {"type": "response.output_text.done", "output_index": 1, "content_index": 0, "text": "one"},
+            {"type": "response.output_text.delta", "output_index": 1, "content_index": 1, "delta": "two"},
+            {"type": "response.output_text.done", "output_index": 2, "text": "three"},
+            {"type": "response.output_text.delta", "output_index": 1, "delta": "late"},
+            {"type": "response.completed", "response": {"status": "completed", "output": [
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}
+                for text in ["updated", "three"]]}}]
+        def request():
+            data = "".join(f"data: {json.dumps(item)}\n\n" for item in events).encode()
+            with patch.object(client._opener, "open", return_value=io.BytesIO(data)):
+                return client.complete([], on_text=parts.append)
+        parts = []
+        message = request()["choices"][0]["message"]
+        self.assertEqual("".join(parts), "onetwo\n\nthree")
+        self.assertEqual(message["content"], "updated\n\nthree")
+        for index in (-1, False, "1"):
+            events[0]["content_index"] = index
+            with self.assertRaises(APIError):
+                request()
+
     def test_deepseek_activity_stops_at_text_or_tool_without_exposing_reasoning(self):
         for model in ("deepseek-flash", "deepseek-v4-pro"):
             for signal in ({"type": "response.output_text.delta", "delta": "answer"},

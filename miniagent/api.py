@@ -576,6 +576,8 @@ class ChatClient:
         thinking = False
         previews = {}
         summary_parts = {}
+        text_key = None
+        preview_enabled = on_text is not None
         terminal = ("response.completed", "response.incomplete", "response.failed", "error")
         for event in _events(response, "a Responses terminal event", terminal_events=terminal):
             self.check_cancelled()
@@ -652,12 +654,24 @@ class ChatClient:
                     preview["arguments"] += chunk["delta"]
                     if on_tool:
                         on_tool(preview.copy())
-            if kind == "response.output_text.delta":
-                delta = chunk.get("delta")
-                if not isinstance(delta, str):
-                    raise APIError("Responses API stream contains invalid text")
-                if on_text:
-                    on_text(delta)
+            if kind in ("response.output_text.delta", "response.output_text.done"):
+                key = (chunk.get("output_index", 0), chunk.get("content_index", 0))
+                done = kind.endswith(".done")
+                part = chunk.get("text" if done else "delta")
+                if not isinstance(part, str) or any(type(i) is not int or i < 0 for i in key):
+                    raise APIError("Responses API stream contains invalid text or index")
+                progress["generated"] = True
+                # Append only ordered parts. On interleaving, wait for the authoritative
+                # completed output instead of appending an earlier item out of order.
+                if text_key is not None and key < text_key:
+                    preview_enabled = False
+                if not preview_enabled or not part:
+                    continue
+                if done and key == text_key:
+                    continue
+                separator = "\n\n" if text_key and text_key[0] != key[0] else ""
+                text_key = key
+                on_text(separator + part)
         raise AssertionError("SSE parser returned without a Responses terminal event")
 
     def _stream(self, response: Any, on_text: Callable[[str], None] | None,
