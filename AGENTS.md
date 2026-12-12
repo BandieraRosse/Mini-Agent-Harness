@@ -16,6 +16,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 | --- | --- | --- |
 | 理解 Agent 循环、上下文、会话和恢复 | [架构](docs/architecture.md) | `miniagent/context.py`、`core.py`、`messages.py`、`budget.py`、`api.py`、`sessions.py` |
 | 配置模型、API key、启动与排错 | [使用指南](docs/usage.md)、[Gemini 接入运维记录](docs/gemini-integration-runbook.md) | `miniagent/config.py`、`settings.py`、`cli.py`、`api.py` |
+| Skill 发现、选择和读取 | [使用指南](docs/usage.md#agent-skills)、[架构](docs/architecture.md) | `miniagent/skills.py`、`core.py`、`tools.py` |
 | 文件工具、补丁、命令和后台任务 | [工具参考](docs/tools.md) | `miniagent/tools.py`、`processes.py`、`security.py` |
 | 终端显示、输入、快捷键和审批 | [终端交互](docs/terminal.md) | `miniagent/ui.py`、`terminal_app.py`、`input.py`、`presentation.py` |
 | 构建、分发、安装和升级 | [分发与安装](docs/distribution.md) | `scripts/`、`pyproject.toml` |
@@ -23,7 +24,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 
 ## 开发约定
 
-- Python 3.10+；核心优先使用标准库，终端直接依赖 `prompt-toolkit`。新增依赖或抽象需改善可靠性、效率或维护成本，保持安装和分发轻量。
+- Python 3.10+；核心优先使用标准库，终端直接依赖 `prompt-toolkit`，Skill 元数据由 `ruamel.yaml` 解析。新增依赖或抽象需改善可靠性、效率或维护成本，保持安装和分发轻量。
 - `miniagent/` 是实现，`agent.py` 是兼容入口，`tests/` 是自动验证，`docs/` 是专题说明。
 - 保持工具调用与 `tool_call_id` 对应的结果完整；恢复会话不能重放历史命令。新增工具同步维护 schema、参数校验、分派和相关测试。
 - 优先使用显式消息阶段和回合控制信号。缺少阶段时，协议正常完成且具有有效正文的回复可以进入收尾检查。不能仅凭没有 tool call 判定结束。必需后台任务的终态必须先返回给模型。所有模型默认共用 256k token 估算窗口。

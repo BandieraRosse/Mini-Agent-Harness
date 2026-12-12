@@ -18,7 +18,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEPENDENCIES = {"prompt_toolkit": "3.0.53", "wcwidth": "0.9.1"}
+DEPENDENCIES = {"prompt_toolkit": "3.0.53", "wcwidth": "0.9.1", "ruamel_yaml": "0.19.1"}
 PYTHON_MIN = "3.10"
 MAX_WHEEL = 8 * 1024 * 1024
 MAX_UNPACKED = 32 * 1024 * 1024
@@ -93,6 +93,7 @@ def _wheel(name, version, wheel_dir):
 def _wheel_files(data, name, version):
     """Validate before unpacking; never extract a wheel onto the build machine."""
     dist_info = f"{name}-{version}.dist-info"
+    package = ("ruamel", "yaml") if name == "ruamel_yaml" else (name,)
     result = {}
     total = 0
     with zipfile.ZipFile(io.BytesIO(data)) as wheel:
@@ -106,7 +107,8 @@ def _wheel_files(data, name, version):
                     or "\\" in info.filename or ":" in info.filename
                     or any(ord(char) < 32 for char in info.filename)
                     or any(part in {".", "..", ""} for part in info.filename.rstrip("/").split("/"))
-                    or parts[0] not in {name, dist_info}):
+                    or (parts[0] != dist_info and parts[:len(package)] != package
+                        and not (info.is_dir() and package[:len(parts)] == parts))):
                 raise ValueError(f"Unsafe or unexpected wheel path: {info.filename}")
             mode = info.external_attr >> 16
             if mode and stat.S_IFMT(mode) not in {0, stat.S_IFREG, stat.S_IFDIR}:
@@ -119,7 +121,7 @@ def _wheel_files(data, name, version):
                 ".pyc", ".pyo", ".so", ".pyd", ".dll", ".dylib", ".exe", ".pth"
             }:
                 raise ValueError(f"Wheel contains nonportable code: {info.filename}")
-            if parts[0] == name and path.suffix not in {".py", ".pyi"} and path.name != "py.typed":
+            if parts[:len(package)] == package and path.suffix not in {".py", ".pyi"} and path.name != "py.typed":
                 raise ValueError(f"Unexpected dependency package file: {info.filename}")
             total += info.file_size
             if info.file_size > MAX_FILE or total > MAX_UNPACKED:
@@ -202,7 +204,7 @@ def build_release(output, wheel_dir=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "dist" / "releases")
-    parser.add_argument("--wheel-dir", type=Path, help="Offline directory of the two pinned py3-none-any wheels")
+    parser.add_argument("--wheel-dir", type=Path, help="Offline directory of the pinned py3-none-any wheels")
     args = parser.parse_args(argv)
     try:
         manifest = build_release(args.output, args.wheel_dir)

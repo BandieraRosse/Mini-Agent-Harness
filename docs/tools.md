@@ -23,6 +23,7 @@
 
 | 工具及参数 | 行为与继续读取方式 |
 | --- | --- |
+| `read_skill(name, path="SKILL.md", offset=0)` | 只读工具，按当前任务目录检查名称，返回正文或 `references/`、`scripts/`、`assets/` 内 UTF-8 文本。单份最多 64 KB，每页 8000 字符，按 `truncated` 和 `next_offset` 续读。不跟随符号链接。 |
 | `list_directory(path=".", offset=0, limit=100)` | 列出目录，目录优先。`entries` 含 `path`、`type`；用 `next_offset` 翻页。 |
 | `find_files(pattern="*", path=".", offset=0, limit=100)` | 对工作区相对路径做 glob 匹配，无斜杠的模式匹配文件名。`**` 可匹配零级或多级目录，`*?[]` 不跨目录；返回 `files`，用 `next_offset` 翻页。 |
 | `search_text(query 或 queries, path=".", case_sensitive=true, offset=0, limit=100, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次。 |

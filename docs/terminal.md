@@ -9,6 +9,8 @@ python -m pip install -e .
 python agent.py
 ```
 
+输入 `/skills` 列出 [Agent Skills](usage.md#agent-skills)。增强终端在任务开头输入 `$`、`$global:` 或 `$workspace:` 后可按 Tab 补全。
+
 ## 回复样式与工具记录
 
 API 网络读取在等待 socket 就绪时每 100 毫秒检查取消，避免 Windows 上 `shutdown` 后等待仍未唤醒。该检查不缩短配置的网络读取超时；TLS 已解密的缓冲数据可直接读取。DNS、连接和 TLS 握手仍受原有超时限制。

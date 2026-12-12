@@ -1,4 +1,6 @@
 import importlib.util
+from pathlib import Path
+import tempfile
 import unittest
 
 from miniagent.input import COMMANDS, grapheme_boundaries, help_text, previous_word_start
@@ -40,7 +42,7 @@ class EnhancedInputTests(unittest.TestCase):
         from miniagent.input import SlashCompleter
         return list(SlashCompleter(**kwargs).get_completions(Document(text), CompleteEvent()))
 
-    def read(self, keys, choices=None):
+    def read(self, keys, choices=None, **kwargs):
         from prompt_toolkit import PromptSession
         from prompt_toolkit.input import create_pipe_input
         from prompt_toolkit.key_binding import KeyBindings
@@ -48,7 +50,7 @@ class EnhancedInputTests(unittest.TestCase):
         from miniagent.input import SlashCompleter, register_completion_bindings, register_editing_bindings
 
         bindings = KeyBindings()
-        completer = SlashCompleter(choices)
+        completer = SlashCompleter(choices, **kwargs)
         register_editing_bindings(bindings)
         register_completion_bindings(bindings, completer)
 
@@ -78,6 +80,43 @@ class EnhancedInputTests(unittest.TestCase):
         self.assertEqual([choice.text for choice in self.choices("/resume l")], ["latest"])
         models = {"model": lambda: ("deepseek-chat", "deepseek-reasoner")}
         self.assertEqual([choice.text for choice in self.choices("/model deepseek-r", choices=models)], ["deepseek-reasoner"])
+
+    def test_skill_completion_uses_the_requested_scope(self):
+        from miniagent.skills import SkillLibrary
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        workspace = Path(temporary.name)
+        from unittest.mock import patch
+        for base in (workspace, workspace / "profile"):
+            directory = base / ".agents/skills/document-review"
+            directory.mkdir(parents=True)
+            (directory / "SKILL.md").write_text("---\nname: document-review\ndescription: 审阅文档\n---\nReview", encoding="utf-8")
+        with patch("pathlib.Path.home", return_value=workspace / "profile"):
+            library = SkillLibrary(workspace)
+
+        def choices(text):
+            return self.choices(text, skill_choices=library.list)
+
+        bare, = choices("$doc")
+        self.assertEqual(bare.text, "document-review")
+        self.assertIn("工作区", bare.display_meta_text)
+        scoped, = choices("$global:doc")
+        self.assertEqual(scoped.text, "global:document-review")
+        self.assertEqual(scoped.start_position, -len("global:doc"))
+        self.assertIn("全局", scoped.display_meta_text)
+        self.assertIn("document-review", [item.text for item in choices("$")])
+        for text in ("请查看 $doc", "$doc 请查看", "$doc\n请查看", "$other:doc"):
+            with self.subTest(text=text):
+                self.assertEqual(choices(text), [])
+
+    def test_tab_completes_skill_name_and_leaves_room_for_the_prompt(self):
+        def skill_choices(scope):
+            return [("document-review", "审阅文档", (), "global")]
+
+        self.assertEqual(self.read("$global:doc\t请检查样例。\r", skill_choices=skill_choices),
+                         "$global:document-review 请检查样例。")
+        self.assertEqual(self.read("$global:doc\r", skill_choices=skill_choices), "$global:doc")
 
     def test_no_completion_inside_prompts_or_multiline_paste(self):
         for text in ("hello /mo", "/tmp/file", "first\n/mo", "/model\nhello", "/ model", "/model two args"):

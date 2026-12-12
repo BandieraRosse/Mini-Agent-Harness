@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
-分发端和使用端均只要求 **Python 3.10+ 标准安装**。使用端无需 Git、pip、虚拟环境或编译器。发布包附带纯 Python 的 `prompt-toolkit`、`wcwidth` 及其许可证，保留完整终端交互。
+分发端和使用端均只要求 **Python 3.10+ 标准安装**。使用端无需 Git、pip、虚拟环境或编译器。发布包附带纯 Python 的 `prompt-toolkit`、`wcwidth`、`ruamel.yaml` 及其许可证，保留完整终端交互。
 
 
 ## 1. 启动分发服务
@@ -13,7 +13,7 @@
 python3 scripts/distribute.py --build --bind 0.0.0.0 --port 8765
 ```
 
-第一次构建需要访问 PyPI，下载固定版本的两个纯 Python wheel 并校验 SHA-256；不调用 pip、不安装到系统环境。依赖缓存在项目的 `dist/wheels/`，后续 `--build` 校验本地摘要后直接复用，不再联网。缺失、损坏或不完整的缓存会重新下载；依赖版本变化只下载缺少的新版本。构建时显示下载、缓存命中及完成进度。构建后发布文件位于 `dist/releases/`。服务默认监听 `127.0.0.1`，上面的 `--bind 0.0.0.0` 用于让其他机器访问。
+第一次构建需要访问 PyPI，下载固定版本的三个纯 Python wheel 并校验 SHA-256；不调用 pip、不安装到系统环境。依赖缓存在项目的 `dist/wheels/`，后续 `--build` 校验本地摘要后直接复用，不再联网。缺失、损坏或不完整的缓存会重新下载；依赖版本变化只下载缺少的新版本。构建时显示下载、缓存命中及完成进度。构建后发布文件位于 `dist/releases/`。服务默认监听 `127.0.0.1`，上面的 `--bind 0.0.0.0` 用于让其他机器访问。
 
 以后启动已有发布包，不需要访问 PyPI：
 
@@ -189,16 +189,17 @@ python3 scripts/build_release.py
 
 运行中的分发服务会读取新的 manifest，无需重启。客户端重新执行同一条安装命令即可升级；程序放到新的版本目录，最后替换启动命令。下载、校验或解包失败时旧命令保留；不会覆盖同名的非 MiniAgent 命令。旧版本目录保留，已运行的会话不受启动命令切换影响。
 
-构建步骤仅打包源码白名单与两个依赖，版本来自 `miniagent/__init__.py`。`manifest.json` 记录版本、最低 Python 版本、文件名、大小和 SHA-256。发布包不包含本地 `.venv` 或操作系统相关的原生扩展。
+构建步骤仅打包源码白名单与三个依赖，版本来自 `miniagent/__init__.py`。`manifest.json` 记录版本、最低 Python 版本、文件名、大小和 SHA-256。发布包不包含本地 `.venv` 或操作系统相关的原生扩展。
 
 ## 5. 离线构建或安装
 
 若 `dist/wheels/` 已有完整缓存，可直接按通常方式使用 `--build`，无需指定 `--wheel-dir`。后者用于明确指定外部 wheel 目录，不会联网下载或写入默认缓存。
 
-没有缓存且分发机器无外网时，预先提供下面两份 wheel：
+没有缓存且分发机器无外网时，预先提供下面三份 wheel：
 
 - `prompt_toolkit-3.0.53-py3-none-any.whl`
 - `wcwidth-0.9.1-py3-none-any.whl`
+- `ruamel_yaml-0.19.1-py3-none-any.whl`
 
 ```bash
 python3 scripts/distribute.py --build --wheel-dir /path/to/wheels --bind 0.0.0.0

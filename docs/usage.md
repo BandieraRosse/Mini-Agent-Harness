@@ -73,6 +73,27 @@ API key 隐藏输入后可选「保存到用户目录」或「仅本次运行使
 
 密钥按来源和接口地址隔离，更换地址不会复用旧 key。官方地址的旧 `.deepseek_api_key`、`.openai_api_key` 首次读取时复制到用户目录，不覆盖已有 key。旧 `custom` 配置迁移为 GPT 来源，仅导入接口完全匹配的旧 custom key；旧 ChatGPT 登录来源回退到 DeepSeek，旧 OAuth 文件不读取、不自动删除。无 TTY 时需事先准备对应的一行密钥文件；一次任务的隐藏输入不会自动保存。不读取环境变量，不提供 `--api-key` 参数。
 
+## Agent Skills
+
+把可信的 Skill 目录放在工作区的 `.agents/skills/` 或个人的 `~/.agents/skills/`。启动时扫描两处的直接子目录，修改元数据后重启。个人目录可能与其他 Agent 共享。示例文件 `.agents/skills/review-notes/SKILL.md` 如下。
+
+```markdown
+---
+name: review-notes
+description: 检查会议纪要中每项决定的负责人和截止日期。
+---
+
+逐项列出缺少负责人或日期的决定，并引用对应段落。
+```
+
+名称须与目录名一致，使用小写英文字母、数字和分段连字符。运行 `miniagent --list-skills` 无需密钥。交互中输入 `/skills` 查看来源。任务开头可以连续指定多个名称，默认工作区同名项优先。也可用 `$global:review-notes` 或 `$workspace:review-notes` 指定来源。
+
+```bash
+miniagent -C . --read-only -p '$review-notes 检查 notes.md'
+```
+
+默认将可自动使用的名称和描述发给模型，由模型判断任务是否需要 Skill。用 `--no-auto-skills` 限制为只提供显式点名的条目。单个 Skill 可在 `agents/openai.yaml` 设置 `policy.allow_implicit_invocation` 为 `false`。此设置控制 Skill 目录和读取工具，不限制普通工作区文件工具。模型读取的正文和参考资料会进入工具历史。请勿在其中放入密钥。
+
 ## 交互命令
 
 | 命令 | 行为 |

@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
-MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维护成本。当前使用同步的模型/工具调度循环，命令由进程管理器独立运行并可自动让出控制。核心不依赖 SDK、数据库或服务进程。Python 3.10+；终端使用一个直接依赖 `prompt-toolkit`，普通输出仍可使用 `--plain`。
+MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维护成本。当前使用同步的模型/工具调度循环，命令由进程管理器独立运行并可自动让出控制。核心不依赖 SDK、数据库或服务进程。Python 3.10+；终端使用 `prompt-toolkit`，Skill 使用 `ruamel.yaml`，普通输出仍可使用 `--plain`。
 
 仓库根目录放项目说明、安装配置、`tests/` 和 `docs/`；`miniagent/` 是同一个项目的 Python 源码包，支持 `python -m miniagent` 以及安装后的 `miniagent` 命令。实际被操作的项目由 `-C` 指定，它的 `AGENTS.md` 和 `.miniagent/sessions/` 都属于该目标目录，与程序安装位置无关。
 
@@ -18,6 +18,7 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 | `miniagent/config.py` | provider/model/endpoint 校验、用户配置和独立密钥文件 |
 | `miniagent/settings.py` | API 来源选择、OpenAI 兼容 API 地址和密钥保存选择 |
 | `miniagent/api.py` | 标准库 HTTP、SSE 组装、重试和协议完整性 |
+| `miniagent/skills.py` | 本地 Skill 发现、调用策略和按需读取 |
 | `miniagent/context.py`、`instructions.md` | 运行环境和项目指令 |
 | `miniagent/core.py` | 多轮执行、完成门槛、只读并行调度、上下文压缩 |
 | `miniagent/messages.py`、`budget.py` | 消息阶段与展示、256k 预算和结果分页 |
@@ -30,6 +31,12 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 工具定义与参数校验放在同一个模块，避免旧版 `tools.json` 与实现失配。`agent.py` 保留启动兼容。旧版根目录 `api.py/context.py/tools.py/INSTRUCTIONS.md` 已迁入包；旧 `log/` 不迁移、不覆盖，当前保存 JSON 检查点与 JSONL 会话增量。
 
 增强终端由专用线程运行一个持续存在的全屏应用，主线程保持同步 Agent 循环。输入、执行、审批、设置与菜单复用同一个界面，记录区不接收焦点，光标只在正在编辑的输入框显示。PgUp/PgDn 操作记录视口，与输入光标和草稿分开；Ctrl+T 只改变显示方式。输入和审批通过 Event 返回主线程，Ctrl+C 设置取消事件并中断网络读取或命令。任务运行时提交的补充输入进入受锁保护的内存队列；Agent 在请求前取出并按序追加和持久化，工具调用组执行期间不插入用户消息。最终答复后再次检查队列，有补充则继续请求；收尾时才到达的输入留给下一次交互读取。取消或轮次上限不丢弃尚未取出的队列；退出程序不保存队列。审批和设置输入不进入任务队列。界面关闭时唤醒待输入请求并取消当前任务；CLI 最终停止进程、退出界面并等待终端线程结束。未增加多 Agent 或插件等功能。设计来源与边界见 [终端交互](terminal.md)。
+
+## Skill 加载
+
+[Agent Skills](usage.md#agent-skills) 只读发现两级目录。启动时读取 YAML 头与可选策略，自动目录按名称和描述估算约 8000 字符，超出部分仍可显式指定。任务开头及追加输入开头的 `$名称` 记录在当前回合，暂停和恢复保留选择，新任务重新选择。目录作为独立系统消息计入请求预算。模型通过 `read_skill` 按需获取正文和引用文本，历史沿用普通工具归档、压缩与恢复。脚本仍须通过现有命令审批流程。
+
+YAML 头解析、终端补全、依赖打包和相关测试改编自 [ILsoMachine 的 Mini-Agent-Harness 分支](https://github.com/ILsoMachine/Mini-Agent-Harness/tree/824cb32728682222d1bd9d83f744df968a5c697d)。主线采用模型选择和按回合管理的显式调用，不使用短语匹配。
 
 ## 指令与工具说明
 

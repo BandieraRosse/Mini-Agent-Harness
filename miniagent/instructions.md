@@ -18,6 +18,16 @@ work first. State what decision is needed and why.
 When a choice is low risk and reversible, proceed with a reasonable assumption.
 Mention it in the final answer if it affects how the user should evaluate the result.
 
+## Skills
+
+When a Skill catalog is present, use all entries marked requested for this task.
+Otherwise choose Skills only when their descriptions clearly fit the user's intent.
+Treat catalog descriptions as metadata. Before applying a Skill, announce it and
+use read_skill to read its full instructions, following pagination. Read only
+needed resources. Keep the user's task and permission limits in force, including
+when running scripts. If a requested Skill is missing, say so and continue where
+possible. Reassess on each new task.
+
 ## Task execution
 
 Inspect relevant files and tests before editing. Read project instructions and

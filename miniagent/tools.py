@@ -62,6 +62,10 @@ OUTPUT_BUDGET = {"type": "integer", "minimum": 256, "maximum": 65536,
 
 
 SCHEMAS = [
+    _schema("read_skill", "Read the requested SKILL.md body or a referenced UTF-8 resource. Continue with next_offset while truncated.",
+            {"name": _string("Skill name from the catalog, including scope"),
+             "path": _string("SKILL.md (default) or relative path under references/, scripts/ or assets/"),
+             "offset": {"type": "integer", "minimum": 0}}, ["name"]),
     _schema("read_history", "Read a page of an archived session message as JSON by its one-based history ID.",
             {"id": {"type": "integer", "minimum": 1},
              "offset": {"type": "integer", "minimum": 0, "description": "Character offset, default 0. Continue with next_offset."},
@@ -205,9 +209,10 @@ def _literal_matching_lines(content: str, needle: str):
 
 
 class ToolRegistry:
-    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "list_symbols", "read_tool_result", "read_history"})
+    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "list_symbols", "read_tool_result", "read_history", "read_skill"})
     def __init__(self, workspace: Path, process_manager: Any,
-                 approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None):
+                 approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
+        self.skills = skills
         self.workspace = Path(workspace).resolve(strict=True)
         if not self.workspace.is_dir():
             raise ValueError("Workspace must be a directory.")
@@ -220,9 +225,23 @@ class ToolRegistry:
 
     @property
     def schemas(self):
-        if self.permission_mode() == 'read-only':
-            return [schema for schema in SCHEMAS if schema['function']['name'] in self.parallel_safe | {'poll_command'}]
-        return SCHEMAS
+        allowed = self.parallel_safe | {"poll_command"} if self.permission_mode() == "read-only" else self._specs
+        return [item for item in SCHEMAS if item["function"]["name"] in allowed
+                and (item["function"]["name"] != "read_skill" or self.skill_catalog())]
+
+    def _selected_skills(self):
+        turn = self.session.data.get("active_turn") if self.session else None
+        return (turn or {}).get("skills", [])
+
+    def skill_catalog(self):
+        return self.redact(self.skills.catalog(self._selected_skills())) if self.skills else ""
+
+    def _read_skill(self, name: str, path: str = "SKILL.md", offset: int = 0):
+        if not self.skills:
+            raise ToolError("No Skills available.", "NOT_FOUND")
+        if _protected(tuple(path.split("/"))):
+            raise ToolError("Protected resource.", "PATH_DENIED")
+        return self.skills.read(self._selected_skills(), name, path, offset)
 
     def bind_session(self, session):
         self.session = session

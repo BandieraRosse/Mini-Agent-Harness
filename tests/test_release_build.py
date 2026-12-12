@@ -19,8 +19,9 @@ from scripts import build_release as release
 
 def wheel_bytes(name, version, extra=None, *, pure=True):
     metadata = f"{name}-{version}.dist-info"
+    package = "ruamel/yaml" if name == "ruamel_yaml" else name
     files = {
-        f"{name}/__init__.py": b"# Pure Python test dependency.\n",
+        f"{package}/__init__.py": b"# Pure Python test dependency.\n",
         f"{metadata}/METADATA": f"Name: {name}\nVersion: {version}\n".encode(),
         f"{metadata}/WHEEL": (f"Wheel-Version: 1.0\nRoot-Is-Purelib: {str(pure).lower()}\n"
                                 "Tag: py3-none-any\n").encode(),
@@ -78,7 +79,7 @@ class ReleaseBuildTests(unittest.TestCase):
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             names = archive.getnames()
             for name in ("agent.py", "miniagent/instructions.md", "miniagent/_installer.py", "prompt_toolkit/__init__.py",
-                         "wcwidth/__init__.py", "wcwidth-0.9.1.dist-info/licenses/LICENSE"):
+                         "ruamel/yaml/__init__.py", "wcwidth/__init__.py", "wcwidth-0.9.1.dist-info/licenses/LICENSE"):
                 self.assertIn(prefix + name, names)
             for info in archive.getmembers():
                 self.assertTrue(info.isfile())
@@ -140,7 +141,7 @@ class ReleaseBuildTests(unittest.TestCase):
             responses.extend([json.dumps({"urls": [item]}).encode(), data])
         with patch.object(release, "_fetch", side_effect=responses) as fetch:
             first = release.build_release(self.root / "first")
-            self.assertEqual(fetch.call_count, 4)
+            self.assertEqual(fetch.call_count, 2 * len(release.DEPENDENCIES))
         with patch.object(release, "_fetch", side_effect=AssertionError("Network must not be used")):
             self.assertEqual(first, release.build_release(self.root / "second"))
 

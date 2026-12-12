@@ -18,6 +18,7 @@ from .budget import CONTEXT_TOKENS
 from .processes import ProcessManager
 from .security import Redactor
 from .sessions import Session
+from .skills import SkillLibrary
 from .tools import ToolRegistry
 from .ui import HELP, Terminal
 
@@ -45,6 +46,8 @@ def parser():
     permissions.add_argument("--trust", action="store_true", help="Approve commands and edits for this invocation")
     permissions.add_argument("--ask", action="store_true", help="Ask before each command and file edit (default: trust)")
     permissions.add_argument("--read-only", action="store_true", help="Allow inspection tools only; disable edits and shell commands")
+    result.add_argument("--no-auto-skills", action="store_true", help="Only offer Skills explicitly named with $")
+    result.add_argument("--list-skills", action="store_true", help="List available Skills and exit")
     result.add_argument("--no-save", action="store_true", help="Keep this session only in memory")
     result.add_argument("--resume", nargs="?", const="latest", metavar="ID")
     result.add_argument("--list-sessions", action="store_true")
@@ -80,6 +83,21 @@ def main(argv=None):
     ui = Terminal(Redactor(), approval="read-only" if args.read_only else "ask" if args.ask else "trust", plain=args.plain)
     ui.detailed = args.verbose
     try:
+        skills = SkillLibrary(workspace, auto=not args.no_auto_skills)
+
+        def show_skills():
+            for scope in ("workspace", "global"):
+                for name, description, implicit, source in skills.list(scope):
+                    flag = "" if implicit and skills.auto else " [仅显式]"
+                    ui.print(f"${source}:{name}{flag}  {description}")
+            if not skills.entries:
+                ui.print("没有发现可用的 Skill。")
+
+        for entry in skills.errors:
+            ui.notice(f"跳过无法读取或格式无效的 Skill {entry}")
+        if args.list_skills:
+            show_skills()
+            return 0
         preferences = Preferences()
         config = preferences.config(provider=args.provider, model=args.model, base_url=args.base_url, timeout=args.timeout)
         session = Session(workspace, config.provider, config.model, save=not args.no_save)
@@ -121,10 +139,11 @@ def main(argv=None):
         client = make_client(config)
         known_models = default_models(config)
         if ui.completer is not None:
+            ui.completer.skill_choices = skills.list
             ui.completer.choices["model"] = lambda: known_models
             ui.completer.choices["resume"] = lambda: ["latest", *[item["id"] for item in session.list_saved()[:30]]]
         processes = ProcessManager(workspace, ui.approve, redact, secrets=(key,))
-        registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval)
+        registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval, skills=skills)
         if args.resume:
             session.load(args.resume)
             session.data.update(provider=config.provider, model=config.model)
@@ -198,6 +217,9 @@ def main(argv=None):
                 if prompt.startswith("/"):
                     parts = prompt.split(maxsplit=1)
                     command, argument = parts[0], parts[1].strip() if len(parts) == 2 else ""
+                    if command == "/skills":
+                        show_skills()
+                        continue
                     if command in {"/exit", "/quit"}:
                         session.save()
                         break

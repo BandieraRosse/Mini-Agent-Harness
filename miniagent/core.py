@@ -108,13 +108,18 @@ class Agent:
                 preview_count = self._preview_count(self.session.data["context_preview_until"],
                                                     self.session.data["context_start"])
         preview_count = preview_count or 0
-        messages = [*self.fixed, *self._model_history(active, preview_count)]
+        fixed = list(self.fixed)
+        if getattr(self.tools, "skills", None):
+            catalog = self.tools.skill_catalog()
+            if catalog:
+                fixed.append({"role": "system", "content": "Available Skills (metadata only): " + catalog})
+        messages = [*fixed, *self._model_history(active, preview_count)]
         if not fit or self._request_size(messages) <= self.input_budget:
             return messages
         # Full observations stay in the archive. Bound the batch as a whole,
         # retaining call pairing and a reference for on-demand result reads.
         for limit in (16000, 8000, 4000, 2000, 1000, 512):
-            bounded = [*self.fixed, *self._model_history(active, preview_count, limit)]
+            bounded = [*fixed, *self._model_history(active, preview_count, limit)]
             if self._request_size(bounded) <= self.input_budget:
                 return bounded
         return bounded
@@ -384,7 +389,7 @@ class Agent:
                                      'Address the new input as its own request.'})
         elif data['status'] not in RESUMABLE and paused:
             turn = paused[-1]
-            data.update(active_turn={'jobs': turn['jobs'], 'start': turn.get('start', 0)},
+            data.update(active_turn={k: v for k, v in turn.items() if k != 'status'},
                         paused_turns=paused[:-1], status=turn['status'])
             original = next((message['content'] for message in self.session.messages[turn.get('start', 0):]
                              if message['role'] == 'user' and
@@ -458,14 +463,22 @@ class Agent:
                 manager.followup_pending = None
             self.ui.work_summary(time.monotonic() - started)
 
+    def _append_user(self, prompt):
+        self.ui.user(prompt)
+        if skills := getattr(self.tools, "skills", None):
+            turn = self.session.data["active_turn"]
+            for key in skills.mentions(prompt):
+                if key not in turn.setdefault("skills", []):
+                    turn["skills"].append(key)
+        self.session.append({"role": "user", "content": prompt})
+
     def _append_pending_inputs(self):
         take = getattr(self.ui, 'take_pending_inputs', None)
         pending = take() if take is not None else []
         if self.session.data.get('active_turn', {}).get('jobs'):
             pending = [prompt for prompt in pending if prompt.strip() != '继续']
         for prompt in pending:
-            self.ui.user(prompt)
-            self.session.append({'role': 'user', 'content': prompt})
+            self._append_user(prompt)
         return bool(pending)
 
     def _run(self, prompt, *, managed_wait=False):
@@ -477,8 +490,7 @@ class Agent:
         if self.session.data['status'] != 'awaiting_model':
             self.session.data['status'] = 'running'
         if prompt is not None:
-            self.ui.user(prompt)
-            self.session.append({"role": "user", "content": prompt})
+            self._append_user(prompt)
         commentary_rounds = 0
         native_phases = getattr(self.client.config, "uses_responses", False)
         stage = 'waiting_jobs'

@@ -1,6 +1,6 @@
 ﻿# MiniAgent
 
-面向本地和远程 SSH 的轻量终端编程 Agent。Python 3.10+，使用一个直接依赖 `prompt-toolkit` 提供终端交互；仅提供 DeepSeek API 和指定 URL + API key 的 GPT API 两种来源。
+面向本地和远程 SSH 的轻量终端编程 Agent。Python 3.10+，使用 `prompt-toolkit` 提供终端交互，使用 `ruamel.yaml` 解析 Skill 元数据；仅提供 DeepSeek API 和指定 URL + API key 的 GPT API 两种来源。
 
 定位是方便日常使用的编程工具，以可靠执行、工具调用效率和清晰交互为重点，参考 Codex 逐步完善核心功能。官方 DeepSeek 的 Flash、V4 Pro 和默认中转的 GPT Luna 使用 Responses，其他 OpenAI 兼容模型默认使用 Chat Completions，两种协议共用工具执行逻辑。
 
@@ -81,6 +81,8 @@ curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh
 完成后新开 Termux 会话，运行 `miniagent`。剪贴板还需安装与 Termux 同一渠道的 Termux:API Android 应用。完整步骤见 [Android / Termux](docs/distribution.md#android--termux)。手机真机验证仍待执行；不要求锁屏后持续运行。
 
 ## 能做什么
+
+通过 [Agent Skills](docs/usage.md#agent-skills) 加载项目或个人工作流程。运行 `miniagent --list-skills` 查看，任务开头用 `$名称` 指定。
 
 - 中间消息与最终答复分离；没有工具调用也可以继续执行，必需后台任务终态未返回时不能收尾。
 - 文件列表、搜索、glob 过滤和分页读取，独立读取最多 4 路并行；新建文件、精确替换、唯一上下文补丁，审批后复查内容变化。
