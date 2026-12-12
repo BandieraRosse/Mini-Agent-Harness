@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [当前终端行为](terminal.md) · [架构](architecture.md) · [开发指南](development.md)
 
-基线为 `b6e8473`。功能实现和 Linux 验收已完成，尚未发布。跨平台实机验证待补。详见[验收记录](validation.md)与[当前终端行为](terminal.md)。
+基线为 `b6e8473`。功能实现和 Linux 验收已完成，随 0.3.17 发布。跨平台实机验证待补。详见[验收记录](validation.md)与[当前终端行为](terminal.md)。
 
 ## 1. 先固定复现样例
 
