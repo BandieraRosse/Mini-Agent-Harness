@@ -10,6 +10,17 @@ from miniagent.ui import Terminal, terminal_text
 
 
 class UITests(unittest.TestCase):
+    def test_reasoning_usage_note_depends_on_current_public_summary(self):
+        ui = Terminal(Redactor(), plain=True)
+        ui.editor = object()
+        for summary, tokens in [('public', 5), (None, 5), (None, 0), (None, None)]:
+            ui.begin_request()
+            ui.finish_summary(summary)
+            ui.end_request()
+            ui.usage({'output_tokens_details': {'reasoning_tokens': tokens}})
+            self.assertEqual('未收到公开摘要' in ui.events[-1].text, bool(tokens and not summary))
+        self.assertIn('推理 未知', ui.events[-1].text)
+
     def test_restore_shows_unconfirmed_reply_without_repeating_identical_confirmation(self):
         terminal = Terminal(Redactor(), plain=True)
         terminal.restore([{'role': 'assistant', 'content': 'earlier reply', 'phase_missing': True},

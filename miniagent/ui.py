@@ -105,6 +105,7 @@ class Terminal:
         self._stream_tool_arguments = {}
         self._stream_tool_redactors = {}
         self.summary_record = None
+        self._had_summary = False
         self.request_started = None
         self.thinking = False
         self.summary_redactor = None
@@ -259,6 +260,7 @@ class Terminal:
     def begin_request(self):
         with self._lock:
             self._group += 1
+            self._had_summary = False
             self.summary_record = None
             self.request_started = monotonic()
             self._changed()
@@ -268,12 +270,15 @@ class Terminal:
         with self._lock:
             self.thinking = False
             self.request_started = None
+            self._had_summary = bool(self.summary_record and self.summary_record.text.strip())
             self.summary_record = self.summary_redactor = None
             self._changed()
 
     def set_thinking(self, active):
         with self._lock:
             self.thinking = active
+            if not active:
+                self.finish_summary()
             self._changed()
 
     def summary_delta(self, part):
@@ -513,8 +518,10 @@ class Terminal:
             if self.usage_provider is None:
                 add_usage(self.local_usage, counts)
             shown = {key: f'{value:,}' if value is not None else '未知' for key, value in counts.items()}
+            note = ' · 未收到公开摘要' if counts['reasoning'] and not self._had_summary else ''
+            self._had_summary = False
             text = (f'  本次请求用量 · 输入 {shown["prompt"]}（缓存 {shown["cached"]}）'
-                    f' · 输出 {shown["completion"]}（推理 {shown["reasoning"]}）\n\n')
+                    f' · 输出 {shown["completion"]}（推理 {shown["reasoning"]}）{note}\n\n')
             self._append(TextRecord(text, 'notice'))
         if self.editor is None:
             self._write([('class:notice', text)])

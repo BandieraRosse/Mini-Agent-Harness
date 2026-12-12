@@ -481,7 +481,7 @@ class ChatClient:
                     self.check_cancelled()
                     if stream:
                         if self.config.uses_responses:
-                            return self._stream_responses(response, on_text, on_tool, progress, phase_fields, on_summary)
+                            return self._stream_responses(response, on_text, on_tool, progress, phase_fields, on_summary, on_thinking)
                         return self._stream(response, on_text, on_tool, progress, phase_fields, on_summary, on_thinking)
                     raw = response.read(MAX_RESPONSE_BYTES + 1)
                     self.check_cancelled()
@@ -571,7 +571,9 @@ class ChatClient:
                                      "usage": usage if isinstance(usage, dict) else {}},
                                     phase_fields=phase_fields, transport=transport)
 
-    def _stream_responses(self, response, on_text, on_tool, progress, phase_fields=None, on_summary=None):
+    def _stream_responses(self, response, on_text, on_tool, progress, phase_fields=None,
+                          on_summary=None, on_thinking=None):
+        thinking = False
         previews = {}
         summary_parts = {}
         terminal = ("response.completed", "response.incomplete", "response.failed", "error")
@@ -591,6 +593,18 @@ class ChatClient:
             if phase_fields is not None:
                 _phase_fields(phase_fields, "event", chunk)
                 _phase_fields(phase_fields, "event.item", chunk.get("item"))
+            item = chunk.get("item")
+            item_type = item.get("type") if isinstance(item, dict) else None
+            if (kind.startswith(("response.reasoning_text.", "response.reasoning_summary_"))
+                    or (kind == "response.output_item.added" and item_type == "reasoning")):
+                progress["generated"] = True
+                if not thinking and on_thinking:
+                    on_thinking(True)
+                    thinking = True
+            elif thinking and (kind in terminal or kind.startswith(("response.output_text.",
+                    "response.function_call_arguments.")) or item_type in ("message", "function_call")):
+                on_thinking(False)
+                thinking = False
             if kind in terminal:
                 result = chunk.get("response")
                 if kind != "response.completed" and (not isinstance(result, dict) or result.get("status") == "completed"):
@@ -649,6 +663,7 @@ class ChatClient:
     def _stream(self, response: Any, on_text: Callable[[str], None] | None,
                 on_tool: Callable[[dict], None] | None, progress: dict, phase_fields=None, on_summary=None, on_thinking=None) -> dict:
         content: list[str] = []
+        thinking = False
         reasoning: list[str] = []
         summary: list[str] = []
         refusal: list[str] = []
@@ -709,29 +724,31 @@ class ChatClient:
                     if end_turn is not None and end_turn != choice["end_turn"]:
                         raise APIError("API stream changed end_turn signal")
                     end_turn = choice["end_turn"]
-                for name, target in (("content", content), ("reasoning_content", reasoning), ("reasoning_summary", summary), ("refusal", refusal)):
+                for name, target in (("reasoning_content", reasoning), ("reasoning_summary", summary),
+                                     ("content", content), ("refusal", refusal)):
                     part = delta.get(name)
                     if part is not None and not isinstance(part, str):
                         raise APIError("API stream contains non-text content")
                     if part:
                         progress["generated"] = True
-                        if on_thinking and name == "reasoning_content" and not target:
+                        if on_thinking and name in ("reasoning_content", "reasoning_summary") and not thinking:
                             on_thinking(True)
+                            thinking = True
                         target.append(part)
                         if name == "reasoning_summary" and on_summary:
                             on_summary(part)
-                        if name in ("content", "refusal") and reasoning and on_thinking:
+                        if name in ("content", "refusal") and thinking:
                             on_thinking(False)
-                            on_thinking = None
+                            thinking = False
                         if name in ("content", "refusal") and on_text:
                             self.check_cancelled()
                             on_text(part)
                 updates = delta.get("tool_calls") or []
                 if not isinstance(updates, list):
                     raise APIError("API stream contains invalid tool calls")
-                if updates and reasoning and on_thinking:
+                if updates and thinking:
                     on_thinking(False)
-                    on_thinking = None
+                    thinking = False
                 for update in updates:
                     progress["generated"] = True
                     if not isinstance(update, dict) or type(update.get("index")) is not int:
@@ -763,6 +780,8 @@ class ChatClient:
                         raise APIError("API stream changed native finish reason")
                     native_finish = choice["native_finish_reason"]
         self.check_cancelled()
+        if thinking:
+            on_thinking(False)
         message: dict = {"role": "assistant", "content": "".join(content) or None}
         if phase is not None:
             message["phase"] = phase

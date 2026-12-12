@@ -21,6 +21,27 @@ DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
 
 
 class APITests(unittest.TestCase):
+    def test_deepseek_activity_stops_at_text_or_tool_without_exposing_reasoning(self):
+        for model in ("deepseek-flash", "deepseek-v4-pro"):
+            for signal in ({"type": "response.output_text.delta", "delta": "answer"},
+                           {"type": "response.output_item.added", "output_index": 1,
+                            "item": {"type": "function_call", "name": "read_file"}}):
+                client = ChatClient(Config(model=model, max_retries=0), "test-token")
+                events = [
+                    {"type": "response.output_item.added", "item": {"type": "reasoning"}},
+                    {"type": "response.reasoning_text.delta", "delta": "private"},
+                    signal,
+                    {"type": "response.completed", "response": {"status": "completed",
+                     "output": [{"type": "message", "role": "assistant",
+                                 "content": [{"type": "output_text", "text": "answer"}]}]}}]
+                data = "".join(f"data: {json.dumps(item)}\n\n" for item in events).encode()
+                states, public = [], []
+                with patch.object(client._opener, "open", return_value=io.BytesIO(data)):
+                    client.complete([], on_thinking=states.append, on_summary=public.append,
+                                    on_text=lambda part: states.append(part), on_tool=lambda tool: states.append("tool"))
+                self.assertEqual(states, [True, False, signal.get("delta", "tool")])
+                self.assertEqual(public, [])
+
     def test_model_requests_ignore_environment_and_system_proxies(self):
         proxies = {'http': 'http://proxy.invalid:7890', 'https': 'http://proxy.invalid:7890'}
         for provider in ('deepseek', 'openai'):
