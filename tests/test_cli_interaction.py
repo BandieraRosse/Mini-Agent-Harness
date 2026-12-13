@@ -39,7 +39,7 @@ class CLIInteractionTests(unittest.TestCase):
             def __init__(inner, config, key):
                 inner.config = config
 
-            def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None, on_summary=None, on_thinking=None):
+            def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None, on_summary=None, on_reasoning=None, on_thinking=None):
                 requests.append({"model": inner.config.model, "messages": copy.deepcopy(messages)})
                 result = next(queued)
                 if isinstance(result, BaseException):
@@ -123,6 +123,18 @@ class CLIInteractionTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual([item[0] for item in choose.call_args.args[1]], ["ask", "trust", "read-only"])
         self.assertTrue((self.workspace / "selected.txt").exists())
+
+    def test_explicit_builtin_skill_after_reset_and_resume(self):
+        saved = Session(self.workspace, "deepseek", "model-before")
+        saved.append({"role": "user", "content": "old"})
+        saved.append({"role": "assistant", "content": "done"})
+        saved.close()
+        for command in ("/new", "/clear", "/resume " + saved.data["id"]):
+            with self.subTest(command=command):
+                status, _, requests, _ = self.invoke(
+                    command + "\n$skill-creator create demo\n/quit\n", [completion()], ["--no-auto-skills"])
+                self.assertEqual(status, 0)
+                self.assertTrue(any("system:skill-creator" in m["content"] for m in requests[0]["messages"] if m["role"] == "system"))
 
     def test_resume_latest_resolves_saved_session_before_saving_current(self):
         saved = Session(self.workspace, "deepseek", "model-before")

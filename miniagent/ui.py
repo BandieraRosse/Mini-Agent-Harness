@@ -72,12 +72,14 @@ class SummaryRecord:
     text: str = ''
     elapsed: float | None = None
     interrupted: bool = False
+    deepseek: bool = False
+    restored: bool = False
 
     def fragments(self, detailed):
         lines = self.text.strip().splitlines()
-        status = '已中断' if self.interrupted else '思考摘要'
+        status = '已中断' if self.interrupted else ('DeepSeek 思考' if self.deepseek else '思考摘要')
         timing = '' if self.elapsed is None else f' · {self.elapsed:.1f}s'
-        if detailed or self.elapsed is None:
+        if detailed or (self.elapsed is None and not self.restored):
             visible = lines if detailed else lines[-3:]
             body = '\n'.join(visible)
             if not detailed:
@@ -282,15 +284,24 @@ class Terminal:
                 self.finish_summary()
             self._changed()
 
-    def summary_delta(self, part):
+    def reasoning_delta(self, part):
+        self.summary_delta(part, deepseek=True)
+
+    def summary_delta(self, part, *, deepseek=False):
         with self._lock:
+            if self.summary_record and self.summary_record.deepseek != deepseek:
+                if not deepseek:
+                    return
+                self.summary_record.text = ''
+                self.summary_record.deepseek = True
+                self.summary_redactor = StreamRedactor(self.redact)
             if self.summary_record is None:
-                self.summary_record = SummaryRecord()
+                self.summary_record = SummaryRecord(deepseek=deepseek)
                 self.events.insert(self._request_start_index, self.summary_record)
             self.summary_record.text += self._safe(self.summary_redactor.feed(part))
             self._changed()
 
-    def finish_summary(self, canonical=None, *, interrupted=False):
+    def finish_summary(self, canonical=None, *, interrupted=False, deepseek=False):
         with self._lock:
             if self.request_started is None:
                 return
@@ -301,10 +312,11 @@ class Terminal:
                 self.events.insert(self._request_start_index, self.summary_record)
             record = self.summary_record
             if canonical:
+                record.deepseek = deepseek
                 record.text = self._safe(canonical)
             record.interrupted |= interrupted
             if record.elapsed is None:
-                if not canonical:
+                if not canonical and not interrupted:
                     record.text += self._safe(self.summary_redactor.feed('', final=True))
                 record.elapsed = monotonic() - self.request_started
                 if self.editor is None:
@@ -775,9 +787,10 @@ class Terminal:
                 self.events.append(TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body)))
             elif role == 'assistant':
                 self._group += 1
-                summary = message.get('reasoning_summary')
+                deepseek = message.get('deepseek_thinking') is True
+                summary = message.get('reasoning_content' if deepseek else 'reasoning_summary')
                 if isinstance(summary, str) and summary.strip():
-                    record = SummaryRecord(self._safe(summary))
+                    record = SummaryRecord(self._safe(summary), deepseek=deepseek, restored=True)
                     record.elapsed = message.get('summary_seconds')
                     self.events.append(record)
                 if message.get('completion_deferred'):

@@ -1,7 +1,9 @@
 # 版本记录
 
-## 未发布
+## 0.3.18
 
+- 官方 DeepSeek 返回的思考文本在增强终端实时显示，结束后折叠，Ctrl+T 展开。恢复旧版 DeepSeek Responses 会话也可查看已保存的思考文本。
+- 修复新建、清屏、恢复会话和切换来源后 Skill 不可用的问题。
 - 内置 `skill-creator` 和 `skill-installer`。用 `miniagent skill` 子命令创建、校验、安装和更新 Skill，支持本地目录和公开 GitHub 子目录。交互任务结束后刷新列表，也可输入 `/skills` 刷新。
 
 ## 0.3.17

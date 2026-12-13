@@ -185,6 +185,11 @@ class Config:
         return (self.provider == "deepseek" and self.model in DEEPSEEK_RESPONSES_MODELS
                 and str(self.base_url).removesuffix("/responses") in DEEPSEEK_OFFICIAL_BASES)
 
+    @property
+    def deepseek_thinking(self) -> bool:
+        return self.provider == "deepseek" and (
+            self.endpoint.removesuffix("/responses").removesuffix("/chat/completions") in DEEPSEEK_OFFICIAL_BASES)
+
     def _openai_base(self) -> str:
         base = str(self.base_url)
         return base if urlsplit(base).path else base + "/v1"

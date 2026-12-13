@@ -62,6 +62,8 @@ YAML 头解析、终端补全、依赖打包和相关测试改编自 [ILsoMachin
 
 Responses 适配器从消息 item 读取 `phase`，并读取完整响应顶层的 `end_turn`。布尔值 true 对应最终答复，false 对应中间消息，信号冲突时拒收。Responses 正文中的方括号标记按原文保留。增强终端在没有待观察的必需任务时预览正文，按 `output_index` 和 `content_index` 拼接，输出项间保留段落。索引回退时暂停增量展示。只有完整 `response.completed` 通过校验和回合检查，才以正式正文替换预览、归档并接收工具调用。断流或取消会清除预览。普通模式只输出确认后的正文。后续请求按顺序回放消息、推理和函数调用 item，以 `call_id` 配对 `function_call_output`。会话和工具执行继续使用统一的本地消息结构。
 
+官方 DeepSeek [Responses 接口](https://api-docs.deepseek.com/api/create-response/) 的 `response.reasoning_text.delta` 与 Chat 的 `reasoning_content` 通过独立回调进入终端，完成时用校验后的思考文本校正显示。模型回复已有的 `reasoning_content` 用于回放和恢复，界面只附加 `deepseek_thinking` 标记与耗时，不再复制一份文本到公开摘要。标记及耗时不发送给模型。旧会话根据保存的 DeepSeek 来源、Responses 条目和已有推理字段恢复。其他来源的推理分片仅触发活动状态，公开摘要独立处理。
+
 MiniAgent 自动轮询的结果以运行时上下文传入 DeepSeek Responses，原始轮询及观察仍可在会话中查看。若 DeepSeek 在返回模型输出前以 HTTP 400 明确拒绝缺少 `reasoning_text` 的历史，仅为当前请求设置 `reasoning.effort: none` 并重试一次。后续请求仍沿用默认思考模式。
 
 Chat Completions 没有原生阶段信号时，可从代码块外的行首采纳尾部 `[final_answer]` 并剥离该标记。代码块里的标记保留为正文，已确认的最终答复不会被正文中的 `[commentary]` 降级。行内冲突标记仍留在正文中，续跑提示会指出正确写法。连续 3 次只有中间说明时标记 `stalled`。新到的用户输入和工具调用会重置计数。已采纳的行首标记可能已先显示在流式文本中。

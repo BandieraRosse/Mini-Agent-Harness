@@ -267,6 +267,31 @@ class UITests(unittest.TestCase):
         self.assertEqual(terminal.events, [])
         self.assertEqual(terminal.fragments(), [])
 
+    def test_deepseek_thinking_redacts_folds_and_restores_once(self):
+        ui = Terminal(Redactor("sensitive-key"), plain=True)
+        ui.editor = object()
+        def screen():
+            return "".join(text for _, text in ui.fragments())
+        ui.begin_request()
+        ui.reasoning_delta("start\nstep sensitive-")
+        self.assertIn("DeepSeek 思考", screen())
+        self.assertNotIn("sensitive-", screen())
+        ui.reasoning_delta("key")
+        self.assertIn("[REDACTED]", screen())
+        ui.set_thinking(False)
+        ui.end_request()
+        ui.usage({"output_tokens_details": {"reasoning_tokens": 3}})
+        self.assertNotIn("未收到公开摘要", screen())
+        self.assertNotIn("step", screen())
+        ui.restore([{"role": "assistant", "deepseek_thinking": True,
+                     "reasoning_content": "start\nstep sensitive-key", "content": "answer"},
+                    {"role": "assistant", "reasoning_content": "not-visible", "content": "other"}])
+        self.assertIn("▸ DeepSeek 思考", screen())
+        self.assertNotIn("step", screen())
+        ui.toggle_details()
+        self.assertEqual(screen().count("step [REDACTED]"), 1)
+        self.assertNotIn("not-visible", screen())
+
     def test_summary_folds_stays_expandable_and_survives_restore(self):
         terminal = Terminal(Redactor("hidden-key"), plain=True)
         terminal.editor = object()

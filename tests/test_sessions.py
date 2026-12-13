@@ -29,6 +29,15 @@ class SessionTests(unittest.TestCase):
         self.addCleanup(restored.close)
         return restored
 
+    def test_legacy_deepseek_responses_restore_respects_explicit_display_flag(self):
+        item = {"role": "assistant", "reasoning_content": "step", "content": "done",
+                "responses_items": [{"type": "reasoning", "content": [{"type": "reasoning_text", "text": "step"}]}]}
+        self.session.append(item)
+        self.session.append(dict(item, deepseek_thinking=False))
+        saved = self.reopen().messages
+        self.assertTrue(saved[0]["deepseek_thinking"])
+        self.assertFalse(saved[1]["deepseek_thinking"])
+
     def test_request_usage_survives_journal_recovery(self):
         self.session.append({"role": "user", "content": "work"})
         self.session.record_usage({"input_tokens": 100, "output_tokens": 10}, compact=True)

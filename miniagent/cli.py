@@ -253,10 +253,11 @@ def main(argv=None):
                         session.save()
                         processes.close()
                         processes = ProcessManager(workspace, ui.approve, redact, secrets=(key,))
-                        registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval)
+                        registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval, skills=skills)
                         ui.approval_rules.clear()
                         session.close()
                         session = Session(workspace, config.provider, config.model, save=not args.no_save, redact=redact)
+                        registry.bind_session(session)
                         agent.session, agent.tools = session, registry
                         ui.clear_history(clear_screen=command == "/clear")
                         ui.notice("已新建会话，旧会话可通过 /resume 恢复。" if session.enabled else "已新建内存会话。")
@@ -276,8 +277,9 @@ def main(argv=None):
                         session.save()
                         processes.close()
                         processes = ProcessManager(workspace, ui.approve, redact, secrets=(key,))
-                        registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval)
+                        registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval, skills=skills)
                         ui.approval_rules.clear()
+                        registry.bind_session(session)
                         agent.session, agent.tools = session, registry
                         ui.restore(session.messages)
                         ui.notice(f"已恢复 {session.data['id']}；等待新指令，不自动执行历史操作。")
@@ -324,7 +326,7 @@ def main(argv=None):
                                 session.save()
                                 processes.close()
                                 processes = ProcessManager(workspace, ui.approve, redact)
-                                registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval)
+                                registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval, skills=skills)
                                 ui.approval_rules.clear()
                                 config, key, connected = updated, None, False
                                 client = make_client(config)

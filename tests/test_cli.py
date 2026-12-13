@@ -37,7 +37,7 @@ class CLITests(unittest.TestCase):
             def __init__(inner, config, key):
                 inner.config = config
 
-            def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None, *, on_summary=None, on_thinking=None, phase_diagnostics=False):
+            def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None, *, on_summary=None, on_reasoning=None, on_thinking=None, phase_diagnostics=False):
                 requests.append(copy.deepcopy(messages))
                 result = copy.deepcopy(next(queued))
                 if phase_diagnostics:
@@ -60,6 +60,16 @@ class CLITests(unittest.TestCase):
         self.assertEqual(len(files), 1)
         self.assertNotIn("test-secret-key", files[0].read_text(encoding="utf-8"))
         self.assertNotIn("test-secret-key", json.dumps(requests))
+
+    def test_deepseek_completed_thinking_is_visible_and_display_metadata_is_local(self):
+        first = completion("progress")
+        first["choices"][0]["message"].update(phase="commentary", reasoning_content="sample step")
+        code, output, requests, _ = self.invoke(["--provider", "deepseek", "test"], [first, completion()])
+        self.assertEqual(code, 0)
+        self.assertIn("DeepSeek 思考", output)
+        self.assertEqual(output.count("sample step"), 1)
+        self.assertNotIn("deepseek_thinking", str(requests[-1]))
+        self.assertNotIn("summary_seconds", str(requests[-1]))
 
     def test_no_save_creates_no_session_files(self):
         code, _, _, _ = self.invoke(["--no-save", "say hello"], [completion("hello")])

@@ -79,6 +79,8 @@ def validate_and_repair(messages):
             raise ValueError("User messages must contain text")
         if "reasoning_summary" in message and not isinstance(message["reasoning_summary"], str):
             raise ValueError("Invalid stored public summary")
+        if "deepseek_thinking" in message and type(message["deepseek_thinking"]) is not bool:
+            raise ValueError("Invalid thinking display flag")
         if "summary_seconds" in message and (type(message["summary_seconds"]) not in (int, float)
                                              or not 0 <= message["summary_seconds"] < float("inf")):
             raise ValueError("Invalid stored summary duration")
@@ -324,6 +326,11 @@ class Session:
         if not isinstance(data.get("workspace"), str) or Path(data["workspace"]).resolve() != self.workspace:
             raise ValueError("Session belongs to another workspace")
         messages = validate_and_repair(data.get("messages"))
+        # Legacy DeepSeek Responses sessions predate per-message display flags.
+        if data.get("provider") == "deepseek":
+            for message in messages:
+                if message.get("responses_items") and message.get("reasoning_content"):
+                    message.setdefault("deepseek_thinking", True)
         start = data.get("context_start", 0)
         preview_until = data.get("context_preview_until", start)
         if (not isinstance(data.get("summary", ""), str)

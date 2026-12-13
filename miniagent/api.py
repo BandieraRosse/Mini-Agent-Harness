@@ -379,6 +379,7 @@ class ChatClient:
         for message in messages:
             clean = dict(message)
             clean.pop("summary_seconds", None)
+            clean.pop("deepseek_thinking", None)
             clean.pop("reasoning_summary", None)
             clean.pop("responses_reasoning", None)
             clean.pop("responses_items", None)
@@ -433,6 +434,7 @@ class ChatClient:
         stream: bool = True,
         on_tool: Callable[[dict], None] | None = None,
         *, on_summary: Callable[[str], None] | None = None,
+        on_reasoning: Callable[[str], None] | None = None,
         on_thinking: Callable[[bool], None] | None = None, phase_diagnostics: bool = False, compaction_limit: int | None = None,
     ) -> dict:
         """Return a complete response, or raise without exposing executable partial calls.
@@ -446,6 +448,8 @@ class ChatClient:
         """
         self.check_cancelled()
         try:
+            if not self.config.deepseek_thinking:
+                on_reasoning = None
             payload = self._payload(messages, tools, stream)
             if compaction_limit is not None:
                 name = tools[0]["function"]["name"]
@@ -481,8 +485,8 @@ class ChatClient:
                     self.check_cancelled()
                     if stream:
                         if self.config.uses_responses:
-                            return self._stream_responses(response, on_text, on_tool, progress, phase_fields, on_summary, on_thinking)
-                        return self._stream(response, on_text, on_tool, progress, phase_fields, on_summary, on_thinking)
+                            return self._stream_responses(response, on_text, on_tool, progress, phase_fields, on_summary, on_thinking, on_reasoning)
+                        return self._stream(response, on_text, on_tool, progress, phase_fields, on_summary, on_thinking, on_reasoning)
                     raw = response.read(MAX_RESPONSE_BYTES + 1)
                     self.check_cancelled()
                     if len(raw) > MAX_RESPONSE_BYTES:
@@ -572,7 +576,7 @@ class ChatClient:
                                     phase_fields=phase_fields, transport=transport)
 
     def _stream_responses(self, response, on_text, on_tool, progress, phase_fields=None,
-                          on_summary=None, on_thinking=None):
+                          on_summary=None, on_thinking=None, on_reasoning=None):
         thinking = False
         previews = {}
         summary_parts = {}
@@ -624,6 +628,12 @@ class ChatClient:
                 return completion
             if kind.startswith("response.output_item.") or kind.endswith(".delta"):
                 progress["generated"] = True
+            if kind == "response.reasoning_text.delta" and on_reasoning:
+                part = chunk.get("delta")
+                if not isinstance(part, str):
+                    raise APIError("Invalid DeepSeek reasoning delta")
+                if part:
+                    on_reasoning(part)
             if kind in ("response.reasoning_summary_text.delta", "response.reasoning_summary_text.done"):
                 key = (chunk.get("output_index", 0), chunk.get("summary_index", 0))
                 if any(type(i) is not int or i < 0 for i in key):
@@ -675,7 +685,7 @@ class ChatClient:
         raise AssertionError("SSE parser returned without a Responses terminal event")
 
     def _stream(self, response: Any, on_text: Callable[[str], None] | None,
-                on_tool: Callable[[dict], None] | None, progress: dict, phase_fields=None, on_summary=None, on_thinking=None) -> dict:
+                on_tool: Callable[[dict], None] | None, progress: dict, phase_fields=None, on_summary=None, on_thinking=None, on_reasoning=None) -> dict:
         content: list[str] = []
         thinking = False
         reasoning: list[str] = []
@@ -749,6 +759,8 @@ class ChatClient:
                             on_thinking(True)
                             thinking = True
                         target.append(part)
+                        if name == "reasoning_content" and on_reasoning:
+                            on_reasoning(part)
                         if name == "reasoning_summary" and on_summary:
                             on_summary(part)
                         if name in ("content", "refusal") and thinking:

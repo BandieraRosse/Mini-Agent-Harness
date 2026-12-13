@@ -142,7 +142,7 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 
 安装包默认带上 `prompt-toolkit`：输入 `/` 显示中文命令菜单，方向键选择、Tab 补全、Enter 执行；Alt+Enter 或 Ctrl+J 换行。中文、英文及常见组合字符使用一致的光标与删除规则。原 `/approval` 作为 `/permissions` 的兼容别名保留。
 
-增强终端可预览 Responses 正文，完整响应确认后只保留一份。DeepSeek 的推理 Token 反映用量，能否展开思考摘要取决于服务端是否返回公开摘要。只有活动信号时，底栏显示思考状态和耗时。
+增强终端可预览 Responses 正文，完整响应确认后只保留一份。官方 DeepSeek 返回思考文本时，增强终端实时显示，正文或工具开始时折叠，Ctrl+T 可展开。其他服务显示其提供的公开摘要。只有活动信号时，底栏显示思考状态和耗时。
 
 工具默认显示动作摘要和少量输出；Ctrl+T 在原界面切换可读的工具调用详情与输出，不显示内部 JSON 字段，保留输入草稿及光标。PgUp/PgDn 在输入或执行期间直接翻阅记录，不移动输入光标；Ctrl+Home 跳到开头，Ctrl+End 跟随最新输出。输入时 Esc 可从详情返回摘要。`--verbose` 初始启用详情，也适用于输出重定向。
 

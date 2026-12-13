@@ -66,6 +66,30 @@ class APITests(unittest.TestCase):
                 self.assertEqual(states, [True, False, signal.get("delta", "tool")])
                 self.assertEqual(public, [])
 
+    def test_official_deepseek_thinking_has_a_separate_stream(self):
+        for config in (Config(), Config(model="deepseek-v4-pro"),
+                       Config(base_url=DEEPSEEK_CHAT_URL), Config(base_url="https://example.org"),
+                       Config(provider="openai", base_url="https://example.org/responses")):
+            with self.subTest(endpoint=config.endpoint):
+                client = ChatClient(config, "test-token")
+                if config.uses_responses:
+                    events = [{"type": "response.reasoning_text.delta", "delta": "step"},
+                              {"type": "response.reasoning_text.done", "text": "step"},
+                              {"type": "response.completed", "response": {"status": "completed", "output": [
+                                  {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "step"}]},
+                                  {"type": "message", "role": "assistant",
+                                   "content": [{"type": "output_text", "text": "answer"}]}]}}]
+                    raw = "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+                else:
+                    raw = (self.stream_chunk({"reasoning_content": "step"})
+                           + self.stream_chunk({"content": "answer"}, "stop") + b"data: [DONE]\n\n")
+                reasoning, summaries = [], []
+                with patch.object(client._opener, "open", return_value=io.BytesIO(raw)):
+                    client.complete([], on_reasoning=reasoning.append, on_summary=summaries.append)
+                self.assertEqual(reasoning, ["step"] if config.provider == "deepseek" and
+                                 config.endpoint.startswith("https://api.deepseek.com/") else [])
+                self.assertFalse(summaries)
+
     def test_model_requests_ignore_environment_and_system_proxies(self):
         proxies = {'http': 'http://proxy.invalid:7890', 'https': 'http://proxy.invalid:7890'}
         for provider in ('deepseek', 'openai'):

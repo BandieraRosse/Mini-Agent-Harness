@@ -83,8 +83,8 @@ class Agent:
         for index, item in enumerate(messages):
             if item["role"] != "tool":
                 names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
-                if "reasoning_summary" in item or "summary_seconds" in item:
-                    item = {k: v for k, v in item.items() if k not in ("reasoning_summary", "summary_seconds")}
+                if "reasoning_summary" in item or "summary_seconds" in item or "deepseek_thinking" in item:
+                    item = {k: v for k, v in item.items() if k not in ("reasoning_summary", "summary_seconds", "deepseek_thinking")}
                 yield item
             else:
                 name = names.get(item["tool_call_id"])
@@ -493,6 +493,7 @@ class Agent:
             self._append_user(prompt)
         commentary_rounds = 0
         native_phases = getattr(self.client.config, "uses_responses", False)
+        deepseek = getattr(self.client.config, "deepseek_thinking", False) is True
         stage = 'waiting_jobs'
         wait_before_request = prompt is None
         try:
@@ -526,6 +527,7 @@ class Agent:
                     on_text=on_text if native_phases else display.feed,
                     on_thinking=self.ui.set_thinking,
                     on_summary=self.ui.summary_delta,
+                    **({"on_reasoning": self.ui.reasoning_delta} if deepseek else {}),
                     on_tool=self.ui.tool_stream,
                     **({"phase_diagnostics": True} if self.phase_diagnostics else {}),
                 )
@@ -552,8 +554,12 @@ class Agent:
                     raise APIError("Duplicate/missing tool call IDs; no tools executed")
                 self.ui.discard_tool_stream(keep_ids=ids)
                 summary = message.get("reasoning_summary")
+                if message.get("reasoning_content"):
+                    message["deepseek_thinking"] = deepseek
+                    if deepseek:
+                        summary = message["reasoning_content"]
                 if isinstance(summary, str) and summary.strip():
-                    duration = self.ui.finish_summary(summary)
+                    duration = self.ui.finish_summary(summary, deepseek=message.get("deepseek_thinking", False))
                     if type(duration) in (int, float):
                         message["summary_seconds"] = duration
                 else:
