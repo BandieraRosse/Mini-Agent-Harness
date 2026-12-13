@@ -286,7 +286,7 @@ class UITests(unittest.TestCase):
         ui.restore([{"role": "assistant", "deepseek_thinking": True,
                      "reasoning_content": "start\nstep sensitive-key", "content": "answer"},
                     {"role": "assistant", "reasoning_content": "not-visible", "content": "other"}])
-        self.assertIn("▸ DeepSeek 思考", screen())
+        self.assertIn("• DeepSeek 思考", screen())
         self.assertIn("step [REDACTED]", screen())
         ui.toggle_details()
         self.assertEqual(screen().count("step [REDACTED]"), 1)
@@ -307,7 +307,7 @@ class UITests(unittest.TestCase):
         terminal.stream("answer")
         self.assertIn("fourth [REDACTED]", shown())
         terminal.toggle_details()
-        self.assertIn("▸ 思考摘要", shown())
+        self.assertIn("• 思考摘要", shown())
         self.assertIn("fourth [REDACTED]", shown())
         self.assertNotIn("first", shown())
         duration = terminal.finish_summary()
@@ -315,11 +315,29 @@ class UITests(unittest.TestCase):
         terminal.end_stream()
         terminal.restore([{"role": "assistant", "reasoning_summary": "first\nsecond",
                            "summary_seconds": duration, "content": "answer"}])
-        self.assertIn("▸ 思考摘要", shown())
+        self.assertIn("• 思考摘要", shown())
         terminal.toggle_details()
         self.assertIn("second", shown())
 
-    def test_request_usage_and_thought_independently_toggle(self):
+    def test_parallel_tools_share_one_visible_usage_record(self):
+        ui = Terminal(Redactor(), plain=True)
+        ui.editor = object()
+        ui.begin_request()
+        for command in ('one', 'two'):
+            ui.tool('run_command', {'command': command})
+            ui.result({'ok': True, 'output': 'a\nb\nc\nd'})
+        ui.end_request()
+        ui.usage({'input_tokens': 100, 'output_tokens': 2})
+        for event in ui.events:
+            if event is not ui.events[-1]:
+                ui.toggle_record(event)
+            else:
+                ui.toggle_details()
+            text = ''.join(t for _, t in ui.fragments())
+            self.assertEqual(text.count('本次请求用量'), 1)
+            self.assertLess(text.index('Run two'), text.index('本次请求用量'))
+
+    def test_request_usage_stays_visible_when_toggling_thought(self):
         ui = Terminal(Redactor(), plain=True)
         ui.editor = object()
 
@@ -334,13 +352,12 @@ class UITests(unittest.TestCase):
         ui.usage({'input_tokens': 123, 'output_tokens': 6})
         thought, reply, _ = ui.events
         self.assertNotIn('first', screen())
-        self.assertNotIn('输入 123', screen())
+        self.assertEqual(screen().count('输入 123'), 1)
         self.assertIn('s · ≈2 tokens', screen())
         ui.toggle_record(thought)
         self.assertIn('first', screen())
-        self.assertNotIn('输入 123', screen())
-        ui.toggle_record(reply)
         self.assertEqual(screen().count('输入 123'), 1)
+        self.assertFalse(reply.expanded)
         ui.toggle_details()
         self.assertEqual(screen().count('输入 123'), 1)
         ui.toggle_details()

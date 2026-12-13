@@ -30,7 +30,6 @@ class ToolRecord:
     group: int = 0
     elapsed: float | None = None
     expanded: bool = False
-    usage: str = ""
 
 
 def _clip(text, limit):
@@ -279,10 +278,10 @@ def _directory(record, result, detailed):
     cwd = str(result.get("cwd", record.args.get("cwd", ".")))
     command = record.name in {"run_command", "poll_command", "cancel_command"}
     if not detailed and command and record.args.get("cwd") not in (None, "", "."):
-        return [("class:tool.muted", f" · {_short(record.args['cwd'], 32)}\n")]
+        return [("class:tool.muted", f" · {_short(record.args['cwd'], 32)}")]
     if command and not record.streaming and detailed:
-        return [("class:tool.muted", f"\n  工作目录: {cwd}\n")]
-    return [("", "\n")]
+        return [("class:tool.muted", f"\n  工作目录: {cwd}")]
+    return []
 
 
 def _visible_lines(lines, failed, width, interactive):
@@ -295,8 +294,10 @@ def _visible_lines(lines, failed, width, interactive):
     clipped = [_short(line, max(8, width - 4)) for line in visible]
     if omitted or clipped != visible:
         label = f"{omitted} 行" if omitted else "长行"
-        hint = "点击展开 · Ctrl+T" if interactive else "启动时加 --verbose 查看详情"
-        fragments.append(("class:fold", f"  ▸ {label}已折叠（{hint}）\n"))
+        if interactive:
+            fragments.append(("class:fold", f" · {label}已折叠"))
+        else:
+            fragments.append(("class:fold", f"  ▸ {label}已折叠（启动时加 --verbose 查看详情）\n"))
     for line in clipped:
         fragments.append((style, "  │ " + line + "\n"))
     return fragments
@@ -370,8 +371,13 @@ def tool_fragments(record: ToolRecord, detailed=False, *, width=100, interactive
     result, failed, running, state = _tool_state(record, detailed)
     fragments = _tool_heading(record, width, state, failed, running, result)
     fragments.extend(_execution_info(record, result, running, detailed, state))
+    body = _tool_body(record, result, detailed, failed, width, interactive)
     fragments.extend(_directory(record, result, detailed))
-    fragments.extend(_tool_body(record, result, detailed, failed, width, interactive))
+    if interactive and not detailed:
+        fragments.extend(part for part in body if part[0] == "class:fold")
+        body = [part for part in body if part[0] != "class:fold"]
+    fragments.append(("", "\n"))
+    fragments.extend(body)
     for notice in _limitations(result, record.name):
         fragments.append(("class:tool.muted", "  " + notice + "\n"))
     return fragments

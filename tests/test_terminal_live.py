@@ -186,9 +186,63 @@ class LiveTerminalTests(unittest.TestCase):
             def keys():
                 self.wait(ready)
                 env.pipe.send_text('draft')
-                click('已折叠')
+                click('three')
                 self.wait(expanded)
-                click('▾ Run')
+                click('• Run')
+                self.wait(collapsed)
+                env.pipe.send_text('\r')
+
+            self.observe(ui, inspect)
+            env.send(keys)
+            self.assertEqual(ui.read(), 'draft')
+
+    def test_wrapped_tool_heading_keeps_status_column_clear(self):
+        from prompt_toolkit.data_structures import Size
+        with self.terminal() as env:
+            env.ui.editor.app.output.get_size = lambda: Size(rows=24, columns=40)
+            env.ui.tool('run_command', {'command': 'python very_long_name.py'})
+            env.ui.result({'ok': True, 'exit_code': 0, 'output': 'a\nb\nc\nd'}, elapsed=1.2)
+            ready = threading.Event()
+
+            def inspect(app, text):
+                lines = app.renderer.last_rendered_screen.data_buffer
+                self.assertEqual(lines[0][0].char, '•')
+                self.assertIn('class:tool.success', lines[0][0].style)
+                y, _ = app.transcript_window.render_info._rowcol_to_yx[0, text.index('已折叠')]
+                self.assertGreater(y, 0)
+                for row in range(1, y + 1):
+                    self.assertEqual(lines[row][0].char + lines[row][1].char, '  ')
+                ready.set()
+
+            self.observe(env.ui, inspect)
+            env.ui.run_action(lambda: self.wait(ready))
+
+    def test_scrolled_detail_has_clickable_pinned_heading(self):
+        with self.terminal() as env:
+            ui = env.ui
+            ui.tool('run_command', {'command': 'long-job'})
+            ui.result({'ok': True, 'output': '\n'.join(f'line-{i}' for i in range(100))})
+            ui.toggle_record(ui.events[0])
+            ui._scroll_line = 0
+            ready, pinned, collapsed = [threading.Event() for _ in range(3)]
+
+            def inspect(app, text):
+                line = app.renderer.last_rendered_screen.data_buffer[0]
+                shown = ''.join(line[x].char for x in range(60))
+                if '• Run long-job' in shown and 'line-0' in text:
+                    ready.set()
+                if '收起 · Run long-job' in shown:
+                    self.assertNotIn('收起 · Run', text)
+                    pinned.set()
+                if '97 行已折叠' in text:
+                    self.assertIn('• Run long-job', shown)
+                    collapsed.set()
+
+            def keys():
+                self.wait(ready)
+                env.pipe.send_text('\x1b[6~')
+                self.wait(pinned)
+                env.pipe.send_text('draft\x1b[<0;45;1M\x1b[<0;45;1m')
                 self.wait(collapsed)
                 env.pipe.send_text('\r')
 
@@ -987,7 +1041,7 @@ class LiveTerminalTests(unittest.TestCase):
                 env.ui.tool('search_text', {'query': 'needle'})
                 env.ui.result(tool_failure('PATH_DENIED', 'Protected path'))
                 env.ui.usage({'prompt_tokens': 100, 'completion_tokens': 20})
-                self.assertNotIn(usage, ''.join(t for _, t in env.ui.fragments()))
+                self.assertEqual(''.join(t for _, t in env.ui.fragments()).count(usage), 1)
                 env.ui.toggle_details()
                 self.wait(rendered)
 

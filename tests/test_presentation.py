@@ -83,6 +83,7 @@ class PresentationTests(unittest.TestCase):
     def test_success_output_preview_has_tail_and_disclosure(self):
         record = ToolRecord("run_command", {"command": "python -m unittest", "cwd": "tests"}, {
             "ok": True, "exit_code": 0, "elapsed": 1.23, "output": "one\ntwo\nthree\nfour\nfive"})
+        record.result_tokens = 42
         text = rendered(record)
         self.assertIn("python -m unittest", text)
         self.assertNotIn("工作目录", text)
@@ -91,8 +92,9 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("1.23s", text)
         self.assertNotIn("one\n", text)
         self.assertIn("three", text)
-        self.assertIn("2 行已折叠", text)
-        self.assertIn("Ctrl+T", text)
+        self.assertTrue(text.splitlines()[0].endswith("1.23s · 结果 ≈42 tokens · tests · 2 行已折叠"))
+        self.assertEqual(text.count("已折叠"), 1)
+        self.assertIn("启动时加 --verbose", "".join(t for _, t in tool_fragments(record, interactive=False)))
 
     def test_failed_output_shows_tail_error_exit_and_disclosure(self):
         output = "\n".join(f"failure-{index}" for index in range(8))
@@ -103,7 +105,7 @@ class PresentationTests(unittest.TestCase):
             self.assertIn(line, text)
         self.assertNotIn("failure-0", text)
         self.assertIn("4 行已折叠", text)
-        self.assertIn("Ctrl+T", text)
+        self.assertIn("行已折叠", text.splitlines()[0])
         for line in output.splitlines():
             self.assertIn(line, rendered(record, True))
         self.assertIn("could not capture", text)

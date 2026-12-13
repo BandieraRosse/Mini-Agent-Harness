@@ -16,7 +16,6 @@ class TextRecord:
     body_tokens: int | None = None
     elapsed: float | None = None
     expanded: bool = False
-    usage: str = ''
     _rendered_source: tuple | None = field(default=None, init=False, repr=False)
     _rendered: list = field(default_factory=list, init=False, repr=False)
 
@@ -59,7 +58,7 @@ class SummaryRecord:
             label += f' · ≈{estimate_tokens(self.text):,} tokens'
         if not detailed and len(lines) > 3:
             label += f' · {len(lines)-3} 行已折叠'
-        yield 'class:thought.title', f'{"▾" if detailed else "▸"} {label}\n'
+        yield 'class:thought.title', f'• {label}\n'
         body = self.text.rstrip() if detailed else '\n'.join(_clip(line, 80) for line in lines[-3:])
         for line in body.split('\n'):
             yield 'class:thought', '  │ ' + line + '\n'
@@ -86,8 +85,6 @@ class Transcript:
     def _message_fragments(self, record, width=100):
         enhanced = self.editor is not None
         live = record is self.stream_record
-        if record.style == 'usage' and enhanced and not self.detailed:
-            return
         if enhanced and record.long_input():
             lines = record.text[:-2].splitlines()
             if not (record.expanded or self.detailed):
@@ -111,21 +108,10 @@ class Transcript:
                 yield self._body_count(record)
             else:
                 time = '' if record.elapsed is None else f'{record.elapsed:.2f}s · '
-                yield 'class:tool.muted', f'  {time}≈{record.body_tokens:,} tokens'
-                if record.usage:
-                    yield 'class:fold', '  ▾ 请求用量\n' if record.expanded else '  ▸ 请求用量\n'
-                    if record.expanded:
-                        yield 'class:usage', record.usage
-                else:
-                    yield '', '\n'
+                yield 'class:tool.muted', f'  {time}≈{record.body_tokens:,} tokens\n'
 
     def _tool_fragments(self, event, detailed, width):
-        parts = tool_fragments(event, detailed, width=width, interactive=self.editor is not None)
-        if self.editor is not None:
-            parts[0] = parts[0][0], '▾ ' if detailed else '▸ '
-        yield from parts
-        if event.usage and detailed and not self.detailed:
-            yield 'class:usage', event.usage
+        yield from tool_fragments(event, detailed, width=width, interactive=self.editor is not None)
         if detailed and not self.detailed and event.name == 'run_command' and event.result:
             job = event.result.get('job_id')
             if job:
@@ -179,10 +165,10 @@ class Transcript:
             result = []
             targets = {}
             for event, parts in self._records(start, width):
-                for index, (style, text) in enumerate(parts):
-                    if style == 'class:fold' or (index == 0 and isinstance(event, (ToolRecord, SummaryRecord, CompactRecord))):
-                        targets[len(result)] = event
-                    result.append((style, text))
+                if isinstance(event, (ToolRecord, SummaryRecord, CompactRecord)) or (
+                        isinstance(event, TextRecord) and event.long_input()):
+                    targets[len(result)] = (event, len(parts))
+                result.extend(parts)
             if self._approval is not None:
                 self._approval_fragments(result)
             result = [(style, self._safe(text)) for style, text in result]

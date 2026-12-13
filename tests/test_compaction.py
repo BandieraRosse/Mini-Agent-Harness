@@ -212,6 +212,7 @@ class CompressionTests(unittest.TestCase):
         report, = ui.events
         self.assertIn('上下文已压缩', shown())
         self.assertNotIn('消息索引', shown())
+        self.assertEqual(shown().count('压缩请求用量'), 1)
         ui.toggle_record(report)
         for label in ('手动压缩', '消息索引', '第 1–2 行', '压缩请求用量', '6,083', '1,237', 'remember this'):
             self.assertIn(label, shown())

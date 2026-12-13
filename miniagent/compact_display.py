@@ -114,8 +114,6 @@ class CompactRecord:
 
     def details(self, width):
         yield from self.overview(width)
-        if self.usage is not None:
-            yield 'class:notice', f'压缩请求用量 · {usage_line(self.usage)}\n'
         if self.memory:
             yield 'class:heading', '模型生成的摘要\n'
             yield '', self.memory + '\n'
@@ -137,7 +135,9 @@ class CompactRecord:
 
     def fragments(self, detailed, width):
         style = 'class:error' if self.error else 'class:tool.running' if self.fallback else 'class:compact'
-        yield style, f'{"▾" if detailed else "▸"} {self.title()} · {self.elapsed:.2f}s\n'
+        yield style, f'• {self.title()} · {self.elapsed:.2f}s\n'
+        if self.usage is not None:
+            yield 'class:usage', f'  压缩请求用量 · {usage_line(self.usage)}\n'
         if detailed:
             yield from self.details(width)
             if not self.done and self.index:

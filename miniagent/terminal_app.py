@@ -27,7 +27,7 @@ from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
 from .input import register_completion_bindings, register_editing_bindings
-from .terminal_layout import InputTabs, _copy_transcript_range, _transcript_layout, fold_rows
+from .terminal_layout import InputTabs, _copy_transcript_range, _transcript_layout, draw_collapse_bar, fold_rows
 
 
 class UnifiedApplication(Application):
@@ -45,6 +45,19 @@ class UnifiedApplication(Application):
             rendered_size = self.renderer._last_size
             if rendered_size is not None and self.output.get_size() != rendered_size:
                 self._on_resize()
+
+
+def _composer(terminal, buffer, editing, available, secret):
+    control = BufferControl(buffer=buffer, lexer=terminal._input_lexer(),
+                            key_bindings=ConditionalKeyBindings(editing, available),
+                            # Mask only the value; adding the label first would
+                            # turn the configuration prompt into stars as well.
+                            input_processors=[ConditionalProcessor(PasswordProcessor(), secret), InputTabs(),
+                                BeforeInput(lambda: terminal._safe(
+                                    (terminal._request or {}).get('label', '') + ' › '))])
+    composer = Window(control, height=Dimension(min=1, max=8), always_hide_cursor=~available,
+                      dont_extend_height=True, wrap_lines=True, style='class:input')
+    return control, composer
 
 
 def build_app(terminal, styles):
@@ -100,18 +113,10 @@ def build_app(terminal, styles):
     def withdraw(event):
         terminal.withdraw_pending_input(buffer)
 
-    control = BufferControl(buffer=buffer, lexer=terminal._input_lexer(),
-                            key_bindings=ConditionalKeyBindings(editing, available),
-                            # Mask only the value; adding the label first would
-                            # turn the configuration prompt into stars as well.
-                            input_processors=[ConditionalProcessor(PasswordProcessor(), secret), InputTabs(),
-                                BeforeInput(lambda: terminal._safe(
-                                    (terminal._request or {}).get('label', '') + ' › '))])
-    composer = Window(control, height=Dimension(min=1, max=8), always_hide_cursor=~available,
-                      dont_extend_height=True, wrap_lines=True, style='class:input')
+    control, composer = _composer(terminal, buffer, editing, available, secret)
     user_rows, indented = set(), set()
     snapshot, rows, row_starts = [], [Point(0, 0)], [0]
-    cached, clickable, viewport_width = None, {}, 1
+    cached, fold_map, viewport_width = None, {}, 1
     selection = {'start': None, 'end': None, 'dragging': False, 'edge': 0, 'text': '', 'tabs': [], 'decorations': []}
     drag_task = None
 
@@ -130,7 +135,7 @@ def build_app(terminal, styles):
         return sum(len(line) + 1 for line in lines[:y]) + min(max(0, point.x), len(lines[y]))
 
     def line_prefix(row, wrap):
-        if viewport_width >= 5 and (row in indented or (wrap and row in user_rows)):
+        if viewport_width >= 5 and (row in indented or (wrap and (row in user_rows or row in fold_map))):
             return '  '
         return ''
 
@@ -142,8 +147,8 @@ def build_app(terminal, styles):
             fragments = terminal.fragments(width=width)
             targets = terminal._fold_targets
         if cached is None or cached[0] is not fragments or cached[1] != width:
-            clickable.clear()
-            clickable.update(fold_rows(fragments, targets))
+            fold_map.clear()
+            fold_map.update(fold_rows(fragments, targets))
             (snapshot, selection['tabs'], selection['decorations'],
              user_rows, indented) = _transcript_layout(fragments)
             rows = []
@@ -184,16 +189,19 @@ def build_app(terminal, styles):
     def click_target(event):
         if event.modifiers or terminal.detailed:
             return None
-        return clickable.get(event.position.y)
+        entry = fold_map.get(event.position.y)
+        return entry.event if entry and entry.clickable else None
 
     def toggle_at(event):
         target = click_target(event)
         if target is None or target is not selection.get('target'):
             return
+        toggle_target(target, fold_map[event.position.y].heading)
+
+    def toggle_target(target, heading):
         info = body.render_info
         height = info.window_height if info else 13
         top = max(0, len(rows) - height) if terminal._scroll_line is None else terminal._scroll_line
-        heading = next(y for y, item in clickable.items() if item is target)
         # Keep the heading visible even when the bottom collapse link was used.
         terminal._scroll_line = min(top, row_starts[heading])
         terminal.toggle_record(target)
@@ -223,6 +231,24 @@ def build_app(terminal, styles):
             return None
 
     class TranscriptWindow(Window):
+        def pinned_heading(self, info):
+            if terminal.detailed or info.window_height < 2:
+                return None
+            row, col = info.visible_line_to_row_col[0]
+            entry = fold_map.get(row)
+            if entry and entry.event.expanded and (row > entry.heading or col):
+                return entry
+            return None
+
+        def bar_click(self, event, entry):
+            if event.event_type == MouseEventType.MOUSE_DOWN:
+                clear_selection()
+                selection['bar'] = (entry.event, event.position)
+            elif event.event_type == MouseEventType.MOUSE_UP:
+                target, point = selection.pop('bar', (None, None))
+                if target is entry.event and point == event.position:
+                    toggle_target(target, entry.heading)
+
         def _write_to_screen_at_index(self, screen, mouse_handlers, write_position, parent_style, erase_bg):
             super()._write_to_screen_at_index(screen, mouse_handlers, write_position, parent_style, erase_bg)
             if (not self.render_info or not self.render_info.visible_line_to_row_col
@@ -239,36 +265,49 @@ def build_app(terminal, styles):
                         if cell.char == ' ':
                             line[x] = Char(' ', 'class:user ' + cell.style)
 
+            pinned = self.pinned_heading(info)
+            if pinned:
+                title = fragment_list_to_text(info.ui_content.get_line(pinned.heading))
+                draw_collapse_bar(screen, mouse_handlers, write_position, title)
+
             def handle(mouse_event):
                 release = selection['dragging'] and mouse_event.event_type == MouseEventType.MOUSE_UP
                 if (mouse_event.button != MouseButton.LEFT and not release
                         or self not in app.layout.walk_through_modal_area()):
                     return original(mouse_event)
-                # Window normally clamps blank cells to the last character's
-                # start. Selection uses exclusive end offsets, so that loses
-                # the final character. Map the blank area to the row's end.
-                y = min(mouse_event.position.y - write_position.ypos,
-                        max(info.visible_line_to_row_col))
-                row, start_col = info.visible_line_to_row_col[y]
-                line = selection['text'].split('\n')[row]
-                points = [(col, x) for (r, col), (sy, x) in info._rowcol_to_yx.items()
-                          if r == row and sy == y + write_position.ypos]
-                col, x = max(points, default=(start_col, write_position.xpos))
-                end = col + 1 if col < len(line) else len(line)
-                cells = get_cwidth(Char.display_mappings.get(line[col], line[col])) if col < len(line) else 0
-                while end < len(line) and get_cwidth(line[end]) == 0:
-                    end += 1
-                past_end = mouse_event.position.x >= x + cells
-                at_right_edge = mouse_event.position.x >= write_position.xpos + write_position.width - 1
-                if past_end or at_right_edge:
-                    return self.content.mouse_handler(MouseEvent(
-                        Point(end, row), mouse_event.event_type, mouse_event.button, mouse_event.modifiers))
-                return original(mouse_event)
+                if (pinned and mouse_event.position.y == write_position.ypos
+                        and not selection['dragging'] and not mouse_event.modifiers):
+                    return self.bar_click(mouse_event, pinned)
+                selection.pop('bar', None)
+                return self.select_at(mouse_event, write_position, original)
 
             mouse_handlers.set_mouse_handler_for_range(
                 x_min=write_position.xpos, x_max=write_position.xpos + write_position.width,
                 y_min=write_position.ypos, y_max=write_position.ypos + write_position.height,
                 handler=handle)
+
+        def select_at(self, mouse_event, write_position, original):
+            info = self.render_info
+            # Window normally clamps blank cells to the last character's
+            # start. Selection uses exclusive end offsets, so that loses
+            # the final character. Map the blank area to the row's end.
+            y = min(mouse_event.position.y - write_position.ypos,
+                    max(info.visible_line_to_row_col))
+            row, start_col = info.visible_line_to_row_col[y]
+            line = selection['text'].split('\n')[row]
+            points = [(col, x) for (r, col), (sy, x) in info._rowcol_to_yx.items()
+                      if r == row and sy == y + write_position.ypos]
+            col, x = max(points, default=(start_col, write_position.xpos))
+            end = col + 1 if col < len(line) else len(line)
+            cells = get_cwidth(Char.display_mappings.get(line[col], line[col])) if col < len(line) else 0
+            while end < len(line) and get_cwidth(line[end]) == 0:
+                end += 1
+            past_end = mouse_event.position.x >= x + cells
+            at_right_edge = mouse_event.position.x >= write_position.xpos + write_position.width - 1
+            if past_end or at_right_edge:
+                return self.content.mouse_handler(MouseEvent(
+                    Point(end, row), mouse_event.event_type, mouse_event.button, mouse_event.modifiers))
+            return original(mouse_event)
 
         def _scroll_when_linewrapping(self, ui_content, width, height):
             # Position the viewport directly. Making a hidden cursor visible

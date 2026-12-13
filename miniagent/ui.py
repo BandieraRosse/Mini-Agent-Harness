@@ -538,18 +538,6 @@ class Terminal(Transcript):
             if report.done:
                 self._write(report.fragments(self.detailed, 100))
 
-    def _attach_usage(self, text):
-        # All tools in a parallel batch share one model request.
-        for event in reversed(self.events[self._request_start_index:]):
-            if isinstance(event, ToolRecord):
-                if not event.compact_hidden:
-                    event.usage = text
-            elif isinstance(event, TextRecord) and event.markdown:
-                event.usage = text
-                break
-            else:
-                break
-
     def usage(self, usage, *, compact=False):
         counts = usage_counts(usage)
         with self._lock:
@@ -559,8 +547,6 @@ class Terminal(Transcript):
             self._had_summary = False
             label = '压缩请求用量' if compact else '本次请求用量'
             text = f'  {label} · {usage_line(usage)}{note}\n\n'
-            if self.editor is not None and not compact:
-                self._attach_usage(text)
             self._append(TextRecord(text, 'notice' if compact else 'usage'))
         if self.editor is None:
             self._write([('class:notice', text)])

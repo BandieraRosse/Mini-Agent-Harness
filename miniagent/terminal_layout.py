@@ -1,22 +1,47 @@
 """Map transcript fragments to selectable rows and clickable headings."""
 from bisect import bisect_right
 from heapq import merge
+from typing import NamedTuple
 
+from prompt_toolkit.layout import Window
+from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.processors import Processor, Transformation
-from prompt_toolkit.layout.screen import Char
+from prompt_toolkit.layout.screen import Char, WritePosition
 from prompt_toolkit.utils import get_cwidth
 
 
+class FoldRow(NamedTuple):
+    event: object
+    heading: int
+    clickable: bool
+
+
 def fold_rows(fragments, targets):
+    """Map logical rows, including multi-line fragments and the user band margin."""
     result = {}
-    row = 0
+    row = end = 0
     for index, (style, text) in enumerate(fragments):
         if style == 'class:user' and text.startswith('› '):
             row += 1
         if index in targets:
-            result[row] = targets[index]
-        row += text.count('\n')
+            event, size = targets[index]
+            heading, end = row, index + size
+        count = text.count('\n')
+        if index < end:
+            for y, line in enumerate(text.split('\n'), row):
+                if line or (event.expanded and y < row + count):
+                    clickable = y == heading or style == 'class:fold' or not event.expanded
+                    result[y] = FoldRow(event, heading, clickable)
+        row += count
     return result
+
+
+def draw_collapse_bar(screen, handlers, position, title):
+    """Draw one viewport-only line, keeping it out of selection and scrollback."""
+    area = WritePosition(position.xpos, position.ypos, position.width, 1)
+    label = '  ▴ 收起 · ' + title.removeprefix('• ')
+    bar = Window(FormattedTextControl(label), style='class:fold reverse', always_hide_cursor=True)
+    bar.write_to_screen(screen, handlers, area, '', True, 0)
 
 
 def _expand_transcript_tabs(fragments, tab_width=4):
