@@ -1,4 +1,5 @@
 import copy
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -146,11 +147,11 @@ class CompressionTests(unittest.TestCase):
         raw = [{"role": "assistant", "content": "x" * n} for n in (9600, 9000, 100, 300, 300)]
         refs = dict.fromkeys(range(1, 6))
         dropped = []
-        view = rebuild(raw, refs, dict.fromkeys([1, 2, 3]), {}, 0,
+        view, _ = rebuild(raw, refs, dict.fromkeys([1, 2, 3]), {}, 0,
                        self.agent.compaction_budgets, lambda _: True, dropped)
         self.assertEqual(list(view), [1])
         # With only one recent slot available in the total, remove the oldest first.
-        view = rebuild(raw, refs, {1: None}, {}, 260,
+        view, _ = rebuild(raw, refs, {1: None}, {}, 260,
                        replace(self.agent.compaction_budgets, keep=6000),
                        lambda entries: len(entries) <= 1, [])
         self.assertEqual(list(view), [5])
@@ -162,7 +163,8 @@ class CompressionTests(unittest.TestCase):
         self.client.complete.assert_called_once()
         updates = [call.kwargs for call in self.agent.ui.compaction.call_args_list]
         self.assertIn("stats", updates[0])
-        self.assertIn("ID | TYPE", updates[1]["index"])
+        self.assertEqual(updates[1]["index"][0][1], "用户")
+        self.assertIn("ID | TYPE", self.client.complete.call_args.args[0][-1]["content"])
         self.assertEqual(updates[2]["fallback"], "timeout")
         self.assertTrue(self.session.data["context_failure"])
         self.assertEqual(self.session.active_messages()[-1], self.raw[0])
@@ -214,7 +216,16 @@ class CompressionTests(unittest.TestCase):
         self.assertNotIn('消息索引', shown())
         self.assertEqual(shown().count('压缩请求用量'), 1)
         ui.toggle_record(report)
-        for label in ('手动压缩', '消息索引', '第 1–2 行', '压缩请求用量', '6,083', '1,237', 'remember this'):
+        self.assertNotIn('内容预览', shown())
+        self.assertLess(shown().index('remember this'), shown().index('消息索引'))
+        ui.toggle_record(report.sections['index'])
+        self.assertIn('内容预览', shown())
+        self.assertNotIn('处理结果', shown())
+        ui.toggle_record(report.sections['choices'])
+        ui.toggle_record(report.sections['budget'])
+        self.assertIn('处理结果', shown())
+        self.assertNotIn('第 1–2 行', shown())
+        for label in ('手动压缩', '消息索引', '全文保留', '压缩请求用量', '6,083', '1,237', 'remember this'):
             self.assertIn(label, shown())
         self.assertNotIn('本次请求用量', shown())
         ui.toggle_details()
@@ -237,10 +248,125 @@ class CompressionTests(unittest.TestCase):
             self.agent.compact(True)
         text = output.getvalue()
         for token in ("消息索引", "模型", "正在生成摘要", "handoff text", "保留原文",
-                      "手动压缩", "沿用当前原文", "上下文已就绪"):
+                      "手动压缩", "已保留 · 近期消息", "上下文已就绪"):
             self.assertIn(token, text)
         args, kwargs = self.client.complete.call_args
         self.assertEqual([t["function"]["name"] for t in kwargs["tools"]], ["compact_context"])
         self.assertEqual(kwargs["compaction_limit"], 5000)
         self.assertEqual(args[0][:-1], self.raw)
         self.assertNotIn("compact_context", str(self.agent.tools.schemas))
+
+    def command(self, output, **options):
+        call = dict(id="cmd", type="function", function=dict(name="run_command",
+                    arguments=json.dumps({"command": "gcc --version"})))
+        result = dict(ok=True, complete=True, job_id="abcd12345678", exit_code=0, output=output)
+        result.update(options)
+        self.raw.extend([dict(role="assistant", content=None, tool_calls=[call]),
+                         dict(role="tool", tool_call_id="cmd", content=json.dumps(result))])
+
+    def test_full_ranges_preserve_command_projection_and_call_pair(self):
+        from dataclasses import replace
+        self.agent.compaction_budgets = replace(self.agent.compaction_budgets, recent=0)
+        self.command("gcc 16.2")
+        self.reply(keep=[dict(id=2, ranges=[[1, 1]])])
+        self.agent.compact(True)
+        request = self.client.complete.call_args.args[0]
+        for token in ("gcc --version", "exit 0", "gcc 16.2"):
+            self.assertIn(token, request[-1]["content"])
+        self.assertNotIn("abcd12345678", str(request))
+        self.assertNotIn("job_id", str(self.agent.request_messages()))
+        self.assertIn("job_id", self.raw[1]["content"])
+        self.assertEqual(self.session.active_refs(), {1: None, 2: None})
+        self.assertEqual(self.agent.ui.compaction.call_args.kwargs["sources"], {1: "调用配对", 2: "模型选取"})
+
+    def test_partial_tool_lines_roundtrip_and_stay_private(self):
+        from dataclasses import replace
+        self.agent.compaction_budgets = replace(self.agent.compaction_budgets, recent=0)
+        self.command("hidden first\nvisible\nhidden last")
+        self.reply(keep=[dict(id=2, ranges=[[2, 2]])])
+        self.agent.compact(True)
+        restored = Session(self.session.workspace, "deepseek", "test", save=False).load(self.session.data["id"])
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.active_refs()[2], [[2, 2]])
+        self.assertEqual(restored.active_messages(), self.session.active_messages())
+        tool = next(json.loads(m["content"]) for m in self.agent.request_messages() if m["role"] == "tool")
+        self.assertNotIn("job_id", tool)
+        self.assertEqual(tool["output"], "[lines 2-2]\nvisible\n")
+        self.reply(keep=[dict(id=2, ranges=[[1, 3]])])
+        self.agent.compact(True)
+        self.assertNotIn("hidden", str(self.client.complete.call_args.args[0]))
+        self.assertNotIn(2, self.session.active_refs())
+
+    def test_legacy_json_range_restores_whole_output(self):
+        self.command("first\nsecond")
+        self.session.data.update(context_refs=[[1, None], [2, [[1, 1]]]], context_start=2)
+        self.session.save()
+        restored = Session(self.session.workspace, "deepseek", "test", save=False).load(self.session.data["id"])
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.active_refs(), {1: None, 2: None})
+        self.assertEqual(restored.active_messages(), self.raw)
+
+    def test_usable_jobs_remain_in_index(self):
+        for options in ({"complete": False, "exit_code": None}, {"truncated": True}, {"has_more": True}):
+            self.raw.clear()
+            self.command("log", **options)
+            index = history_index(self.raw, self.session.active_refs(), self.agent.compaction_budgets)
+            self.assertIn("abcd12345678", index)
+            self.assertNotIn("arguments", index)
+
+    @unittest.skipUnless(importlib.util.find_spec("prompt_toolkit"), "prompt-toolkit is not installed")
+    def test_retention_colors_and_actual_budget_outcome(self):
+        from dataclasses import replace
+        from miniagent.ui import Terminal
+        from miniagent.terminal_layout import fold_rows
+        ui = self.agent.ui = Terminal(self.session.redact, plain=True)
+        ui.editor = object()
+        self.agent.compaction_budgets = replace(self.agent.compaction_budgets, recent=0, keep=500)
+        self.raw.append(dict(role="assistant", content="x" * 2000))
+        self.command("bad input", ok=False, exit_code=1)
+        self.reply(keep=[dict(id=3), dict(id=1)])
+        self.agent.compact(True)
+        report, = ui.events
+        ui.toggle_record(report)
+        targets = fold_rows(ui.fragments(), ui._fold_targets)
+        for section in report.sections.values():
+            self.assertTrue(any(row.event is section and row.clickable for row in targets.values()))
+            ui.toggle_record(section)
+        fragments = ui.fragments(width=120)
+        self.assertIn(("class:tool.success", "全文保留 · 调用配对"), fragments)
+        self.assertIn(("class:tool.muted", "仅归档"), fragments)
+        self.assertIn(("class:tool.muted", "未保留 · 超出预算"), fragments)
+        text = "".join(value for _, value in fragments)
+        self.assertIn("✗ exit 1 · bad input", text)
+        self.assertNotIn("超出近期原文预算", text)
+        self.assertIn("采纳 1 条", text)
+        self.assertIn("仅归档", "".join(t for _, t in ui.fragments(width=24)))
+
+    def test_file_previews_show_paths_ranges_counts_and_changes(self):
+        from miniagent.compaction import excerpt
+        from miniagent.history_preview import description
+        cases = [
+            ("read_file", {"path": "main.py", "offset": 8},
+             {"path": "main.py", "content": "8: a\n9: b", "offset": 8, "total_lines": 10},
+             "main.py", "第 8–9 行"),
+            ("search_text", {"query": "hello", "path": "src"},
+             {"matches": [{"text": "hello"}]}, "hello src", "1 处匹配"),
+            ("apply_patch", {"patch": "*** Begin Patch\n*** Update File: main.py\n*** End Patch"},
+             {"files": [{"path": "main.py"}], "diff": "--- a/main.py\n+++ b/main.py\n-old\n+new"},
+             "main.py", "1 个文件 · +1 −1"),
+        ]
+        for name, args, result, call_text, result_text in cases:
+            call = {"function": {"name": name, "arguments": json.dumps(args)}}
+            self.assertIn(call_text, description({"tool_calls": [call]}, None))
+            message = {"role": "tool", "content": json.dumps({"ok": True, **result})}
+            self.assertIn(result_text, description(message, name))
+            if name == "read_file":
+                selected = excerpt(message, [[2, 2]])
+                self.assertIn("9: b", description(selected, name))
+                self.assertNotIn("8: a", selected["content"])
+
+    def test_adjacent_ranges_cover_whole_body(self):
+        from miniagent.compaction import validated
+        self.raw.append({"role": "assistant", "content": "line one\nline two"})
+        items = [{"id": 1, "ranges": [[2, 2], [1, 1]]}]
+        self.assertEqual(validated(items, self.raw, {1: None}, False, 1000, []), {1: None})

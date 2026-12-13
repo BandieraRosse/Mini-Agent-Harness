@@ -378,11 +378,11 @@ class Session:
                        or (index < len(messages) and messages[index]["role"] == "tool")
                        for index in (start, preview_until))):
             raise ValueError("Invalid session context boundary")
-        from .compaction import check_view
+        from .compaction import restore_refs
         if not isinstance(data.get("context_observation", ""), str) or (
                 data.get("context_observation") and "context_refs" not in data):
             raise ValueError("Invalid saved tool observation")
-        check_view(messages, data.get("context_refs", []), start)
+        restore_refs(messages, data, start)
         data["messages"] = messages
         data["context_start"] = start
         data["context_preview_until"] = max(start, preview_until)

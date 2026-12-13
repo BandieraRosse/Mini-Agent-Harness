@@ -13,6 +13,7 @@ def fixed_messages(workspace):
     shell = shell_description()
     environment = (
         f"Workspace: {workspace}\nOS: {platform.platform()}\nShell: {shell}\n"
+        f"MiniAgent source: {Path(__file__).resolve().parent}\n"
         "Paths for file tools and command cwd are relative to the workspace. "
         "Shell commands are not sandboxed. Background jobs belong to this process only."
     )

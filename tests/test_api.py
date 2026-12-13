@@ -10,6 +10,7 @@ import urllib.error
 import urllib.response
 import unittest
 from email.message import Message
+from pathlib import Path
 from unittest.mock import patch
 
 from miniagent.api import APIError, ChatClient, _events
@@ -407,6 +408,7 @@ class APITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as workspace:
             fixed = fixed_messages(workspace)
         shared = fixed[0]["content"]
+        self.assertIn(f"MiniAgent source: {Path(__file__).resolve().parents[1] / 'miniagent'}\n", shared)
         chat = ChatClient(Config(base_url=DEEPSEEK_CHAT_URL), "key")
         native = ChatClient(Config(provider="openai", model="gpt-6-luna"), "key")
         for stream in (True, False):

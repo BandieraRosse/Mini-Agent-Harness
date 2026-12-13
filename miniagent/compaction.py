@@ -3,6 +3,7 @@ import json
 from dataclasses import dataclass
 from collections import Counter
 
+from .history_preview import description, line_source, message_kind
 from .prompts import instruction
 from .budget import estimate_tokens
 
@@ -50,9 +51,15 @@ def prompt(b):
 def excerpt(message, ranges):
     if ranges is None:
         return message
-    lines = (message.get("content") or "").splitlines(keepends=True)
-    return {**message, "content": "\n".join(
-        f"[lines {a}-{b}]\n" + "".join(lines[a-1:b]) for a, b in ranges)}
+    payload, key, text = line_source(message)
+    lines = text.splitlines(keepends=True)
+    if ranges == [[1, len(lines)]]:
+        return message
+    selected = "\n".join(f"[lines {a}-{b}]\n" + "".join(lines[a-1:b]) for a, b in ranges)
+    if payload is not None:
+        payload[key] = selected
+        selected = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return {**message, "content": selected}
 
 
 def preview(text, cap):
@@ -67,18 +74,20 @@ def preview(text, cap):
     return head + "…" + tail if cap >= 4 else ""
 
 
-def history_index(raw, refs, b):
+def history_index(raw, refs, b, *, display=None):
     rows = []
+    names = {}
     for i, ranges in refs.items():
         msg = raw[i-1]
-        body = msg.get("content") or ""
-        text = body
-        if msg.get("tool_calls"):
-            text = json.dumps([c["function"] for c in msg["tool_calls"]], ensure_ascii=False)
-        elif ranges:
-            text = excerpt(msg, ranges)["content"]
-        rows.append((f"{i} | {msg['role'][0].upper()} | {estimate_tokens(msg)} | "
-                     f"{len(body.splitlines())} | ", preview(text, b.preview)))
+        if msg["role"] != "tool":
+            names = {c["id"]: c["function"]["name"] for c in msg.get("tool_calls", ())}
+        name = names.get(msg.get("tool_call_id"))
+        text = preview(description(excerpt(msg, ranges), name), b.preview)
+        size = estimate_tokens(msg)
+        if display is not None:
+            display.append([i, message_kind(msg, name), size, text])
+        lines = len(line_source(msg)[2].splitlines())
+        rows.append((f"{i} | {msg['role'][0].upper()} | {size} | {lines} | ", text))
     for cap in (b.preview, b.preview//2, 4, 0):
         index = "\n".join(["ID | TYPE | TOKENS | LINES | PREVIEW",
                          *(base + preview(p, cap) for base, p in rows)])
@@ -98,7 +107,7 @@ def validated(items, raw, refs, user, review, discarded):
             discarded.append(f"invalid/duplicate ID {i}")
             continue
         msg = raw[i-1]
-        body = msg.get("content") or ""
+        body = line_source(msg)[2]
         if (msg["role"] == "user") != user or (user and estimate_tokens(body) <= review):
             discarded.append(f"role/threshold {i}")
             continue
@@ -114,17 +123,15 @@ def validated(items, raw, refs, user, review, discarded):
             continue
         merged = []
         for a,z in sorted(ranges):
-            if merged and a <= merged[-1][1]:
+            if merged and a <= merged[-1][1] + 1:
                 merged[-1][1] = max(z, merged[-1][1])
             else:
                 merged.append([a,z])
-        valid[i] = merged
+        valid[i] = None if merged == [[1, len(body.splitlines())]] else merged
     return valid
 
 
-def rebuild(raw, refs, keep, users, recent_limit, b, fits, discarded):
-    protected = {i: users.get(i,r) for i,r in refs.items()
-                 if raw[i-1]["role"] == "user" and users.get(i,r) != []}
+def _call_groups(raw, refs):
     groups = {}
     group = []
     for i in refs:
@@ -132,6 +139,13 @@ def rebuild(raw, refs, keep, users, recent_limit, b, fits, discarded):
             group = []
         group.append(i)
         groups[i] = group
+    return groups
+
+
+def rebuild(raw, refs, keep, users, recent_limit, b, fits, discarded):
+    protected = {i: users.get(i,r) for i,r in refs.items()
+                 if raw[i-1]["role"] == "user" and users.get(i,r) != []}
+    groups = _call_groups(raw, refs)
 
     def cost(entries):
         return sum(estimate_tokens(excerpt(raw[i-1], r)) for i,r in entries.items())
@@ -171,14 +185,41 @@ def rebuild(raw, refs, keep, users, recent_limit, b, fits, discarded):
         for j in groups[oldest]:
             recent.pop(j, None)
         discarded.append(f"recent budget {oldest}")
-    return dict(sorted((protected | recent | selected).items()))
+    view = dict(sorted((protected | recent | selected).items()))
+    sources = dict.fromkeys(protected, "用户保护")
+    sources.update(dict.fromkeys(recent, "近期消息"))
+    sources.update({i: "模型选取" if i in keep else "调用配对" for i in selected})
+    return view, sources
 
 
 def failure_message():
     return {"role": "user", "content": "[Previous context compression failed; partial history follows.]"}
 
 
-def check_view(raw, refs, boundary):
+def restore_refs(messages, data, start):
+    legacy = not data.get("context_tool_lines")
+    check_view(messages, data.get("context_refs", []), start, legacy=legacy)
+    if legacy and "context_refs" in data:
+        # Old ranges referred to the serialized envelope, not its output.
+        for item in data["context_refs"]:
+            body = messages[item[0] - 1].get("content") or ""
+            if item[1] == [[1, len(body.splitlines())]]:
+                item[1] = None
+        data["context_tool_lines"] = True
+
+
+def _check_ranges(ranges, lines):
+    end = 0
+    if not isinstance(ranges, list) or not ranges:
+        raise ValueError("Invalid context ranges")
+    for r in ranges:
+        if (not isinstance(r, list) or len(r) != 2 or any(type(n) is not int for n in r)
+                or not end < r[0] <= r[1] <= lines):
+            raise ValueError("Invalid context range")
+        end = r[1]
+
+
+def check_view(raw, refs, boundary, *, legacy=False):
     """Reject corrupt selections before publishing a checkpoint or resuming it."""
     previous = 0
     calls = []
@@ -200,15 +241,9 @@ def check_view(raw, refs, boundary):
                 raise ValueError("Missing selected tool results")
             calls = [c["id"] for c in msg.get("tool_calls", ())]
         if ranges is not None:
-            lines = len((msg.get("content") or "").splitlines())
-            end = 0
-            if not isinstance(ranges, list) or not ranges:
-                raise ValueError("Invalid context ranges")
-            for r in ranges:
-                if (not isinstance(r, list) or len(r) != 2 or any(type(n) is not int for n in r)
-                        or not end < r[0] <= r[1] <= lines):
-                    raise ValueError("Invalid context range")
-                end = r[1]
+            body = (msg.get("content") or "") if legacy else line_source(msg)[2]
+            lines = len(body.splitlines())
+            _check_ranges(ranges, lines)
     if calls:
         raise ValueError("Missing selected tool results")
 

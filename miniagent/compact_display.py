@@ -1,9 +1,11 @@
 """Display a single compression attempt without changing the model's index."""
+from collections import Counter
 from dataclasses import dataclass, field
 import re
 
 from .budget import usage_counts
-from .tables import plain_table
+from .presentation import _clip
+from .tables import plain_table, table
 
 
 ROLES = {'U': '用户', 'A': '模型', 'T': '工具', 'S': '系统'}
@@ -36,8 +38,21 @@ def usage_line(usage):
 
 def _ranges(ranges):
     if ranges is None:
-        return '沿用当前原文'
-    return '、'.join(f'第 {a}–{b} 行' for a, b in ranges) or '仅保留摘要'
+        return '全文'
+    return '、'.join(f'{a}–{b}' if a != b else str(a) for a, b in ranges) + ' 行' if ranges else '仅归档'
+
+
+def _status_table(header, rows, width):
+    cells = [[[('class:heading', title)] for title in header]]
+    for row, kept in rows:
+        style = 'class:tool.success' if kept else 'class:tool.muted'
+        cells.append([[('', str(value))] for value in row[:-1]] + [[(style, row[-1])]])
+    yield from table(cells, width)
+
+
+@dataclass
+class CompactSection:
+    expanded: bool = False
 
 
 @dataclass
@@ -46,9 +61,14 @@ class CompactRecord:
     target: int
     reserve: int
     manual: bool
+    recent: int = 0
+    keep: int = 0
+    sources: dict = field(default_factory=dict)
+    sections: dict = field(default_factory=lambda: {
+        key: CompactSection() for key in ('choices', 'index', 'budget')})
     stats: dict = field(default_factory=dict)
     review: list = field(default_factory=list)
-    index: str = ''
+    index: list = field(default_factory=list)
     index_tokens: int = 0
     elapsed: float = 0
     usage: dict | None = None
@@ -83,63 +103,110 @@ class CompactRecord:
         return (f'{label} · ≈{self.before:,} → {self.after:,} tokens'
                 f' · {direction} {abs(change)/max(1,self.before):.1%}')
 
-    def overview(self, width):
+    def budget(self, width):
         mode = '手动' if self.manual else '自动'
-        yield 'class:heading', f'{mode}压缩 · 目标 {self.target:,} · 预留 {self.reserve:,} tokens\n'
+        yield '', f'{mode}压缩 · 压缩后目标 {self.target:,} · 自动压缩预留 {self.reserve:,} tokens\n'
+        yield '', f'近期原文预算 {self.recent:,} · 模型选取预算 {self.keep:,} tokens\n'
         rows = [('历史消息', '条数', '估算 tokens')]
         for role, (count, tokens) in self.stats.items():
             rows.append((ROLES.get(role[0].upper(), role), count, f'{tokens:,}'))
         if self.stats:
             yield from plain_table(rows, width)
         if self.review:
-            yield '', '待审查用户消息  ' + '、'.join(f'#{i}' for i in self.review) + '\n'
-        if self.index:
-            yield 'class:heading', f'消息索引 · ≈{self.index_tokens:,} tokens\n'
-            rows = [('编号', '角色', 'tokens', '行数', '预览', '最终保留') if self.after is not None
-                    else ('编号', '角色', 'tokens', '行数', '预览')]
-            for line in self.index.splitlines()[1:]:
-                rows.append(self._index_row(line))
-            yield from plain_table(rows, width)
-
-    def _index_row(self, line):
-        parts = line.split(' | ', 4)
-        if len(parts) != 5:
-            parts = ['', '', '', '', line]
-        item, role, size, count, preview = parts
-        row = [item, ROLES.get(role, role), size, count, preview]
+            yield '', '用户消息审查范围  ' + '、'.join(f'#{i}' for i in self.review) + '\n'
         if self.after is not None:
-            ranges = self.retained_ranges.get(int(item), []) if item.isdecimal() else []
-            row.append('已归档' if ranges == [] else '全文' if ranges is None else _ranges(ranges))
-        return row
-
-    def details(self, width):
-        yield from self.overview(width)
-        if self.memory:
-            yield 'class:heading', '模型生成的摘要\n'
-            yield '', self.memory + '\n'
-        if self.selections:
-            yield 'class:heading', '模型选择（选取后大小含行号标记，单位为 tokens）\n'
-            rows = [('编号', '策略', '范围', '原文', '选取后')]
-            for i, kind, ranges, original, selected in self.selections:
-                rows.append((i, kind, _ranges(ranges), f'{original:,}', f'{selected:,}'))
-            yield from plain_table(rows, width)
+            yield '', (f'净变化 {self.after-self.before:+,} tokens · 压缩比 {self.before/max(1,self.after):.2f} 倍'
+                       f' · 用户内容节省 ≈{self.saved:,} tokens\n')
         for item in self.discarded:
-            yield 'class:notice', '筛选说明 · ' + reason(item) + '\n'
+            match = re.match(r'recent (?:limit at archive ID |budget )(\d+)', item)
+            if match and int(match[1]) in self.retained_ranges:
+                continue
+            if not item.startswith(('keep budget ', 'oversized keep ')):
+                yield 'class:notice', '筛选说明 · ' + reason(item) + '\n'
+
+    def index_table(self, width):
+        rows = []
+        for i, kind, size, text in self.index:
+            limit = max(16, width - (50 if self.after is not None else 28))
+            if kind == '命令调用':
+                text = text.removeprefix('run_command ').replace(' · run_command ', ' · ', 1)
+            row = [i, kind, f'{size:,}', _clip(text, limit)]
+            if self.after is None:
+                rows.append(row)
+                continue
+            ranges = self.retained_ranges.get(i, [])
+            status = '全文保留' if ranges is None else '节选 ' + _ranges(ranges) if ranges else '仅归档'
+            if i in self.sources:
+                status += ' · ' + self.sources[i]
+            rows.append((row + [status], i in self.retained_ranges))
+        header = ['编号', '类型', 'tokens', '内容预览']
+        if self.after is None:
+            yield from plain_table([header, *rows], width)
+        else:
+            yield from _status_table([*header, '原文去向 · 原因'], rows, width)
+            yield 'class:notice', '仅归档的原文退出活跃上下文，仍可从会话历史查回。\n'
+
+    def choices(self, width):
+        rows = []
+        for i, ranges, original in self.selections:
+            kept = i in self.retained_ranges
+            if kept:
+                actual = self.retained_ranges[i]
+                status = ('已保留' if actual == ranges else '已保留' + _ranges(actual)) + ' · ' + self.sources[i]
+            elif ranges == []:
+                status = '已按建议归档'
+            else:
+                status = '未保留 · 超出预算'
+            rows.append(((i, _ranges(ranges), f'{original:,}', status), kept))
+        yield from _status_table(('编号', '建议范围', '原文 tokens', '处理结果'), rows, width)
+
+    def panels(self):
+        if self.selections and self.after is not None:
+            accepted = sum((i in self.retained_ranges) == (r != []) for i, r, _ in self.selections)
+            total = len(self.selections)
+            yield 'choices', f'模型建议 · {total} 条 · 采纳 {accepted} 条 · 未采纳 {total-accepted} 条', self.choices
+        if self.index:
+            yield 'index', f'消息索引 · ≈{self.index_tokens:,} tokens', self.index_table
+        yield 'budget', '预算与筛选详情', self.budget
+
+    def summary(self):
+        if self.after is not None:
+            full = sum(r is None for r in self.retained_ranges.values())
+            partial = len(self.retained_ranges) - full
+            yield 'class:heading', (f'上下文已就绪 · 全文保留 {full} 条 · 节选 {partial} 条'
+                                    f' · 仅归档 {self.archived} 条 · 保留原文 ≈{self.retained:,} tokens\n')
+            if self.sources:
+                yield '', ' · '.join(f'{k} {v} 条' for k, v in Counter(self.sources.values()).items()) + '\n'
         if self.fallback:
             yield 'class:tool.running', f'模型压缩失败，改用本地保留策略 · {self.fallback}\n'
-        if self.after is not None:
-            yield '', (f'上下文已就绪 · 净变化 {self.after-self.before:+,} tokens · 压缩比 {self.before/max(1,self.after):.2f} 倍\n'
-                       f'本次归档 {self.archived} 条 · 保留原文 ≈{self.retained:,} tokens · 用户内容节省 ≈{self.saved:,} tokens\n')
-        if self.error:
-            yield 'class:error', self.error + '\n'
+        if self.memory:
+            yield 'class:heading', '上下文摘要\n'
+            yield '', self.memory + '\n'
 
-    def fragments(self, detailed, width):
+    def fragments(self, detailed, width, *, panels=True):
         style = 'class:error' if self.error else 'class:tool.running' if self.fallback else 'class:compact'
         yield style, f'• {self.title()} · {self.elapsed:.2f}s\n'
         if self.usage is not None:
             yield 'class:usage', f'  压缩请求用量 · {usage_line(self.usage)}\n'
         if detailed:
-            yield from self.details(width)
+            yield from self.summary()
+            if panels:
+                for _, title, render in self.panels():
+                    yield 'class:heading', title + '\n'
+                    yield from render(width)
             if not self.done and self.index:
                 yield 'class:compact', f'等待压缩请求返回 · 已用 {self.elapsed:.2f}s\n'
         yield '', '\n'
+
+    def use_sections(self, detailed):
+        return self.expanded and self.done and not detailed
+
+    def records(self, width):
+        yield self, list(self.fragments(True, width, panels=False))
+        for key, title, render in self.panels():
+            section = self.sections[key]
+            parts = [('class:heading', ('  ▾ ' if section.expanded else '  ▸ ') + title + '\n')]
+            if section.expanded:
+                parts.extend(render(width))
+                parts.append(('class:fold', '  ▴ 收起\n'))
+            yield section, parts

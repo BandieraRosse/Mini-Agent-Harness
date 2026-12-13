@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 
 from .budget import estimate_tokens
-from .compact_display import CompactRecord
+from .compact_display import CompactRecord, CompactSection
 from .markdown_display import markdown_fragments
 from .presentation import ToolRecord, tool_fragments, _clip
 from .tables import plain_table
@@ -146,15 +146,21 @@ class Transcript:
                     last_group = event.group
             elif isinstance(event, TextRecord) and event.style == 'user':
                 last_group = None
-            parts = list(self._event_parts(event, width))
-            if event.expanded and not self.detailed and not isinstance(event, TextRecord):
-                if sum(text.count('\n') for _, text in parts) > 6:
-                    parts.append(('class:fold', '  ▴ 收起\n'))
-            yield event, parts
+            yield from self._record_parts(event, width)
+
+    def _record_parts(self, event, width):
+        if isinstance(event, CompactRecord) and event.use_sections(self.detailed):
+            yield from event.records(width)
+            return
+        parts = list(self._event_parts(event, width))
+        if event.expanded and not self.detailed and not isinstance(event, TextRecord):
+            if sum(text.count('\n') for _, text in parts) > 6:
+                parts.append(('class:fold', '  ▴ 收起\n'))
+        yield event, parts
 
     def toggle_record(self, event):
         with self._lock:
-            if not self.detailed and any(item is event for item in self.events):
+            if not self.detailed and (isinstance(event, CompactSection) or any(item is event for item in self.events)):
                 event.expanded = not event.expanded
                 self._changed()
 
@@ -165,7 +171,7 @@ class Transcript:
             result = []
             targets = {}
             for event, parts in self._records(start, width):
-                if isinstance(event, (ToolRecord, SummaryRecord, CompactRecord)) or (
+                if isinstance(event, (ToolRecord, SummaryRecord, CompactRecord, CompactSection)) or (
                         isinstance(event, TextRecord) and event.long_input()):
                     targets[len(result)] = (event, len(parts))
                 result.extend(parts)

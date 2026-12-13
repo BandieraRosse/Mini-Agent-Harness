@@ -124,7 +124,7 @@ class Agent:
         if not force and before < self.compaction_threshold():
             return False
         started = time.monotonic()
-        report = CompactRecord(before, b.target, reserve, force)
+        report = CompactRecord(before, b.target, reserve, force, recent=b.recent, keep=b.keep)
         try:
             return self._compact_tokens(report, started, prefix)
         except BaseException as error:
@@ -145,9 +145,10 @@ class Agent:
             if msg["role"] == "user" and estimate_tokens(raw[i-1]["content"]) > b.user_review:
                 review.append(i)
         self.ui.compaction(report, stats=stats, review=review)
-        index = history_index(raw, refs, b)
+        rows = []
+        index = history_index(raw, refs, b, display=rows)
         request = [*prefix, {"role": "user", "content": compact_prompt(b) + index}]
-        self.ui.compaction(report, index=session.redact(index), index_tokens=estimate_tokens(index))
+        self.ui.compaction(report, index=session.redact.value(rows), index_tokens=estimate_tokens(index))
         if estimate_tokens([*request, TOOL]) + b.output + b.margin > self.context_tokens:
             raise ValueError("压缩请求超过窗口")
         finished = threading.Event()
@@ -184,12 +185,7 @@ class Agent:
         keep = validated(result["keep"], raw, refs, False, b.user_review, discarded)
         summary = session.redact(f"[Working memory through archive ID {len(raw)}. The handoff is complete. "
                                  "Continue the original user task.]\n" + memory)
-        selections = []
-        for i, ranges in {**users, **keep}.items():
-            original = raw[i - 1]
-            selected = estimate_tokens(excerpt(original, ranges)) if ranges != [] else 0
-            selections.append((i, "压缩用户消息" if i in users else "保留原文", ranges,
-                               estimate_tokens(original), selected))
+        selections = [(i, ranges, estimate_tokens(raw[i-1])) for i, ranges in {**users, **keep}.items()]
         self.ui.compaction(report, memory=session.redact(memory), selections=selections)
         return users, keep, summary
 
@@ -238,18 +234,20 @@ class Agent:
                 messages.insert(0, session.memory_message(summary))
             return self._request_size(self.request_messages(messages, fit=False))
 
-        view = rebuild(raw, refs, keep, users, recent_limit, b,
-                       lambda v: size(v) <= min(b.target, self.input_budget), discarded)
+        view, sources = rebuild(raw, refs, keep, users, recent_limit, b,
+                                lambda v: size(v) <= min(b.target, self.input_budget), discarded)
         after = size(view)
         if after > min(b.emergency, self.input_budget):
             raise ValueError(f"受保护上下文 {after} tokens 超过可用预算；已暂停并保留旧上下文")
         check_view(raw, list(view.items()), len(raw))
-        self._save_context(context_refs=list(view.items()), context_failure=failed, context_observation=observation, summary=summary,
+        self._save_context(context_refs=list(view.items()), context_tool_lines=True, context_failure=failed,
+                           context_observation=observation, summary=summary,
                            context_start=len(raw), context_preview_until=len(raw))
         retained = sum(estimate_tokens(excerpt(raw[i-1],r)) for i,r in view.items())
         saved = sum(estimate_tokens(excerpt(raw[i-1],refs[i])) -
                     (estimate_tokens(excerpt(raw[i-1],view[i])) if i in view else 0) for i in users)
-        self.ui.compaction(report, after=after, retained_ranges=view, retained=retained, saved=saved, archived=len(refs)-len(view),
+        self.ui.compaction(report, after=after, sources=sources, recent=recent_limit, retained_ranges=view,
+                           retained=retained, saved=saved, archived=len(refs)-len(view),
                            discarded=[session.redact(item) for item in discarded], emergency=after > b.regular,
                            elapsed=time.monotonic()-started)
         return True
