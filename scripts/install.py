@@ -217,7 +217,8 @@ def add_to_path(bin_dir):
                 value, kind = "", winreg.REG_EXPAND_SZ
             if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
                 raise ValueError("User PATH is not a string")
-            normalize = lambda path: ntpath.normcase(ntpath.normpath(os.path.expandvars(path)))
+            def normalize(path):
+                return ntpath.normcase(ntpath.normpath(os.path.expandvars(path)))
             if normalize(directory) not in {normalize(part) for part in value.split(";") if part}:
                 winreg.SetValueEx(key, "Path", 0, kind, value + (";" if value and not value.endswith(";") else "") + directory)
         notify_environment_change()

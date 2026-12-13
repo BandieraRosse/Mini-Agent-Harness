@@ -1,7 +1,6 @@
 """Run a Luna source repair in a disposable copy. See docs/validation.md."""
 import argparse
 import hashlib
-import json
 import re
 import shutil
 import subprocess

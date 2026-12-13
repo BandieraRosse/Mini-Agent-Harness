@@ -6,7 +6,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from .compaction import Budgets, TOOL, check_view, excerpt, failure_message, history_index, prompt, rebuild, tool_receipt, validated
+from .compaction import Budgets, TOOL, check_view, excerpt, failure_message, history_index, prompt as compact_prompt, rebuild, tool_receipt, validated
 from .api import APIError
 from .tool_errors import tool_failure
 from .messages import MessageDisplay, classify, unapplied_marker
@@ -191,7 +191,7 @@ class Agent:
         self.ui.notice(f"压缩准备 {before} tokens，角色(数量, tokens) {stats}，审查 {review}，目标 {b.target}，预留 {reserve}")
         try:
             index = history_index(raw, refs, b)
-            request = [*prefix, {"role": "user", "content": prompt(b) + index}]
+            request = [*prefix, {"role": "user", "content": compact_prompt(b) + index}]
             self.ui.notice(f"{index}\n索引 {estimate_tokens(index)} tokens")
             if estimate_tokens([*request, TOOL]) + b.output + b.margin > self.context_tokens:
                 raise ValueError("压缩请求超过窗口")

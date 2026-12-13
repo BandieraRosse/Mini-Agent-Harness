@@ -1,0 +1,188 @@
+{
+  "miniagent/api.py": {
+    "lines": 848
+  },
+  "miniagent/api.py:ChatClient._stream": {
+    "CCN": 66,
+    "NLOC": 130,
+    "args": 9
+  },
+  "miniagent/api.py:ChatClient._stream_responses": {
+    "CCN": 73,
+    "NLOC": 106,
+    "args": 9
+  },
+  "miniagent/api.py:ChatClient.complete": {
+    "CCN": 43,
+    "NLOC": 118,
+    "args": 11
+  },
+  "miniagent/api.py:ChatClient.list_models": {
+    "CCN": 23
+  },
+  "miniagent/api.py:_events": {
+    "CCN": 17
+  },
+  "miniagent/api.py:_validate_completion": {
+    "CCN": 38
+  },
+  "miniagent/budget.py:_command_observation": {
+    "CCN": 20
+  },
+  "miniagent/cli.py:main": {
+    "CCN": 111,
+    "NLOC": 309
+  },
+  "miniagent/compaction.py:check_view": {
+    "CCN": 23
+  },
+  "miniagent/compaction.py:rebuild": {
+    "CCN": 26,
+    "args": 8
+  },
+  "miniagent/compaction.py:validated": {
+    "CCN": 29
+  },
+  "miniagent/config.py:Config.__post_init__": {
+    "CCN": 17
+  },
+  "miniagent/config.py:_validate_base_url": {
+    "CCN": 20
+  },
+  "miniagent/core.py": {
+    "lines": 710
+  },
+  "miniagent/core.py:Agent.__init__": {
+    "args": 10
+  },
+  "miniagent/core.py:Agent._compact_chars": {
+    "CCN": 17
+  },
+  "miniagent/core.py:Agent._run": {
+    "CCN": 84,
+    "NLOC": 168
+  },
+  "miniagent/core.py:Agent._select_turn": {
+    "CCN": 19
+  },
+  "miniagent/core.py:Agent.compact": {
+    "CCN": 35,
+    "NLOC": 96
+  },
+  "miniagent/input.py:SlashCompleter.get_completions": {
+    "CCN": 23
+  },
+  "miniagent/input.py:grapheme_boundaries": {
+    "CCN": 21
+  },
+  "miniagent/markdown_display.py:markdown_fragments": {
+    "CCN": 16
+  },
+  "miniagent/messages.py:classify": {
+    "CCN": 29
+  },
+  "miniagent/presentation.py:_details": {
+    "CCN": 41
+  },
+  "miniagent/presentation.py:_heading": {
+    "CCN": 27
+  },
+  "miniagent/presentation.py:tool_fragments": {
+    "CCN": 74
+  },
+  "miniagent/processes.py:ProcessManager._destructive_git": {
+    "CCN": 21
+  },
+  "miniagent/processes.py:ProcessManager._result": {
+    "CCN": 42
+  },
+  "miniagent/processes.py:ProcessManager.poll": {
+    "CCN": 33
+  },
+  "miniagent/processes.py:ProcessManager.run": {
+    "CCN": 48,
+    "NLOC": 99,
+    "args": 9
+  },
+  "miniagent/responses.py:payload": {
+    "CCN": 31
+  },
+  "miniagent/responses.py:project_items": {
+    "CCN": 45
+  },
+  "miniagent/sessions.py:Session._read_session": {
+    "CCN": 38
+  },
+  "miniagent/sessions.py:read_checkpoint": {
+    "CCN": 21
+  },
+  "miniagent/sessions.py:validate_and_repair": {
+    "CCN": 53
+  },
+  "miniagent/skill_admin.py:_write": {
+    "CCN": 19
+  },
+  "miniagent/terminal_app.py": {
+    "lines": 705
+  },
+  "miniagent/terminal_app.py:build_app": {
+    "CCN": 16,
+    "NLOC": 132
+  },
+  "miniagent/terminal_app.py:build_app.cancel": {
+    "CCN": 17
+  },
+  "miniagent/terminal_app.py:build_app.footer": {
+    "CCN": 21
+  },
+  "miniagent/terminal_app.py:build_app.positioned_mouse": {
+    "CCN": 33
+  },
+  "miniagent/tools.py": {
+    "lines": 1001
+  },
+  "miniagent/tools.py:ToolRegistry._commit": {
+    "CCN": 17
+  },
+  "miniagent/tools.py:ToolRegistry._run_command": {
+    "args": 9
+  },
+  "miniagent/tools.py:ToolRegistry._search_text": {
+    "CCN": 49,
+    "NLOC": 82,
+    "args": 11
+  },
+  "miniagent/tools.py:ToolRegistry._validate": {
+    "CCN": 29
+  },
+  "miniagent/tools.py:ToolRegistry._walk": {
+    "CCN": 26
+  },
+  "miniagent/tools.py:_apply_hunks": {
+    "CCN": 19
+  },
+  "miniagent/tools.py:_parse_context_patch": {
+    "CCN": 20
+  },
+  "miniagent/tools.py:_parse_patch": {
+    "CCN": 30
+  },
+  "miniagent/ui.py": {
+    "lines": 881
+  },
+  "miniagent/ui.py:Terminal.approve": {
+    "CCN": 18
+  },
+  "miniagent/ui.py:Terminal.fragments": {
+    "CCN": 19
+  },
+  "miniagent/ui.py:Terminal.restore": {
+    "CCN": 18
+  },
+  "miniagent/ui.py:Terminal.tool": {
+    "CCN": 18
+  },
+  "miniagent/ui.py:Terminal.tool_stream": {
+    "CCN": 17
+  }
+}

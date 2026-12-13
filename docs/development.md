@@ -59,3 +59,12 @@ API 阻塞读取取消测试需要本地 socket pair 和 `socket.shutdown`。测
 详细说明放在对应专题，其他页面通过相对链接引用，避免多处复制容易过期的参数表或验证数字。新专题加入索引，并提供返回索引、仓库首页和 Agent 入口的链接。
 
 `AGENTS.md` 是开发指令，`miniagent/instructions.md` 是内置运行指令，`docs/` 是按需读取的说明；三者的用途不同。文档链接不会自动注入模型上下文，加载行为见 [架构](architecture.md#一轮任务)。
+
+## 质量检查
+
+Linux/macOS 用 `make dev` 安装开发工具。Windows 在虚拟环境中执行 `python -m pip install -e ".[dev]"`。发布包不包含这些工具。
+
+- `make check` 依次运行 `python scripts/check_complexity.py`、`python -m ruff check miniagent scripts tests agent.py` 和完整单测。
+- `make complexity` 使用固定版本 Lizard 检查核心包。函数 CCN、有效行数、参数数目和模块物理行数的建议值分别是 10、50、5 和 500，超过 15、80、7 和 700 则需要例外，超过 25、120、10 和 1000 时重点审查。
+- `scripts/complexity.json` 逐项保留历史上限。新增超标项或已有超标项变差会使检查失败。用 `python scripts/check_complexity.py --snapshot` 查看候选基线，人工核对迁移与例外后收紧上限。不要自动覆盖基线来消除失败。
+- `make coverage` 等价于 `python -m coverage run -m unittest discover -s tests -q` 后执行 `python -m coverage report`，报告包含分支。根据未覆盖的行为补测试，不以拆短函数代替验证。

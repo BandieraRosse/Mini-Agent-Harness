@@ -732,6 +732,9 @@ class LiveTerminalTests(unittest.TestCase):
                 self.assertIs(app.layout.current_window, app.composer_window)
                 self.assertFalse(info.ui_content.show_cursor)
                 self.assertTrue(screen.show_cursor)
+                # A repaint can occur between setting stage and consuming the key.
+                if name in frames or (frames and info.vertical_scroll == frames[stages[stages.index(name) - 1]][1]):
+                    return
                 frames[name] = (buffer.document, info.vertical_scroll,
                                 screen.cursor_positions[app.composer_window])
                 reached[name].set()

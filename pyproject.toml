@@ -12,6 +12,7 @@ dependencies = ["prompt-toolkit>=3.0.43,<4", "ruamel.yaml==0.19.1"]
 
 [project.optional-dependencies]
 terminal = []
+dev = ["lizard==1.26.1", "ruff==0.12.12", "coverage==7.10.6"]
 
 [project.scripts]
 miniagent = "miniagent.cli:main"
@@ -21,3 +22,10 @@ packages = ["miniagent"]
 
 [tool.setuptools.package-data]
 miniagent = ["instructions.md", "system_skills/*/SKILL.md"]
+
+[tool.coverage.run]
+source = ["miniagent"]
+branch = true
+
+[tool.ruff]
+target-version = "py310"
