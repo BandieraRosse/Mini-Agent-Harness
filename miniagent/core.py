@@ -25,6 +25,20 @@ INTERACTIVE_WAIT_MS = 30_000
 RESUMABLE = {'interrupted', 'limit', 'waiting_jobs', 'awaiting_model', 'stalled'}
 
 
+def _observation_key(name, args, result, content):
+    try:
+        params = json.loads(args)
+        if not isinstance(params, dict):
+            return None
+        if name == "read_file":
+            # Different limits can return exactly the same page.
+            params = [result.get("path", params.get("path")), params.get("offset", 1),
+                      params.get("column", 0)]
+        return (name, json.dumps(params, sort_keys=True), content)
+    except (ValueError, RecursionError):
+        return None
+
+
 class Agent:
     def __init__(self, client, session, tools, fixed, ui, max_rounds=40, context_chars=None,
                  context_tokens=CONTEXT_TOKENS, *, phase_diagnostics=False):
@@ -57,9 +71,13 @@ class Agent:
     def tool_statistics(self):
         """Estimate each archived call once, independently of request retries."""
         calls = {}
+        queries = {}
+        seen = set()
         for item in self.session.messages:
             for call in item.get("tool_calls", ()):
                 function = call["function"]
+                if function["name"] in ("read_file", "search_text"):
+                    queries[call["id"]] = function["arguments"]
                 calls[call["id"]] = {
                     "name": function["name"],
                     "arguments": estimate_tokens(function["arguments"]),
@@ -76,6 +94,13 @@ class Agent:
                 continue
             if isinstance(result, dict) and result.get("error_code") != "OUTCOME_UNKNOWN":
                 call["outcome"] = "failed" if result.get("ok") is False else "ok"
+                args = queries.pop(item["tool_call_id"], None)
+                if args is not None and result.get("ok") is True:
+                    key = _observation_key(call["name"], args, result, content)
+                    if key is None:
+                        continue
+                    call["repeat"] = key in seen
+                    seen.add(key)
         return calls
 
     def _model_history(self, messages, preview_count=0, limit=None):
@@ -185,7 +210,7 @@ class Agent:
                 finished.set()
                 timer.join()
             usage = response.get("usage") or {}
-            self.session.record_usage(usage, compact=True)
+            self.session.record_usage(usage, compact=True, manual=force)
             self.ui.usage(usage)
             call, = response["choices"][0]["message"]["tool_calls"]
             if call["function"]["name"] != "compact_context":
@@ -288,7 +313,7 @@ class Agent:
         if self._size(summary_messages) > self.input_budget:
             raise ValueError("Summary input exceeds context budget; original history preserved.")
         response = self.client.complete(summary_messages, tools=None, stream=False)
-        self.session.record_usage(response.get("usage"), compact=True)
+        self.session.record_usage(response.get("usage"), compact=True, manual=force)
         self.ui.usage(response.get("usage") or {})
         summary = response["choices"][0]["message"].get("content")
         if not summary or len(summary) > 16_000:

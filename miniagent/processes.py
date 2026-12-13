@@ -358,7 +358,11 @@ class ProcessManager:
             on_started = getattr(self, 'on_started', None)
             if on_started is not None:
                 on_started(job_id)
-            self._wait(job, 0 if background or purpose == "launch" else yield_time_ms)
+            # Once the notice threshold is exhausted the agent already waits
+            # for required jobs before requesting the model. Keep the initial
+            # observation window so short commands need no synthetic poll.
+            self._wait(job, 0 if background or purpose == "launch" else yield_time_ms,
+                       budgeted=not (purpose == "task" and self.turn_wait_ms == 0))
             if cancel_event is not None and cancel_event.is_set():
                 raise KeyboardInterrupt()
             result = self._observe(job, 0, max_output_bytes, output_mode)

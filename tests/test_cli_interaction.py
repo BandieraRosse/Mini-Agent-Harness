@@ -101,6 +101,35 @@ class CLIInteractionTests(unittest.TestCase):
         self.assertIn("success  ok  参数", output)
         self.assertIn("failure  failed  参数", output)
 
+    def test_turn_statistics_after_resume_without_new_model_requests(self):
+        first = completion()
+        first["usage"] = {"input_tokens": 1200, "output_tokens": 13,
+                          "input_tokens_details": {"cached_tokens": 0}}
+        status, _, _, _ = self.invoke("one\ntwo\n/quit\n", [first, completion()])
+        self.assertEqual(status, 0)
+        status, output, requests, _ = self.invoke("/resume latest\n/stats turns\n/quit\n")
+        self.assertEqual((status, requests), (0, []))
+        self.assertIn("#1  请求 1 次 | 输入 1,200（含缓存 0） | 输出 13（含推理 未知）", output)
+        self.assertIn("#3  请求 1 次 | 输入 未知", output)
+
+    def test_stats_distinguishes_automatic_polls_after_resume(self):
+        session = Session(self.workspace, "custom", "fake")
+        try:
+            session.append({"role": "user", "content": "check"})
+            for identifier in ("runtime_123", "model_123"):
+                session.append({"role": "assistant", "content": None, "tool_calls": [{
+                    "id": identifier, "type": "function",
+                    "function": {"name": "poll_command", "arguments": '{"job_id":"j"}'}}]})
+                session.append({"role": "tool", "tool_call_id": identifier, "content": '{"ok":true}'})
+            session.save()
+        finally:
+            session.close()
+        status, output, requests, _ = self.invoke("/resume latest\n/stats poll_command\n/quit\n")
+        self.assertEqual(status, 0)
+        self.assertEqual(requests, [])
+        self.assertIn("模型发起 1 次 | 自动轮询 1 次", output)
+        self.assertIn("runtime_123  自动轮询", output)
+
     def test_permissions_and_legacy_alias_change_actual_file_authorization(self):
         for index, (enable, disable) in enumerate((("/permissions", "/approval"), ("/approval", "/permissions"))):
             allowed, denied = f"allowed-{index}.txt", f"denied-{index}.txt"

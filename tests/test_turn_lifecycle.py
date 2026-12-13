@@ -32,6 +32,28 @@ class TurnLifecycleTests(unittest.TestCase):
     def agent(self, *responses, **kwargs):
         return Agent(ScriptedClient(responses), self.session, self.tools, [], self.ui, **kwargs)
 
+    def test_repeat_statistics_only_count_matching_successful_observations(self):
+        (self.root / "sample").write_text("hello", encoding="utf-8")
+        calls = [
+            call("a", '{"path":"sample"}', "read_file"),
+            call("b", '{"path":"sample","limit":10}', "read_file"),
+            call("c", '{"path":"sample","query":"hello"}', "search_text"),
+            call("d", '{"query":"hello","path":"sample"}', "search_text"),
+            call("e", '{"query":"hell","path":"sample"}', "search_text"),
+            call("f", '{"path":"missing"}', "read_file"),
+            call("g", '{"path":"missing"}', "read_file"),
+        ]
+        agent = self.agent(completion(None, calls), completion(), completion(None, [
+            call("changed", '{"path":"sample"}', "read_file")]), completion())
+        self.assertTrue(agent.run("read twice"))
+        (self.root / "sample").write_text("updated", encoding="utf-8")
+        self.assertTrue(agent.run("read again"))
+        with patch.object(self.tools, "execute", side_effect=AssertionError):
+            stats = agent.tool_statistics()
+        self.assertEqual({key for key, row in stats.items() if row.get("repeat")}, {"b", "d"})
+        self.assertEqual(stats["g"]["outcome"], "failed")
+        self.assertNotIn("turn_usage", json.dumps(agent.client.requests))
+
     def test_text_only_commentary_continues_until_explicit_final(self):
         progress = completion("[commentary]\nChecking the repository")
         progress["choices"][0]["message"].pop("phase")
@@ -68,6 +90,7 @@ class TurnLifecycleTests(unittest.TestCase):
                 self.assertEqual([m['content'] for m in messages[-2:]], ['补充要求一', '补充要求二'])
                 self.assertEqual(validate_and_repair(messages), messages)
                 self.assertFalse(pending)
+                self.assertEqual(self.session.data["turn_usage"]["0"]["requests"], 2)
 
     def test_untagged_answer_completes_once_without_inventing_a_phase(self):
         for native in (False, True):
@@ -244,6 +267,24 @@ class TurnLifecycleTests(unittest.TestCase):
         result = json.loads(agent.client.requests[-1]['messages'][-1]['content'])
         self.assertEqual(result['exit_code'], 3)
 
+    def test_short_commands_after_wait_threshold_return_direct_results(self):
+        command = python_command("from pathlib import Path; import time\n"
+                                 "while not Path('finish').exists(): time.sleep(.01)")
+        self.ui.result.side_effect = lambda result: (self.root / 'finish').touch()
+        launch = call('launch', json.dumps({'command': command}), 'run_command')
+        short = call('short', json.dumps({'command': python_command("print('done')")}), 'run_command')
+        agent = self.agent(completion(None, [launch]), completion(None, [short]), completion('verified'))
+        with patch('miniagent.core.INTERACTIVE_WAIT_MS', 10):
+            self.assertTrue(agent.run('verify', interactive=True))
+        self.assertEqual(len(agent.client.requests), 3)
+        results = [m for m in self.session.messages if m['role'] == 'tool']
+        self.assertFalse(json.loads(results[0]['content'])['complete'])
+        self.assertTrue(results[1]['tool_call_id'].startswith('runtime_'))
+        self.assertEqual(results[2]['tool_call_id'], 'short')
+        self.assertEqual(json.loads(results[2]['content'])['exit_code'], 0)
+        self.assertEqual(len(results), 3)
+        self.assertEqual(validate_and_repair(self.session.messages), self.session.messages)
+
     def test_paused_jobs_survive_a_separate_prompt_and_resume_together(self):
         command = python_command("from pathlib import Path;import time;"
                                  "\nwhile not Path('finish').exists(): time.sleep(.01)\nraise SystemExit(3)")
@@ -261,6 +302,10 @@ class TurnLifecycleTests(unittest.TestCase):
         self.assertEqual([result['exit_code'] for result in observed], [3, 3])
         self.assertEqual(len(self.manager._jobs), 2)
         self.assertFalse(agent.can_continue)
+        turns = self.session.data["turn_usage"]
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns["0"]["requests"], 2)
+        self.assertEqual(sum(row["requests"] for row in turns.values()), 3)
         self.assertEqual(validate_and_repair(self.session.messages), self.session.messages)
 
     def test_retry_after_saved_job_results_uses_only_the_model_even_after_reload(self):

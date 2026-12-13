@@ -85,9 +85,9 @@ key files, .env or credentials. Do not expose secrets in output.
 
 ## Background tasks
 
-Use the default wait unless independent work can proceed. Set a suitable process
-timeout for long tasks. When a required command is still running and you need
-its result, use poll_command with its job ID. The runtime can keep waiting and
+Use the default wait unless independent work can proceed. For long tasks set
+timeout in seconds and omit yield_time_ms. When a required command is still
+running and you need its result, use poll_command with its job ID. The runtime can keep waiting and
 resume automatically after the interactive wait budget expires.
 
 Observe a terminal result for every required task before finishing. Check

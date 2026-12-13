@@ -56,6 +56,11 @@ def read_checkpoint(path):
                                   'active_turn', 'paused_turns', 'usage'}:
             raise ValueError('Invalid session journal state')
         data.update(event['state'])
+        if 'turn_usage' in event:
+            row = event['turn_usage']
+            if not isinstance(row, dict) or not isinstance(data.setdefault('turn_usage', {}), dict):
+                raise ValueError('Invalid session journal usage')
+            data['turn_usage'].update(row)
         data['messages'].append(event['message'])
         last = sequence
     data['_journal_seq'] = last
@@ -218,7 +223,12 @@ class Session:
         self.data.update(_journal_seq=sequence, updated_at=now())
         state = {key: self.data[key] for key in ('provider', 'model', 'updated_at', 'summary', 'context_start',
                                                'status', 'active_turn', 'paused_turns', 'usage') if key in self.data}
-        event = self.redact.value({'seq': sequence, 'message': self.messages[-1], 'state': state})
+        event = {'seq': sequence, 'message': self.messages[-1], 'state': state}
+        # Only the active turn can change between appends.
+        key = str((self.data.get("active_turn") or {}).get("start"))
+        if key in self.data.get("turn_usage", {}):
+            event["turn_usage"] = {key: self.data["turn_usage"][key]}
+        event = self.redact.value(event)
         fd = os.open(journal_path(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, 'a', encoding='utf-8', newline='\n') as stream:
             stream.write(json.dumps(event, ensure_ascii=False) + '\n')
@@ -228,7 +238,7 @@ class Session:
         if self._pending_appends >= 32:
             self.save()
 
-    def record_usage(self, usage, *, compact=False):
+    def record_usage(self, usage, *, compact=False, manual=False):
         totals = self.data["usage"].copy()
         counts = usage_counts(usage)
         add_usage(totals, counts)
@@ -237,6 +247,14 @@ class Session:
             add_usage(compression, counts)
             totals["compression"] = compression
         self.data["usage"] = totals
+        start = (self.data.get("active_turn") or {}).get("start")
+        if manual or type(start) is not int or not 0 <= start < len(self.messages):
+            return
+        row = self.data.setdefault("turn_usage", {}).setdefault(str(start), {})
+        row["requests"] = row.get("requests", 0) + 1
+        if compact:
+            row["compactions"] = row.get("compactions", 0) + 1
+        add_usage(row, counts)
 
     def active_refs(self):
         """Stable one-based archive IDs, followed by the uncompressed tail."""
@@ -350,7 +368,16 @@ class Session:
         usage = data.setdefault("usage", {"partial_history": bool(messages)})
         if not isinstance(usage, dict) or type(usage.get("partial_history", False)) is not bool:
             raise ValueError("Invalid session usage")
-        for totals in (usage, usage.get("compression", {})):
+        turns = data.get("turn_usage", {})
+        if not isinstance(turns, dict):
+            raise ValueError("Invalid turn usage")
+        for key, row in turns.items():
+            if (not re.fullmatch(r"0|[1-9][0-9]{0,8}", key) or int(key) >= len(messages)
+                    or not isinstance(row, dict) or type(row.get("requests")) is not int
+                    or type(row.get("compactions", 0)) is not int
+                    or not 0 <= row.get("compactions", 0) <= row["requests"] or row["requests"] < 1):
+                raise ValueError("Invalid turn usage entry")
+        for totals in (usage, usage.get("compression", {}), *turns.values()):
             if not isinstance(totals, dict):
                 raise ValueError("Invalid session usage totals")
             for key in ("prompt", "completion", "cached", "reasoning"):

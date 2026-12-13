@@ -306,6 +306,38 @@ class APITests(unittest.TestCase):
                             client.complete([])
                     self.assertEqual(opener.call_count, expected_requests)
 
+    def test_retry_after_respects_server_delay_and_bounds_wait(self):
+        client = ChatClient(Config(max_retries=1), 'secret-token')
+        for code, value, delay in [(429, '3', 3), (503, 'Thu, 01 Jan 1970 00:00:09 GMT', 9),
+                                   (429, 'bad', .5), (503, '31', None)]:
+            with self.subTest(value=value):
+                headers = Message()
+                headers['Retry-After'] = value
+                error = urllib.error.HTTPError(client.config.endpoint, code, 'busy', headers, io.BytesIO())
+                with patch.object(client._opener, 'open', side_effect=[error, TimeoutError()]) as opener, \
+                        patch('miniagent.api.time.time', return_value=0), patch('miniagent.api.time.sleep') as sleep:
+                    with self.assertRaises(APIError) as caught:
+                        client.complete([])
+                if delay is None:
+                    sleep.assert_not_called()
+                    self.assertEqual(opener.call_count, 1)
+                    self.assertIn('Retry-After', str(caught.exception))
+                else:
+                    sleep.assert_called_once_with(delay)
+                    self.assertEqual(opener.call_count, 2)
+
+    def test_responses_eof_retries_only_before_output(self):
+        client = ChatClient(Config(max_retries=1), 'secret-token')
+        for kind in ('response.created', 'response.function_call_arguments.done',
+                     'response.reasoning_text.delta', 'response.output_text.delta'):
+            with self.subTest(kind=kind):
+                data = ('data: ' + json.dumps({'type': kind, 'delta': 'x'}) + '\n\n').encode()
+                with patch.object(client._opener, 'open', side_effect=[io.BytesIO(data), io.BytesIO()]) as opener, \
+                        patch('miniagent.api.time.sleep'):
+                    with self.assertRaisesRegex(APIError, 'terminal event'):
+                        client.complete([])
+                self.assertEqual(opener.call_count, 2 if kind == 'response.created' else 1)
+
     def test_deepseek_responses_stream_replays_reasoning_phase_and_tool_pair(self):
         client = ChatClient(Config(max_retries=0), "secret-token")
         reasoning = {"type": "reasoning", "content": [

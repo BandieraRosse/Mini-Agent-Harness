@@ -371,7 +371,10 @@ def main(argv=None):
                                  (' chars (legacy override)' if args.context_chars is not None else ' estimated tokens'))
                         ui.print(ui.statistics(include_compression=True))
                     elif command == "/stats":
-                        show_tool_statistics(ui, agent, argument)
+                        if argument == "turns":
+                            show_turn_statistics(ui, agent.session)
+                        else:
+                            show_tool_statistics(ui, agent, argument)
                     elif command == "/paste" and ui.editor:
                         ui.notice("增强输入支持 Alt+Enter/Ctrl+J 换行，也可直接粘贴多行。")
                     elif command not in {"/help", "/new", "/clear", "/sessions", "/resume", "/save", "/compact", "/permissions", "/approval"}:
@@ -410,8 +413,28 @@ def main(argv=None):
             ui.close()
 
 
+def show_turn_statistics(ui, session):
+    turns = session.data.get("turn_usage", {})
+    if not turns:
+        ui.notice("暂无逐轮用量。旧会话的累计用量无法拆分。")
+        return
+    ui.print("逐轮用量（按任务起始消息编号，仅含开始统计后收到的模型回复）")
+    for key, row in sorted(turns.items(), key=lambda item: int(item[0])):
+        def count(field):
+            if field not in row:
+                return "未知"
+            return f"{row[field]:,}" + ("+未知" if row.get(field + "_missing") else "")
+
+        compact = f"（含压缩 {row['compactions']} 次）" if row.get("compactions") else ""
+        ui.print(f"#{int(key) + 1}  请求 {row['requests']} 次{compact} | "
+                 f"输入 {count('prompt')}（含缓存 {count('cached')}） | "
+                 f"输出 {count('completion')}（含推理 {count('reasoning')}）")
+
+
 def show_tool_statistics(ui, agent, name):
     totals = {}
+    automatic_polls = 0
+    repeats = {}
     for call_id, call in agent.tool_statistics().items():
         tool = call["name"]
         if name and tool != name:
@@ -423,8 +446,13 @@ def show_tool_statistics(ui, agent, name):
         row[2] += outcome == "unknown"
         row[3] += arguments
         row[4] += result
+        automatic = tool == "poll_command" and call_id.startswith("runtime_")
+        automatic_polls += automatic
+        if call.get("repeat"):
+            repeats[tool] = repeats.get(tool, 0) + 1
         if name:
-            ui.print(f"{call_id}  {outcome}  参数 {arguments:,} | 结果 {result:,}")
+            source = "  自动轮询" if automatic else "  相同结果" if call.get("repeat") else ""
+            ui.print(f"{call_id}{source}  {outcome}  参数 {arguments:,} | 结果 {result:,}")
     if not totals:
         ui.notice("当前会话没有匹配的工具调用。")
         return
@@ -433,6 +461,10 @@ def show_tool_statistics(ui, agent, name):
             totals.items(), key=lambda item: (-(item[1][3] + item[1][4]), item[0])):
         ui.print(f"{tool}  {count} 次 | 失败 {failures} | 未知 {unknown} | "
                  f"参数 {arguments:,} | 结果 {result:,} | 合计 {arguments + result:,}")
+        if tool == "poll_command":
+            ui.print(f"  模型发起 {count - automatic_polls} 次 | 自动轮询 {automatic_polls} 次")
+        if tool in ("read_file", "search_text"):
+            ui.print(f"  重复且结果相同 {repeats.get(tool, 0)} 次")
 
 
 def show_sessions(ui, session):

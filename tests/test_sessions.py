@@ -54,6 +54,32 @@ class SessionTests(unittest.TestCase):
         totals = self.reopen().data["usage"]
         self.assertTrue(totals["partial_history"])
 
+    def test_usage_by_turn_survives_checkpoint_and_incremental_recovery(self):
+        for start in (0, 2):
+            self.session.data["active_turn"] = {"start": start, "jobs": []}
+            self.session.append({"role": "user", "content": "work"})
+            self.session.record_usage({"input_tokens": 40}, compact=True)
+            self.session.record_usage({"prompt_tokens": start, "completion_tokens": 5})
+            self.session.record_usage({"input_tokens": 20}, compact=True, manual=True)
+            self.session.append({"role": "assistant", "content": "done"})
+            if not start:
+                self.session.save()
+        data = self.reopen().data
+        self.assertEqual(data["usage"]["prompt"], 122)
+        self.assertEqual(data["turn_usage"]["0"]["prompt"], 40)
+        second = data["turn_usage"]["2"]
+        self.assertEqual((second["prompt"], second["requests"], second["compactions"]), (42, 2, 1))
+        self.assertTrue(second["completion_missing"])
+        self.assertNotIn("turn_usage", json.dumps(data["messages"]))
+
+    def test_invalid_turn_usage_is_rejected(self):
+        self.session.append({"role": "user", "content": "work"})
+        for row in ({"requests": True}, {"requests": 1, "prompt": -1}, {"requests": 1, "compactions": 2}):
+            self.session.data["turn_usage"] = {"0": row}
+            self.session.save()
+            with self.assertRaises(ValueError):
+                Session(self.workspace, "deepseek", "fake-model", save=False).load("latest")
+
     def test_crash_checkpoint_repairs_all_unrecorded_outcomes_without_replay(self):
         self.session.data["status"] = "running"
         self.session.append({"role": "user", "content": "run three commands"})

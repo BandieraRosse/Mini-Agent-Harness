@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from . import __version__
@@ -28,10 +29,24 @@ CHAT_PHASE_INSTRUCTION = (
     "or [final_answer] for the terminal reply. Tool calls alone need no text."
 )
 TRANSIENT_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
+MAX_RETRY_AFTER = 30
 MISSING_REASONING = re.compile(
     r"The `?reasoning_text`? in the thinking mode must be passed back to the API\."
     r"(?: \(request_id: [A-Za-z0-9_.:/-]+\))?"
 )
+
+
+def _retry_after(value: str) -> float:
+    value = value.strip()
+    if value.isascii() and value.isdigit():
+        return float(value)
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is not None:
+            return max(0, date.timestamp() - time.time())
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    return 0
 
 
 class APIError(RuntimeError):
@@ -468,6 +483,7 @@ class ChatClient:
         for attempt in range(self.config.max_retries + 2):
             self.check_cancelled()
             progress = {"generated": False}
+            retry_after = 0
             missing_reasoning = False
             request_id = None
             phase_fields = set() if phase_diagnostics else None
@@ -519,6 +535,11 @@ class ChatClient:
                     error.close()
                 failure = APIError(f"API HTTP {error.code}: {detail}", error.code,
                                    error.code in TRANSIENT_STATUSES)
+                if error.code in (429, 503) and error.headers:
+                    retry_after = _retry_after(error.headers.get("Retry-After", ""))
+                    if retry_after > MAX_RETRY_AFTER:
+                        failure = APIError(f"{failure} (Retry-After exceeds {MAX_RETRY_AFTER}s, try later)",
+                                           error.code)
                 missing_reasoning = error.code == 400 and MISSING_REASONING.fullmatch(detail)
             except (TimeoutError, socket.timeout):
                 failure = APIError("API request timed out; try again or increase --timeout", retryable=True)
@@ -543,7 +564,7 @@ class ChatClient:
                     or not failure.retryable or attempt >= self.config.max_retries):
                 failure.request_id = failure.request_id or request_id
                 raise failure from None
-            delay = min(0.5 * 2 ** attempt, 4.0)
+            delay = max(retry_after, min(0.5 * 2 ** attempt, 4.0))
             if self.cancel_event is not None:
                 self.cancel_event.wait(delay)
             else:
@@ -626,7 +647,7 @@ class ChatClient:
                         if not any(p["id"] == call["id"] for p in previews.values()):
                             on_tool({"index": len(previews) + index, "id": call["id"], **call["function"]})
                 return completion
-            if kind.startswith("response.output_item.") or kind.endswith(".delta"):
+            if kind.startswith("response.output_item.") or kind.endswith((".delta", ".done")):
                 progress["generated"] = True
             if kind == "response.reasoning_text.delta" and on_reasoning:
                 part = chunk.get("delta")

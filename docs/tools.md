@@ -114,6 +114,8 @@ Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profil
 
 `max_output_bytes` 限制本次 `output` 和 `output_tail` 合计的 UTF-8 字节数，可显式设为 256–65,536。省略时运行中为 **2 KiB**，成功终态为 **4 KiB**，失败终态为 **8 KiB**。`run_command` 默认提供运行中尾部或结束时的首尾快照。默认 `poll_command` 从该次启动结果或上次默认轮询的末尾继续读取。没有新输出时 `output` 为空，状态和退出码仍会返回。可以随时指定 `output_mode=tail`、`output_mode=head_tail` 或按 `offset` 单独查看已保留的日志，各自不推进默认轮询的游标。
 
+交互回合累计等待达到 30 秒后，后续必需命令仍按 `yield_time_ms` 等待首次结果。窗口内结束时直接返回终态，超出窗口时由运行时继续等待并自动轮询。显式后台启动和零等待仍立即返回。自动轮询会写入会话，本身不请求模型。
+
 编译或测试若返回 `complete: false`，用 `poll_command(job_id)` 等待终态，再检查 `ok` 和 `exit_code`。需要调整等待上限时传 `wait_ms`。常规 `unittest` 验证使用 `-q`，需要逐项测试名称时使用 `-v`。
 
 - `page` 按 `next_offset` 逐页读取保留的日志。只要显式传 `offset`，包括 `0`，且未指定其他视图，就选用页模式。收到终态后，按需读取剩余输出。
