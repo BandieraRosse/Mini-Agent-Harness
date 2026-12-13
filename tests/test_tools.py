@@ -320,6 +320,50 @@ class ToolTests(unittest.TestCase):
                     denied = self.call(name, path=".config/miniagent", **args)
                     self.assertEqual(denied["error_code"], "PATH_DENIED")
 
+    def test_installed_source_is_read_only_and_does_not_expose_profile(self):
+        profile = "AppData/Local/MiniAgent"
+        release = profile + "/releases/0.4.4-test"
+        source = release + "/miniagent/core.py"
+        prompt = release + "/miniagent/prompts/instructions.md"
+        self.write(source, "def needle(): pass  # SECRET")
+        self.write(prompt, "needle")
+        self.write(release + "/agent.py", "needle")
+        private = [profile + "/keys/provider.key", profile + "/config.json", profile + "/hidden.py",
+                   release + "/miniagent/.env", release + "/miniagent/private.key"]
+        for path in private:
+            self.write(path, "needle")
+        with mock.patch("miniagent.config.user_directory", return_value=self.root / profile):
+            listing = self.call("list_directory", path=profile)
+            self.assertEqual(listing["entries"], [{"path": profile + "/releases", "type": "directory"}])
+            self.assertIn("[redacted]", self.call("read_file", path=source)["content"])
+            self.assertTrue(self.call("list_symbols", path=source)["ok"])
+            self.assertTrue(self.call("read_file", path=prompt)["ok"])
+            for base in (".", profile, release):
+                expected = {source, prompt, release + "/agent.py"}
+                self.assertEqual(set(self.call("find_files", path=base)["files"]), expected)
+                hits = self.call("search_text", path=base, query="needle", files_only=True)
+                self.assertEqual(set(hits["files"]), expected)
+            for path in private:
+                self.assertEqual(self.call("read_file", path=path)["error_code"], "PATH_DENIED")
+                self.assertEqual(self.call("search_text", path=path, query="needle")["error_code"], "PATH_DENIED")
+            self.assertEqual(self.call("list_directory", path=profile + "/keys")["error_code"], "PATH_DENIED")
+            self.assertEqual(self.call("create_file", path=source + ".py", content="x")["error_code"], "PATH_DENIED")
+            self.assertEqual(self.call("replace_text", path=source, old_text="pass", new_text="x")["error_code"],
+                             "PATH_DENIED")
+
+    def test_release_symlinks_cannot_expose_credentials(self):
+        key = self.write("profile/keys/test.key", "private")
+        folder = self.root / "profile/releases/v1/miniagent"
+        folder.mkdir(parents=True)
+        try:
+            (folder / "alias.py").symlink_to(key)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        with mock.patch("miniagent.config.user_directory", return_value=self.root / "profile"):
+            self.assertEqual(self.call("read_file", path=str(folder / "alias.py"))["error_code"], "PATH_DENIED")
+            self.assertEqual(self.call("search_text", query="private")["matches"], [])
+            self.assertEqual(self.call("list_directory", path=str(folder))["entries"], [])
+
     def test_search_continues_after_an_unreadable_subdirectory(self):
         self.write("blocked/private.txt", "needle")
         self.write("readable/public.txt", "needle")

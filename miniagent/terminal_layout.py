@@ -19,18 +19,20 @@ class FoldRow(NamedTuple):
 def fold_rows(fragments, targets):
     """Map logical rows, including multi-line fragments and the user band margin."""
     result = {}
+    headings = {}
     row = end = 0
     for index, (style, text) in enumerate(fragments):
         if style == 'class:user' and text.startswith('› '):
             row += 1
         if index in targets:
             event, size = targets[index]
-            heading, end = row, index + size
+            heading, end = headings.setdefault(id(event), row), index + size
         count = text.count('\n')
         if index < end:
             for y, line in enumerate(text.split('\n'), row):
                 if line or (event.expanded and y < row + count):
-                    clickable = y == heading or style == 'class:fold' or not event.expanded
+                    clickable = (y < heading + getattr(event, 'summary_rows', 1)
+                                 or style == 'class:fold' or not event.expanded)
                     result[y] = FoldRow(event, heading, clickable)
         row += count
     return result

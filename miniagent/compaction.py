@@ -5,7 +5,7 @@ from collections import Counter
 
 from .history_preview import description, line_source, message_kind
 from .prompts import instruction
-from .budget import estimate_tokens
+from .budget import estimate_tokens, history_tokens, model_observation
 
 
 @dataclass(frozen=True)
@@ -74,7 +74,33 @@ def preview(text, cap):
     return head + "…" + tail if cap >= 4 else ""
 
 
-def history_index(raw, refs, b, *, display=None):
+def history_sizes(raw, refs):
+    """Resolve names by call ID even when selected groups are in priority order."""
+    names = {c["id"]: c["function"]["name"] for i in refs for c in raw[i-1].get("tool_calls", ())}
+    return {i: history_tokens(excerpt(raw[i-1], r), names.get(raw[i-1].get("tool_call_id")))
+            for i, r in refs.items()}
+
+
+def _message_detail(message, name):
+    if message["role"] == "tool":
+        projected = model_observation(message, name)
+        payload, key, text = line_source(projected)
+        if payload is None:
+            return text
+        payload.pop(key)
+        tail = payload.pop("output_tail", None)
+        parts = [json.dumps(payload, ensure_ascii=False), text]
+        if isinstance(tail, str) and tail:
+            parts.extend(["…", tail])
+        return "\n".join(parts)
+    parts = [message.get("content") or message.get("refusal") or ""]
+    for call in message.get("tool_calls", ()):
+        function = call["function"]
+        parts.append(f'{function["name"]} {function["arguments"]}')
+    return "\n".join(filter(None, parts))
+
+
+def history_index(raw, refs, b, *, display=None, sizes=None, details=None):
     rows = []
     names = {}
     for i, ranges in refs.items():
@@ -82,8 +108,11 @@ def history_index(raw, refs, b, *, display=None):
         if msg["role"] != "tool":
             names = {c["id"]: c["function"]["name"] for c in msg.get("tool_calls", ())}
         name = names.get(msg.get("tool_call_id"))
-        text = preview(description(excerpt(msg, ranges), name), b.preview)
-        size = estimate_tokens(msg)
+        visible = excerpt(msg, ranges)
+        text = preview(description(visible, name), b.preview)
+        size = sizes[i] if sizes is not None else history_tokens(visible, name)
+        if details is not None:
+            details[i] = _message_detail(visible, name)
         if display is not None:
             display.append([i, message_kind(msg, name), size, text])
         lines = len(line_source(msg)[2].splitlines())
@@ -148,7 +177,7 @@ def rebuild(raw, refs, keep, users, recent_limit, b, fits, discarded):
     groups = _call_groups(raw, refs)
 
     def cost(entries):
-        return sum(estimate_tokens(excerpt(raw[i-1], r)) for i,r in entries.items())
+        return sum(history_sizes(raw, entries).values())
 
     recent = {}
     used = 0
@@ -163,23 +192,26 @@ def rebuild(raw, refs, keep, users, recent_limit, b, fits, discarded):
         recent.update(batch)
         used += size
     selected = {}
+    selected_cost = 0
     exhausted = False
     for i, r in keep.items():
         if i in recent or i in selected:
             continue
         batch = {j: keep.get(j, refs[j]) for j in groups[i]}
         candidate = selected | batch
-        if cost(batch) > b.keep:
+        size = cost(batch)
+        if size > b.keep:
             discarded.append(f"oversized keep {i}")
             continue
         if not exhausted and selected and not fits(protected | recent | batch):
             discarded.append(f"oversized keep {i} at context target")
             continue
-        if exhausted or cost(candidate) > b.keep or not fits(protected | recent | candidate):
+        if exhausted or selected_cost + size > b.keep or not fits(protected | recent | candidate):
             exhausted = bool(selected) or exhausted
             discarded.append(f"keep budget {i}")
             continue
         selected = candidate
+        selected_cost += size
     while recent and not fits(protected | recent | selected):
         oldest = min(recent)
         for j in groups[oldest]:

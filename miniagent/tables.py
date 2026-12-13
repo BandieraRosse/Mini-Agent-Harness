@@ -48,17 +48,23 @@ def _row(cells, widths, alignment):
         yield '', '\n'
 
 
-def table(rows, width, alignment=None):
+def _vertical_row(header, row):
+    for title, value in zip(header, row):
+        if row is not header:
+            yield from title
+            yield 'class:tool.muted', '  '
+        yield from value
+        yield '', '\n'
+
+
+def table_rows(rows, width, alignment=None):
+    """Keep the header and each logical row separate for interactive tables."""
     count = len(rows[0])
     available = width - (count - 1) * 2
     if available < 5 * count:
-        for row in rows[1:] or [rows[0]]:
-            for title, value in zip(rows[0], row):
-                if row is not rows[0]:
-                    yield from title
-                    yield 'class:tool.muted', '  '
-                yield from value
-                yield '', '\n'
+        yield [] if len(rows) > 1 else list(_vertical_row(rows[0], rows[0]))
+        for row in rows[1:]:
+            yield list(_vertical_row(rows[0], row))
         return
     widths = [max(2, max(map(_size, column))) for column in zip(*rows)]
     # Freeze short columns first, then share the remaining space.
@@ -66,9 +72,15 @@ def table(rows, width, alignment=None):
         widths[j] = min(widths[j], available // (count - remaining))
         available -= widths[j]
     for i, row in enumerate(rows):
-        yield from _row(row, widths, alignment or ['left'] * count)
+        parts = list(_row(row, widths, alignment or ['left'] * count))
         if not i:
-            yield 'class:tool.muted', '─' * (sum(widths) + 2 * (count - 1)) + '\n'
+            parts.append(('class:tool.muted', '─' * (sum(widths) + 2 * (count - 1)) + '\n'))
+        yield parts
+
+
+def table(rows, width, alignment=None):
+    for parts in table_rows(rows, width, alignment):
+        yield from parts
 
 
 def plain_table(rows, width):

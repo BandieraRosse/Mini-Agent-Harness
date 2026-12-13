@@ -102,6 +102,28 @@ def estimate_tokens(value) -> int:
     return math.ceil(ascii_bytes / 3 + other_bytes / 2)
 
 
+def history_tokens(message, name=None):
+    """Count visible text and calls, excluding archive and replay metadata."""
+    if message["role"] == "tool":
+        return estimate_tokens(model_observation(message, name)["content"])
+    body = message.get("content") or message.get("refusal") or ""
+    calls = message.get("tool_calls")
+    return estimate_tokens(body) + (estimate_tokens(calls) if calls else 0)
+
+
+def request_size(messages, schemas, config, *, chars=False):
+    """Count normalized messages once, including only replayed reasoning."""
+    omitted = {"responses_items", "responses_reasoning"}
+    if getattr(config, "provider", None) == "openai" and not getattr(config, "uses_responses", False):
+        omitted.add("reasoning_content")
+    normalized = [
+        {k: v for k, v in msg.items() if k not in omitted}
+        if msg["role"] == "assistant" else msg for msg in messages
+    ]
+    normalized.append(schemas)
+    return len(json.dumps(normalized, ensure_ascii=False)) if chars else estimate_tokens(normalized)
+
+
 def preview_result(message, limit):
     """Keep call pairing and operational metadata; the archive keeps full text."""
     if message.get("role") != "tool" or len(message["content"]) <= limit:

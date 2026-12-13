@@ -6,10 +6,11 @@ import fnmatch
 import os
 from pathlib import Path
 
+from .. import config
 from ..tool_errors import ToolError
 
 
-from .files import _bounded_text, _protected, MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE
+from .files import _bounded_text, _protected, _source_visible, MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE
 
 
 MAX_SCAN_FILES = 10_000
@@ -88,9 +89,7 @@ class SearchTools:
 
     def _walk(self, base: Path, scan: _ScanState, directory_prefix: tuple[str, ...] = ()):
         """Discover files in name order within each directory."""
-        from ..config import user_directory
-
-        protected_dir = user_directory().resolve()
+        protected_dir = config.user_directory().resolve()
         workspace_depth = len(self.workspace.parts) if directory_prefix else 0
         pending = [base]
         scanned = found = 0
@@ -121,14 +120,14 @@ class SearchTools:
                     if item.is_symlink():
                         continue
                     entry = Path(item.path)
-                    if entry == protected_dir:
+                    if not _source_visible(entry, protected_dir, item.is_dir(follow_symlinks=False)):
                         continue
                     # Windows directory enumeration also supplies the reparse tag.
                     # Name surrogates (including junctions) can redirect traversal.
                     if os.name == "nt" and (tag := item.stat(follow_symlinks=False).st_reparse_tag):
                         if tag & _REPARSE_NAME_SURROGATE:
                             continue
-                        entry = self._path(str(entry))
+                        entry = self._path(str(entry), read_only=True)
                     if item.is_dir(follow_symlinks=False):
                         if directory_prefix:
                             parts = entry.parts[workspace_depth:]
@@ -152,7 +151,8 @@ class SearchTools:
             pending.extend(reversed(directories))
 
     def _list_directory(self, path: str = ".", offset: int = 0, limit: int = 100) -> dict:
-        base = self._path(path, directory=True)
+        base = self._path(path, directory=True, read_only=True)
+        profile = config.user_directory().resolve()
         entries = []
         scan_truncated = False
         with os.scandir(base) as iterator:
@@ -162,7 +162,7 @@ class SearchTools:
                     scan_truncated = True
                     break
                 entry = Path(item.path)
-                if self._safe_entry(entry):
+                if self._safe_entry(entry) and _source_visible(entry, profile, item.is_dir(follow_symlinks=False)):
                     entries.append(entry)
         entries.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
         result = []
@@ -179,7 +179,7 @@ class SearchTools:
                 "scan_truncated": scan_truncated}
 
     def _find_files(self, pattern: str = "*", path: str = ".", offset: int = 0, limit: int = 100) -> dict:
-        base = self._path(path, directory=True)
+        base = self._path(path, directory=True, read_only=True)
         files = []
         total = chars = 0
         scan = _ScanState()
@@ -212,7 +212,7 @@ class SearchTools:
         terms = queries if queries is not None else [query]
         if any(not term or "\n" in term or "\r" in term for term in terms):
             raise ToolError("Search terms must be nonempty literal text on one line.")
-        base = self._path(path)
+        base = self._path(path, read_only=True)
         if not base.exists():
             raise ToolError("Search path does not exist.", "NOT_FOUND")
         needles = set(terms if case_sensitive else (term.casefold() for term in terms))

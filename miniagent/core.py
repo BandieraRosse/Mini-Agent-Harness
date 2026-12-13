@@ -7,13 +7,13 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from . import images
-from .compaction import Budgets, TOOL, check_view, excerpt, failure_message, history_index, prompt as compact_prompt, rebuild, tool_receipt, validated
+from .compaction import Budgets, TOOL, check_view, excerpt, failure_message, history_index, history_sizes, prompt as compact_prompt, rebuild, tool_receipt, validated
 from .compact_display import CompactRecord
 from .api import APIError
 from .tool_errors import tool_failure
 from .messages import classify, unapplied_marker
 from .reply import ReplyDisplay, discard_reply
-from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result, tool_statistics
+from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result, request_size, tool_statistics
 from .prompts import instruction
 
 
@@ -47,7 +47,8 @@ class Agent:
         return len(json.dumps(value, ensure_ascii=False)) if self.context_chars is not None else estimate_tokens(value)
 
     def context_usage(self):
-        return estimate_tokens([*self.request_messages(fit=False), self.tools.schemas]) + images.reserve(self.session), self.context_tokens
+        size = request_size(self.request_messages(fit=False), self.tools.schemas, self.client.config)
+        return size + images.reserve(self.session), self.context_tokens
 
     def compaction_threshold(self):
         b = self.compaction_budgets
@@ -74,7 +75,8 @@ class Agent:
                 yield preview_result(projected, cap) if cap is not None else projected
 
     def _request_size(self, messages):
-        return self._size([*messages, self.tools.schemas]) + images.reserve(self.session)
+        size = request_size(messages, self.tools.schemas, self.client.config, chars=self.context_chars is not None)
+        return size + images.reserve(self.session)
 
     def _preview_count(self, until, start):
         return max(0, until - start) + bool(self.session.data["summary"])
@@ -132,24 +134,25 @@ class Agent:
                                elapsed=time.monotonic() - started)
             raise
 
-    def _compact_request(self, report, started, prefix, refs):
+    def _compact_request(self, report, started, prefix, refs, sizes):
         b = self.compaction_budgets
         session = self.session
         raw = session.messages
         stats = {}
         review = []
-        for i, ranges in refs.items():
-            msg = excerpt(raw[i-1], ranges)
-            count, tokens = stats.get(msg["role"], (0, 0))
-            stats[msg["role"]] = count + 1, tokens + estimate_tokens(msg)
-            if msg["role"] == "user" and estimate_tokens(raw[i-1]["content"]) > b.user_review:
+        for i, size in sizes.items():
+            role = raw[i-1]["role"]
+            count, tokens = stats.get(role, (0, 0))
+            stats[role] = count + 1, tokens + size
+            if role == "user" and estimate_tokens(raw[i-1]["content"]) > b.user_review:
                 review.append(i)
         self.ui.compaction(report, stats=stats, review=review)
-        rows = []
-        index = history_index(raw, refs, b, display=rows)
+        rows, details = [], {} if self.ui.editor is not None else None
+        index = history_index(raw, refs, b, display=rows, sizes=sizes, details=details)
         request = [*prefix, {"role": "user", "content": compact_prompt(b) + index}]
-        self.ui.compaction(report, index=session.redact.value(rows), index_tokens=estimate_tokens(index))
-        if estimate_tokens([*request, TOOL]) + b.output + b.margin > self.context_tokens:
+        self.ui.compaction(report, index=session.redact.value(rows), index_tokens=estimate_tokens(index),
+                           details={i: session.redact(text) for i, text in (details or {}).items()})
+        if request_size(request, [TOOL], self.client.config) + b.output + b.margin > self.context_tokens:
             raise ValueError("压缩请求超过窗口")
         finished = threading.Event()
 
@@ -169,7 +172,7 @@ class Agent:
         self.ui.compaction(report, usage=usage)
         return response
 
-    def _compact_strategy(self, report, response, refs, discarded):
+    def _compact_strategy(self, report, response, refs, sizes, discarded):
         b = self.compaction_budgets
         session = self.session
         raw = session.messages
@@ -185,21 +188,20 @@ class Agent:
         keep = validated(result["keep"], raw, refs, False, b.user_review, discarded)
         summary = session.redact(f"[Working memory through archive ID {len(raw)}. The handoff is complete. "
                                  "Continue the original user task.]\n" + memory)
-        selections = [(i, ranges, estimate_tokens(raw[i-1])) for i, ranges in {**users, **keep}.items()]
+        selections = [(i, ranges, sizes[i]) for i, ranges in {**users, **keep}.items()]
         self.ui.compaction(report, memory=session.redact(memory), selections=selections)
         return users, keep, summary
 
-    def _compact_observation(self, refs, recent_limit):
+    def _compact_observation(self, sizes, recent_limit):
         session = self.session
         raw = session.messages
         observation = session.data.get("context_observation", "") if len(raw) == session.data["context_start"] else ""
-        if raw and raw[-1]["role"] == "tool" and len(raw) in refs:
+        if raw and raw[-1]["role"] == "tool" and len(raw) in sizes:
             start = len(raw) - 1
             while start > 0 and raw[start]["role"] == "tool":
                 start -= 1
             entries = list(range(start + 1, len(raw) + 1))
-            if all(i in refs for i in entries) and sum(
-                    estimate_tokens(excerpt(raw[i - 1], refs[i])) for i in entries) > recent_limit:
+            if all(i in sizes for i in entries) and sum(sizes[i] for i in entries) > recent_limit:
                 observation = tool_receipt(raw, start)
 
         return observation
@@ -209,20 +211,21 @@ class Agent:
         session = self.session
         raw = session.messages
         refs = session.active_refs()
+        sizes = history_sizes(raw, refs)
         summary = session.data["summary"]
         discarded = []
         users, keep = {}, {}
         failed = False
         try:
-            response = self._compact_request(report, started, prefix, refs)
-            users, keep, summary = self._compact_strategy(report, response, refs, discarded)
+            response = self._compact_request(report, started, prefix, refs, sizes)
+            users, keep, summary = self._compact_strategy(report, response, refs, sizes, discarded)
         except (APIError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
             failed = True
             self.ui.compaction(report, fallback=session.redact(str(error) or type(error).__name__))
         self.ui.check_cancelled()
 
         recent_limit = b.fallback if failed else b.recent
-        observation = self._compact_observation(refs, recent_limit)
+        observation = self._compact_observation(sizes, recent_limit)
 
         def size(view):
             messages = [excerpt(raw[i-1], view[i]) for i in sorted(view)]
@@ -243,11 +246,10 @@ class Agent:
         self._save_context(context_refs=list(view.items()), context_tool_lines=True, context_failure=failed,
                            context_observation=observation, summary=summary,
                            context_start=len(raw), context_preview_until=len(raw))
-        retained = sum(estimate_tokens(excerpt(raw[i-1],r)) for i,r in view.items())
-        saved = sum(estimate_tokens(excerpt(raw[i-1],refs[i])) -
-                    (estimate_tokens(excerpt(raw[i-1],view[i])) if i in view else 0) for i in users)
+        retained_sizes = history_sizes(raw, view)
+        saved = sum(sizes[i] - retained_sizes.get(i, 0) for i in users)
         self.ui.compaction(report, after=after, sources=sources, recent=recent_limit, retained_ranges=view,
-                           retained=retained, saved=saved, archived=len(refs)-len(view),
+                           retained=sum(retained_sizes.values()), saved=saved, archived=len(refs)-len(view),
                            discarded=[session.redact(item) for item in discarded], emergency=after > b.regular,
                            elapsed=time.monotonic()-started)
         return True

@@ -26,6 +26,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
+from .compact_display import CompactMessage
 from .input import register_completion_bindings, register_editing_bindings
 from .terminal_layout import InputTabs, _copy_transcript_range, _transcript_layout, draw_collapse_bar, fold_rows
 
@@ -187,10 +188,12 @@ def build_app(terminal, styles):
         return rows[min(len(rows) - 1, max(0, index))]
 
     def click_target(event):
-        if event.modifiers or terminal.detailed:
-            return None
         entry = fold_map.get(event.position.y)
-        return entry.event if entry and entry.clickable else None
+        if event.modifiers or not entry or not entry.clickable:
+            return None
+        if terminal.detailed and not isinstance(entry.event, CompactMessage):
+            return None
+        return entry.event
 
     def toggle_at(event):
         target = click_target(event)

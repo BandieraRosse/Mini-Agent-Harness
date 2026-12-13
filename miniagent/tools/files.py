@@ -28,6 +28,34 @@ def _protected(parts: tuple[str, ...]) -> bool:
                for part in parts)
 
 
+def _source_visible(path: Path, profile: Path, directory: bool) -> bool:
+    """Expose only the installed entry point and package within a shared profile."""
+    if not path.is_relative_to(profile):
+        return True
+    if path == profile:
+        return directory and (profile / "releases").is_dir()
+    releases = profile / "releases"
+    if not path.is_relative_to(releases):
+        return False
+    parts = path.relative_to(releases).parts
+    if len(parts) < 2:
+        return directory
+    package = releases / parts[0] / "miniagent"
+    if path == package.parent / "agent.py":
+        return not directory
+    return path.is_relative_to(package) and (directory or path.suffix.lower() in {".py", ".pyi", ".md"})
+
+
+def _check_profile(candidate: Path, resolved: Path, read_only: bool):
+    from ..config import user_directory
+    profile = user_directory().resolve()
+    if not (resolved.is_relative_to(profile) or candidate.is_relative_to(profile)):
+        return
+    if read_only and candidate == resolved and _source_visible(resolved, profile, resolved.is_dir()):
+        return
+    raise ToolError("MiniAgent user configuration and credentials are protected.", "PATH_DENIED")
+
+
 def _text(data: bytes) -> str:
     if b"\x00" in data:
         raise ToolError("Binary files are not supported by text tools.", "UNSUPPORTED_FILE")
@@ -44,7 +72,7 @@ def _bounded_text(value: str, limit: int = MAX_OUTPUT_CHARS) -> str:
 
 
 class FileTools:
-    def _path(self, value: str, *, directory: bool = False) -> Path:
+    def _path(self, value: str, *, directory: bool = False, read_only: bool = False) -> Path:
         if not value or "\x00" in value:
             raise ToolError("Path must be nonempty and contain no NUL characters.")
         raw = Path(value)
@@ -59,9 +87,7 @@ class FileTools:
             raise ToolError("Path is outside the workspace or traverses an invalid symlink.", "PATH_DENIED") from exc
         if _protected(lexical.parts) or _protected(relative.parts):
             raise ToolError("Protected secret, Git metadata, or session path is unavailable.", "PATH_DENIED")
-        from ..config import user_directory
-        if resolved.is_relative_to(user_directory().resolve()):
-            raise ToolError("MiniAgent user configuration and credentials are protected.", "PATH_DENIED")
+        _check_profile(candidate, resolved, read_only)
         # Windows NTFS alternate streams must not bypass the filename checks.
         if any(":" in part for part in lexical.parts):
             raise ToolError("Alternate data streams are not supported.", "PATH_DENIED")
@@ -88,7 +114,7 @@ class FileTools:
         return data, _text(data)
 
     def _read_file(self, path: str, offset: int = 1, limit: int = 200, column: int = 0) -> dict:
-        target = self._path(path)
+        target = self._path(path, read_only=True)
         _, content = self._read(target)
         # Redact before paging so a key split across two pages cannot be reconstructed.
         content = self.redact(content)
@@ -121,7 +147,7 @@ class FileTools:
                 "next_offset": index + 1, "next_column": next_column, "truncated": index < len(lines)}
 
     def _list_symbols(self, path: str, offset: int = 0, limit: int = 100) -> dict:
-        target = self._path(path)
+        target = self._path(path, read_only=True)
         if target.suffix.lower() not in {".py", ".pyi"}:
             raise ToolError("Symbol listing supports Python .py and .pyi files. Use search_text or read_file for this file.")
         _, source = self._read(target)

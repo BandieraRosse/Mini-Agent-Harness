@@ -5,7 +5,7 @@ import re
 
 from .budget import usage_counts
 from .presentation import _clip
-from .tables import plain_table, table
+from .tables import plain_table, table_rows
 
 
 ROLES = {'U': '用户', 'A': '模型', 'T': '工具', 'S': '系统'}
@@ -42,17 +42,22 @@ def _ranges(ranges):
     return '、'.join(f'{a}–{b}' if a != b else str(a) for a, b in ranges) + ' 行' if ranges else '仅归档'
 
 
-def _status_table(header, rows, width):
+def _status_rows(header, rows, width):
     cells = [[[('class:heading', title)] for title in header]]
     for row, kept in rows:
         style = 'class:tool.success' if kept else 'class:tool.muted'
         cells.append([[('', str(value))] for value in row[:-1]] + [[(style, row[-1])]])
-    yield from table(cells, width)
+    yield from table_rows(cells, width)
 
 
 @dataclass
 class CompactSection:
     expanded: bool = False
+
+
+@dataclass
+class CompactMessage(CompactSection):
+    summary_rows: int = 1
 
 
 @dataclass
@@ -69,6 +74,8 @@ class CompactRecord:
     stats: dict = field(default_factory=dict)
     review: list = field(default_factory=list)
     index: list = field(default_factory=list)
+    details: dict = field(default_factory=dict)
+    messages: dict = field(default_factory=dict)
     index_tokens: int = 0
     elapsed: float = 0
     usage: dict | None = None
@@ -124,12 +131,15 @@ class CompactRecord:
             if not item.startswith(('keep budget ', 'oversized keep ')):
                 yield 'class:notice', '筛选说明 · ' + reason(item) + '\n'
 
-    def index_table(self, width):
+    def _index_rows(self, width, interactive=False):
         rows = []
         for i, kind, size, text in self.index:
             limit = max(16, width - (50 if self.after is not None else 28))
             if kind == '命令调用':
                 text = text.removeprefix('run_command ').replace(' · run_command ', ' · ', 1)
+            if interactive and i in self.details:
+                message = self.messages.setdefault(i, CompactMessage())
+                text = ('▾ ' if message.expanded else '▸ ') + text
             row = [i, kind, f'{size:,}', _clip(text, limit)]
             if self.after is None:
                 rows.append(row)
@@ -141,10 +151,19 @@ class CompactRecord:
             rows.append((row + [status], i in self.retained_ranges))
         header = ['编号', '类型', 'tokens', '内容预览']
         if self.after is None:
-            yield from plain_table([header, *rows], width)
+            yield list(plain_table([header, *rows], width))
         else:
-            yield from _status_table([*header, '原文去向 · 原因'], rows, width)
-            yield 'class:notice', '仅归档的原文退出活跃上下文，仍可从会话历史查回。\n'
+            yield from _status_rows([*header, '原文去向 · 原因'], rows, width)
+
+    def index_table(self, width):
+        for parts in self._index_rows(width):
+            yield from parts
+        if self.after is not None:
+            yield self._archive_note()
+
+    @staticmethod
+    def _archive_note():
+        return 'class:notice', '仅归档的原文退出活跃上下文，仍可从会话历史查回。\n'
 
     def choices(self, width):
         rows = []
@@ -158,7 +177,8 @@ class CompactRecord:
             else:
                 status = '未保留 · 超出预算'
             rows.append(((i, _ranges(ranges), f'{original:,}', status), kept))
-        yield from _status_table(('编号', '建议范围', '原文 tokens', '处理结果'), rows, width)
+        for parts in _status_rows(('编号', '建议范围', '原文 tokens', '处理结果'), rows, width):
+            yield from parts
 
     def panels(self):
         if self.selections and self.after is not None:
@@ -199,14 +219,33 @@ class CompactRecord:
         yield '', '\n'
 
     def use_sections(self, detailed):
-        return self.expanded and self.done and not detailed
+        return self.done and (self.expanded or detailed)
 
-    def records(self, width):
+    def _message_records(self, width, section, parts, detailed):
+        rows = self._index_rows(width, interactive=True)
+        yield section, parts + next(rows)
+        for (i, *_), row in zip(self.index, rows):
+            message = self.messages[i]
+            message.summary_rows = sum(text.count('\n') for _, text in row)
+            if message.expanded:
+                row.append(('', self.details[i].rstrip() + '\n'))
+                row.append(('class:fold', f'  ▴ 收起 #{i}\n'))
+            yield message, row
+        yield None, [self._archive_note()]
+        if not detailed:
+            yield section, [('class:fold', '  ▴ 收起消息索引\n')]
+
+    def records(self, width, detailed=False):
         yield self, list(self.fragments(True, width, panels=False))
         for key, title, render in self.panels():
             section = self.sections[key]
-            parts = [('class:heading', ('  ▾ ' if section.expanded else '  ▸ ') + title + '\n')]
-            if section.expanded:
+            prefix = '' if detailed else ('  ▾ ' if section.expanded else '  ▸ ')
+            parts = [('class:heading', prefix + title + '\n')]
+            if detailed or section.expanded:
+                if key == 'index' and self.after is not None and self.details:
+                    yield from self._message_records(width, section, parts, detailed)
+                    continue
                 parts.extend(render(width))
-                parts.append(('class:fold', '  ▴ 收起\n'))
+                if not detailed:
+                    parts.append(('class:fold', '  ▴ 收起\n'))
             yield section, parts

@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 
 from .budget import estimate_tokens
-from .compact_display import CompactRecord, CompactSection
+from .compact_display import CompactMessage, CompactRecord, CompactSection
 from .markdown_display import markdown_fragments
 from .presentation import ToolRecord, tool_fragments, _clip
 from .tables import plain_table
@@ -56,10 +56,10 @@ class SummaryRecord:
             label += f' · {self.elapsed:.2f}s'
         if self.text:
             label += f' · ≈{estimate_tokens(self.text):,} tokens'
-        if not detailed and len(lines) > 3:
-            label += f' · {len(lines)-3} 行已折叠'
+        if not detailed and len(lines) > 6:
+            lines = [*lines[:3], f'… 中间 {len(lines)-6} 行已折叠 …', *lines[-3:]]
         yield 'class:thought.title', f'• {label}\n'
-        body = self.text.rstrip() if detailed else '\n'.join(_clip(line, 80) for line in lines[-3:])
+        body = self.text.rstrip() if detailed else '\n'.join(_clip(line, 80) for line in lines)
         for line in body.split('\n'):
             yield 'class:thought', '  │ ' + line + '\n'
         yield '', '\n'
@@ -150,7 +150,7 @@ class Transcript:
 
     def _record_parts(self, event, width):
         if isinstance(event, CompactRecord) and event.use_sections(self.detailed):
-            yield from event.records(width)
+            yield from event.records(width, self.detailed)
             return
         parts = list(self._event_parts(event, width))
         if event.expanded and not self.detailed and not isinstance(event, TextRecord):
@@ -160,8 +160,13 @@ class Transcript:
 
     def toggle_record(self, event):
         with self._lock:
-            if not self.detailed and (isinstance(event, CompactSection) or any(item is event for item in self.events)):
+            if self.detailed and not isinstance(event, CompactMessage):
+                return
+            if isinstance(event, CompactSection) or any(item is event for item in self.events):
                 event.expanded = not event.expanded
+                if isinstance(event, CompactRecord) and event.expanded:
+                    for section in event.sections.values():
+                        section.expanded = True
                 self._changed()
 
     def fragments(self, start=0, *, width=100):

@@ -28,6 +28,86 @@ class CompressionTests(unittest.TestCase):
         self.client.complete.return_value = {"choices": [{"message": {"tool_calls": [
             {"function": {"name": "compact_context", "arguments": args}}]}}]}
 
+    def test_responses_reply_counts_body_once_and_budgets_reasoning_separately(self):
+        from miniagent.responses import project_items
+
+        body = "文" * 1333
+        message, items = project_items([
+            {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "r" * 4500}]},
+            {"type": "message", "role": "assistant", "phase": "final_answer",
+             "content": [{"type": "output_text", "text": body}]},
+        ])
+        expected = estimate_tokens([message, []])
+        message.update(responses_items=items, reply_seconds=3, reasoning_summary="summary")
+        self.raw.append(message)
+        self.assertGreater(estimate_tokens(message), 7000)
+        self.assertEqual(self.agent.context_usage()[0], expected)
+        self.assertEqual(self.agent._request_size(self.agent.request_messages()), expected)
+        self.reply(keep=[dict(id=1)])
+        self.agent.compact(True)
+        report = {k: v for call in self.agent.ui.compaction.call_args_list for k, v in call.kwargs.items()}
+        self.assertEqual(report["index"][0][2], 2000)
+        self.assertEqual(report["stats"]["assistant"], (1, 2000))
+        self.assertEqual(report["selections"], [(1, None, 2000)])
+        self.assertEqual(report["retained"], 2000)
+        self.assertEqual(report["sources"], {1: "近期消息"})
+        self.assertEqual(self.agent.request_messages()[-1]["responses_items"], items)
+
+    def test_responses_call_counts_arguments_once(self):
+        from miniagent.responses import project_items
+
+        message, items = project_items([{"type": "function_call", "call_id": "a",
+                                         "name": "test", "arguments": json.dumps({"x": "a" * 7500})}])
+        self.raw.extend([dict(message, responses_items=items), dict(role="tool", tool_call_id="a", content="ok")])
+        self.reply()
+        self.agent.compact(True)
+        self.assertEqual(self.agent.ui.compaction.call_args.kwargs["sources"], {1: "近期消息", 2: "近期消息"})
+        self.assertFalse(self.session.data["context_observation"])
+
+    def test_request_budget_follows_protocol_when_switching_models(self):
+        from miniagent.responses import project_items
+        message, items = project_items([
+            {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "r" * 6000}]},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "answer"}]},
+        ])
+        self.raw.append(dict(message, responses_items=items, responses_reasoning="r" * 6000))
+        self.client.config.provider = "openai"
+        self.client.config.uses_responses = False
+        chat = [dict(role="assistant", content="answer"), []]
+        self.assertEqual(self.agent.context_usage()[0], estimate_tokens(chat))
+        self.agent.context_chars = 16000
+        self.assertEqual(self.agent._request_size(self.agent.request_messages()), len(json.dumps(chat)))
+        self.client.config.uses_responses = True
+        self.assertEqual(self.agent.context_usage()[0], estimate_tokens([message, []]))
+        self.assertEqual(self.agent._request_size(self.agent.request_messages()), len(json.dumps([message, []])))
+
+    def test_user_body_excludes_attachment_metadata(self):
+        self.raw.append(dict(role="user", content="abc", images={"hashes": ["a"*64], "destination": "b"*64}))
+        self.reply()
+        self.agent.compact(True)
+        self.assertEqual(self.agent.ui.compaction.call_args.kwargs["retained"], 1)
+        self.assertEqual(self.session.active_messages()[-1]["images"], self.raw[0]["images"])
+
+    def test_edit_diff_does_not_consume_history_budgets(self):
+        from dataclasses import replace
+        call = dict(id="edit", type="function", function=dict(name="replace_text", arguments="{}"))
+        result = dict(ok=True, path="file", changed=True, diff="+" * 30000)
+        self.raw.extend([dict(role="assistant", content=None, tool_calls=[call]),
+                         dict(role="tool", tool_call_id="edit", content=json.dumps(result))])
+        expected = self.agent.tool_statistics()["edit"]["result"]
+        for recent in (4000, 0):
+            self.agent.compaction_budgets = replace(self.agent.compaction_budgets, recent=recent)
+            self.reply(keep=[dict(id=2)])
+            self.agent.ui.reset_mock()
+            self.agent.compact(True)
+            report = {k: v for call in self.agent.ui.compaction.call_args_list for k, v in call.kwargs.items()}
+            self.assertEqual(report["index"][1][2], expected)
+            self.assertEqual(report["stats"]["tool"], (1, expected))
+            self.assertEqual(report["selections"], [(2, None, expected)])
+            self.assertEqual(report["retained"], expected + estimate_tokens([call]))
+            self.assertEqual(report["sources"][2], "近期消息" if recent else "模型选取")
+            self.assertEqual(json.loads(self.raw[1]["content"]), result)
+
     def test_long_task_roundtrip(self):
         for text in ("short instruction", "a" * 9000, "x"*30000+"\nconstraint\n"+"y"*30000+"\nend"):
             self.raw.append(dict(role="user", content=text))
@@ -216,14 +296,16 @@ class CompressionTests(unittest.TestCase):
         self.assertNotIn('消息索引', shown())
         self.assertEqual(shown().count('压缩请求用量'), 1)
         ui.toggle_record(report)
-        self.assertNotIn('内容预览', shown())
+        self.assertIn('内容预览', shown())
+        self.assertIn('处理结果', shown())
+        self.assertIn('手动压缩', shown())
         self.assertLess(shown().index('remember this'), shown().index('消息索引'))
         ui.toggle_record(report.sections['index'])
-        self.assertIn('内容预览', shown())
-        self.assertNotIn('处理结果', shown())
-        ui.toggle_record(report.sections['choices'])
-        ui.toggle_record(report.sections['budget'])
+        self.assertNotIn('内容预览', shown())
         self.assertIn('处理结果', shown())
+        ui.toggle_record(report)
+        ui.toggle_record(report)
+        self.assertIn('内容预览', shown())
         self.assertNotIn('第 1–2 行', shown())
         for label in ('手动压缩', '消息索引', '全文保留', '压缩请求用量', '6,083', '1,237', 'remember this'):
             self.assertIn(label, shown())
@@ -233,6 +315,43 @@ class CompressionTests(unittest.TestCase):
         self.assertIn('remember this', shown())
         ui.toggle_record(report)
         self.assertNotIn('remember this', shown())
+        self.client.complete.assert_called_once()
+
+    @unittest.skipUnless(importlib.util.find_spec("prompt_toolkit"), "prompt-toolkit is not installed")
+    def test_index_previews_toggle_visible_content_independently(self):
+        from miniagent.ui import Terminal
+        from miniagent.terminal_layout import fold_rows
+        ui = self.agent.ui = Terminal(self.session.redact, plain=True)
+        ui.editor = object()
+        self.raw.append(dict(role="assistant", content="a"*200 + "middle secret-value " + "z"*200,
+                             reasoning_content="private-reasoning"))
+        self.session.redact.add("secret-value")
+        self.command("command-output", debug="local-only")
+        self.reply()
+        self.agent.compact(True)
+        report, = ui.events
+        ui.toggle_record(report)
+
+        def screen():
+            return "".join(t for _, t in ui.fragments(width=24))
+
+        self.assertNotIn("middle", screen())
+        first = report.messages[1]
+        ui.toggle_record(first)
+        self.assertIn("middle [REDACTED]", screen())
+        for token in ("private-reasoning", "secret-value", "local-only"):
+            self.assertNotIn(token, screen())
+        targets = fold_rows(ui.fragments(width=24), ui._fold_targets)
+        self.assertTrue(any(r.event is first and r.clickable and y > r.heading
+                            for y, r in targets.items() if y < r.heading + first.summary_rows))
+        ui.toggle_record(report.messages[3])
+        self.assertIn("middle", screen())
+        self.assertIn("command-output", screen())
+        self.assertNotIn("local-only", screen())
+        ui.toggle_details()
+        ui.toggle_record(first)
+        self.assertNotIn("middle", screen())
+        self.assertTrue(report.messages[3].expanded)
         self.client.complete.assert_called_once()
 
     def test_plain_terminal_displays_model_strategy(self):
@@ -331,7 +450,7 @@ class CompressionTests(unittest.TestCase):
         targets = fold_rows(ui.fragments(), ui._fold_targets)
         for section in report.sections.values():
             self.assertTrue(any(row.event is section and row.clickable for row in targets.values()))
-            ui.toggle_record(section)
+            self.assertTrue(section.expanded)
         fragments = ui.fragments(width=120)
         self.assertIn(("class:tool.success", "全文保留 · 调用配对"), fragments)
         self.assertIn(("class:tool.muted", "仅归档"), fragments)

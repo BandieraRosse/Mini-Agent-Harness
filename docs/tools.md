@@ -41,6 +41,8 @@
 
 发现文件时默认跳过 `.git`、`.miniagent`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、二进制扩展名、符号链接和 Windows 目录联接（junction）。`find_files` 和 `search_text` 遇到受保护的子路径时会跳过该项，无法枚举的子目录计入 `skipped_directories`，扫描继续进行。显式指定受保护的 `path` 会返回 `PATH_DENIED`，指定无法枚举的目录会返回 I/O 错误。
 
+当工作区包含 MiniAgent 用户目录且该目录也用于安装时，目录列表、查找和搜索只展示其中的 `releases/<版本>/agent.py` 和同版本 `miniagent/` 包内的 Python、Markdown 文件及其目录。可用 `read_file` 查看源码和内置提示词，用 `list_symbols` 查看 Python 符号。文件工具仍禁止修改这些安装文件，禁止访问 `config.json`、`keys/` 等用户数据。
+
 每次发现最多检查 30,000 个目录项、10,000 个文件。超出上限时会保留已检查范围内的结果，并返回 `scan_truncated: true`，此时应缩小 `path` 范围。目录遍历复用枚举时取得的文件类型等信息。`search_text` 遇到 `Project/**/*.py` 这类带固定目录前缀的 `include_glob` 时会跳过无关子目录。默认没有路径过滤时，只为要返回的匹配计算相对路径。
 
 搜索先检查文件大小，并在全文没有关键词时跳过逐行处理。区分大小写的单词搜索在无需上下文、文件使用 LF 或 CRLF 换行时直接定位命中行。分页期间若目录内容变化，结果顺序也可能变化。

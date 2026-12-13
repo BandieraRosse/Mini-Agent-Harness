@@ -196,6 +196,48 @@ class LiveTerminalTests(unittest.TestCase):
             env.send(keys)
             self.assertEqual(ui.read(), 'draft')
 
+    def test_click_compaction_title_then_toggle_one_message(self):
+        from prompt_toolkit.data_structures import Size
+        from miniagent.compact_display import CompactRecord
+        with self.terminal() as env:
+            ui = env.ui
+            ui.editor.app.output.get_size = lambda: Size(rows=45, columns=110)
+            report = CompactRecord(4000, 20000, 20000, True)
+            ui.compaction(report, stats={"user": (1, 5)}, index=[[1, "用户", 5, "preview"]],
+                          details={1: "expanded-body"}, after=500)
+            ready, opened, expanded, closed = [threading.Event() for _ in range(4)]
+
+            def inspect(app, text):
+                if "expanded-body" in text:
+                    expanded.set()
+                elif expanded.is_set():
+                    closed.set()
+                elif "preview" in text and "近期原文预算" in text:
+                    opened.set()
+                elif "上下文已压缩" in text:
+                    ready.set()
+
+            def click(needle):
+                app = ui._app
+                lines = app.transcript_selection["text"].splitlines()
+                row = next(i for i, line in enumerate(lines) if needle in line)
+                y, x = app.transcript_window.render_info._rowcol_to_yx[row, lines[row].index(needle)]
+                env.pipe.send_text(f'\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m')
+
+            def keys():
+                self.wait(ready)
+                click("上下文已压缩")
+                self.wait(opened)
+                click("preview")
+                self.wait(expanded)
+                click("preview")
+                self.wait(closed)
+                env.pipe.send_text("done\r")
+
+            self.observe(ui, inspect)
+            env.send(keys)
+            self.assertEqual(ui.read(), "done")
+
     def test_wrapped_tool_heading_keeps_status_column_clear(self):
         from prompt_toolkit.data_structures import Size
         with self.terminal() as env:
