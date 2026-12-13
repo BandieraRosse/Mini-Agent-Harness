@@ -201,3 +201,29 @@ miniagent -C /path/to/project --resume SESSION_ID --no-save
 - [Codex CLI 交互参考](https://learn.chatgpt.com/docs/codex/cli)
 
 这些链接用于核对协议和交互设计；MiniAgent 是独立实现，不依赖 Codex CLI。
+
+## 图片输入
+
+工作区图片可通过 `-i` 或 `--image` 添加多次。路径相对于 `-C` 指定的目录，沿用文件工具的路径保护。每条任务最多 4 张，每张最多 4 MiB。程序按文件标记识别 PNG、JPEG、WebP，不解码或转码。
+
+```bash
+miniagent -C ./project --provider deepseek --model deepseek-flash -i before.png -i after.png "比较两张截图"
+miniagent --provider openai --model my-vision-model --vision on --no-save -i error.png "分析报错"
+```
+
+交互模式下先输入命令，再单独提交问题。
+
+| 命令 | 操作 |
+| --- | --- |
+| `/image` | 查看图片能力开关和待发送数 |
+| `/image ui/main.png` | 添加工作区文件 |
+| `/image paste` | 获取本机剪贴板中的图片 |
+| `/image screenshot` | 在本机桌面选择截图区域 |
+| `/image clear` | 清空待发送列表 |
+| `/image #1` | 再次附加当前会话中标记为「图片 #1」的整组图片 |
+
+待发送列表供下一条新任务使用，`/continue` 沿用原任务的图片。新建、清空、切换来源或恢复会话会清空待发送列表。任务结束后再次提问如需原图，请按编号重新附加。
+
+`--vision auto` 按模型名称选择。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini、Opus 候选及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
+
+**注意隐私。** 提交任务后，图片原件及元数据会发送到所选模型接口，同一任务中的后续工作请求也会携带图片。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在 `.miniagent/sessions/<会话编号>.images/`，不加密。清理会话时一并删除对应目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。

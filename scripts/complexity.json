@@ -32,9 +32,6 @@
   "miniagent/core.py:Agent._compact_chars": {
     "CCN": 17
   },
-  "miniagent/core.py:Agent._run": {
-    "CCN": 18
-  },
   "miniagent/core.py:Agent._select_turn": {
     "CCN": 19
   },
@@ -60,9 +57,6 @@
   "miniagent/presentation.py:_heading": {
     "CCN": 27
   },
-  "miniagent/presentation.py:tool_fragments": {
-    "CCN": 74
-  },
   "miniagent/processes.py:ProcessManager._destructive_git": {
     "CCN": 21
   },
@@ -78,7 +72,7 @@
     "args": 9
   },
   "miniagent/responses.py:payload": {
-    "CCN": 31
+    "CCN": 27
   },
   "miniagent/responses.py:project_items": {
     "CCN": 45
@@ -88,9 +82,6 @@
   },
   "miniagent/sessions.py:read_checkpoint": {
     "CCN": 21
-  },
-  "miniagent/sessions.py:validate_and_repair": {
-    "CCN": 53
   },
   "miniagent/skill_admin.py:_write": {
     "CCN": 19

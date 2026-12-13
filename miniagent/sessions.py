@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .images import validate_refs
 from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .security import Redactor
@@ -67,57 +68,74 @@ def read_checkpoint(path):
     return data
 
 
+def _validate_message(message):
+    if (not isinstance(message, dict) or not isinstance(message.get("role"), str)
+            or message["role"] not in {"user", "assistant", "tool"}):
+        raise ValueError("Invalid session message")
+    if message["role"] == "tool":
+        raise ValueError("Orphan tool result in session")
+    if message.get("content") is not None and not isinstance(message["content"], str):
+        raise ValueError("Invalid message content")
+    if message["role"] == "user" and not isinstance(message.get("content"), str):
+        raise ValueError("User messages must contain text")
+    _validate_reasoning(message)
+    _validate_phase(message)
+
+
+def _validate_reasoning(message):
+    if "reasoning_summary" in message and not isinstance(message["reasoning_summary"], str):
+        raise ValueError("Invalid stored public summary")
+    if "deepseek_thinking" in message and type(message["deepseek_thinking"]) is not bool:
+        raise ValueError("Invalid thinking display flag")
+    if "summary_seconds" in message and (type(message["summary_seconds"]) not in (int, float)
+                                         or not 0 <= message["summary_seconds"] < float("inf")):
+        raise ValueError("Invalid stored summary duration")
+    if message.get("reasoning_content") is not None and not isinstance(message["reasoning_content"], str):
+        raise ValueError("Invalid stored reasoning content")
+
+
+def _validate_phase(message):
+    if message.get("phase") is not None and (message["role"] != "assistant" or message["phase"] not in ("commentary", "final_answer")):
+        raise ValueError("Invalid stored assistant phase")
+    if 'completion_deferred' in message and (message['role'] != 'assistant' or type(message['completion_deferred']) is not bool):
+        raise ValueError('Invalid stored completion state')
+    if 'phase_missing' in message and (message['role'] != 'assistant' or type(message['phase_missing']) is not bool):
+        raise ValueError('Invalid stored phase repair state')
+    if 'phase_confirmation' in message and (message['role'] != 'assistant' or type(message['phase_confirmation']) is not bool):
+        raise ValueError('Invalid stored phase confirmation')
+
+
+def _call_ids(message, seen):
+    calls = message.get("tool_calls") or []
+    if not isinstance(calls, list):
+        raise ValueError("Stored tool calls must be an array")
+    if calls and message["role"] != "assistant":
+        raise ValueError("Only assistants can call tools")
+    ids = []
+    for call in calls:
+        if (not isinstance(call, dict) or not isinstance(call.get("id"), str)
+                or call.get("type") != "function" or not isinstance(call.get("function"), dict)
+                or not isinstance(call["function"].get("name"), str) or not call["function"]["name"]
+                or not isinstance(call["function"].get("arguments"), str)):
+            raise ValueError("Invalid stored tool call")
+        call_id = call["id"]
+        if not call_id or call_id in seen:
+            raise ValueError("Duplicate stored tool call ID")
+        seen.add(call_id)
+        ids.append(call_id)
+    return ids
+
+
 def validate_and_repair(messages):
     if not isinstance(messages, list):
         raise ValueError("Session messages must be an array")
     result, index, seen = [], 0, set()
     while index < len(messages):
         message = messages[index]
-        if (not isinstance(message, dict) or not isinstance(message.get("role"), str)
-                or message["role"] not in {"user", "assistant", "tool"}):
-            raise ValueError("Invalid session message")
-        if message["role"] == "tool":
-            raise ValueError("Orphan tool result in session")
-        if message.get("content") is not None and not isinstance(message["content"], str):
-            raise ValueError("Invalid message content")
-        if message["role"] == "user" and not isinstance(message.get("content"), str):
-            raise ValueError("User messages must contain text")
-        if "reasoning_summary" in message and not isinstance(message["reasoning_summary"], str):
-            raise ValueError("Invalid stored public summary")
-        if "deepseek_thinking" in message and type(message["deepseek_thinking"]) is not bool:
-            raise ValueError("Invalid thinking display flag")
-        if "summary_seconds" in message and (type(message["summary_seconds"]) not in (int, float)
-                                             or not 0 <= message["summary_seconds"] < float("inf")):
-            raise ValueError("Invalid stored summary duration")
-        if message.get("reasoning_content") is not None and not isinstance(message["reasoning_content"], str):
-            raise ValueError("Invalid stored reasoning content")
-        if message.get("phase") is not None and (message["role"] != "assistant" or message["phase"] not in ("commentary", "final_answer")):
-            raise ValueError("Invalid stored assistant phase")
-        if 'completion_deferred' in message and (message['role'] != 'assistant' or type(message['completion_deferred']) is not bool):
-            raise ValueError('Invalid stored completion state')
-        if 'phase_missing' in message and (message['role'] != 'assistant' or type(message['phase_missing']) is not bool):
-            raise ValueError('Invalid stored phase repair state')
-        if 'phase_confirmation' in message and (message['role'] != 'assistant' or type(message['phase_confirmation']) is not bool):
-            raise ValueError('Invalid stored phase confirmation')
+        _validate_message(message)
         result.append(message)
         index += 1
-        calls = message.get("tool_calls") or []
-        if not isinstance(calls, list):
-            raise ValueError("Stored tool calls must be an array")
-        if calls and message["role"] != "assistant":
-            raise ValueError("Only assistants can call tools")
-        ids = []
-        for call in calls:
-            if (not isinstance(call, dict) or not isinstance(call.get("id"), str)
-                    or call.get("type") != "function" or not isinstance(call.get("function"), dict)
-                    or not isinstance(call["function"].get("name"), str) or not call["function"]["name"]
-                    or not isinstance(call["function"].get("arguments"), str)):
-                raise ValueError("Invalid stored tool call")
-            call_id = call["id"]
-            if not call_id or call_id in seen:
-                raise ValueError("Duplicate stored tool call ID")
-            seen.add(call_id)
-            ids.append(call_id)
+        ids = _call_ids(message, seen)
         outputs = {}
         while index < len(messages) and isinstance(messages[index], dict) and messages[index].get("role") == "tool":
             output = messages[index]
@@ -139,6 +157,7 @@ class Session:
     def __init__(self, workspace, provider, model, *, save=True, redact=None):
         self.workspace = Path(workspace).resolve()
         self.enabled = save
+        self.image_memory = {}
         self.redact = redact or Redactor()
         self._pending_appends = 0
         self._writer = None
@@ -214,6 +233,8 @@ class Session:
     def append(self, message):
         self._ensure_writer()
         self.messages.append(self.redact.value(message))
+        if message.get("images") and "active_turn" in self.data:
+            self.data["active_turn"]["image_id"] = len(self.messages)
         if not self.enabled:
             return
         if not self.path.exists():
@@ -344,6 +365,7 @@ class Session:
         if not isinstance(data.get("workspace"), str) or Path(data["workspace"]).resolve() != self.workspace:
             raise ValueError("Session belongs to another workspace")
         messages = validate_and_repair(data.get("messages"))
+        validate_attachments(messages)
         # Legacy DeepSeek Responses sessions predate per-message display flags.
         if data.get("provider") == "deepseek":
             for message in messages:
@@ -389,3 +411,12 @@ class Session:
         elif data.get("status") not in ("interrupted", "limit", "awaiting_model", "stalled"):
             data["status"] = "resumed"
         return self.redact.value(data)
+
+def validate_attachments(messages):
+    for message in messages:
+        if "input_images" in message:
+            raise ValueError("Wire-format images cannot be restored from history")
+        if "images" in message:
+            if message["role"] != "user":
+                raise ValueError("Images require a user message")
+            validate_refs(message["images"])

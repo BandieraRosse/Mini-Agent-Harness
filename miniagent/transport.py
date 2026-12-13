@@ -255,6 +255,8 @@ class Transport:
         except (ValueError, UnicodeError):
             # HTML/proxy errors can echo headers. Their body is not useful to a CLI user.
             message = "The provider returned a non-JSON error"
+        if "data:image/" in message.lower():
+            return "The provider rejected the image request (image content omitted)"
         return " ".join(self.redact(message).split())[:1000]
 
     def _response_request_id(self, response):

@@ -149,3 +149,53 @@ def add_usage(totals, counts):
             totals[key + "_missing"] = True
         else:
             totals[key] = totals.get(key, 0) + value
+
+
+def _observation_key(name, args, result, content):
+    try:
+        params = json.loads(args)
+        if not isinstance(params, dict):
+            return None
+        if name == "read_file":
+            # Different limits can return exactly the same page.
+            params = [result.get("path", params.get("path")), params.get("offset", 1),
+                      params.get("column", 0)]
+        return (name, json.dumps(params, sort_keys=True), content)
+    except (ValueError, RecursionError):
+        return None
+
+
+def tool_statistics(messages):
+    """Estimate each archived call once, independently of request retries."""
+    calls = {}
+    queries = {}
+    seen = set()
+    for item in messages:
+        for call in item.get("tool_calls", ()):
+            function = call["function"]
+            if function["name"] in ("read_file", "search_text"):
+                queries[call["id"]] = function["arguments"]
+            calls[call["id"]] = {
+                "name": function["name"],
+                "arguments": estimate_tokens(function["arguments"]),
+                "result": 0, "outcome": "unknown",
+            }
+        if item["role"] != "tool":
+            continue
+        call = calls[item["tool_call_id"]]
+        content = model_observation(item, call["name"])["content"]
+        call["result"] = estimate_tokens(content)
+        try:
+            result = json.loads(content)
+        except ValueError:
+            continue
+        if isinstance(result, dict) and result.get("error_code") != "OUTCOME_UNKNOWN":
+            call["outcome"] = "failed" if result.get("ok") is False else "ok"
+            args = queries.pop(item["tool_call_id"], None)
+            if args is not None and result.get("ok") is True:
+                key = _observation_key(call["name"], args, result, content)
+                if key is None:
+                    continue
+                call["repeat"] = key in seen
+                seen.add(key)
+    return calls

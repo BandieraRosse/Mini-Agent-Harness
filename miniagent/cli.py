@@ -21,7 +21,7 @@ from .sessions import Session
 from .skills import SkillLibrary
 from .tools import ToolRegistry
 from .ui import Terminal
-from . import commands
+from . import commands, images
 
 
 def positive_int(value):
@@ -36,6 +36,9 @@ def parser():
                                      epilog="Manage local Skills: miniagent skill --help")
     result.add_argument("task", nargs="?", help="Run one task and exit")
     result.add_argument("-p", "--prompt", help="Run one task and exit (alternative to positional task)")
+    result.add_argument("-i", "--image", action="append", default=[], metavar="PATH",
+                        help="Attach a workspace PNG, JPEG or WebP to the next task (repeat up to four times)")
+    result.add_argument("--vision", choices=("auto", "on", "off"), default="auto", help="Image input capability")
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
     result.add_argument("--provider", choices=["deepseek", "openai"])
     result.add_argument("--model", help="Override the provider's model")
@@ -112,6 +115,7 @@ class Application:
         self.args, self.workspace, self.ui = args, args.workspace, ui
         self.session = self.processes = self.key = None
         self.connected = False
+        self.pending_images = []
 
     def close(self):
         try:
@@ -152,9 +156,21 @@ class Application:
                 self.change_model("", announce=False)
             except (APIError, ValueError, OSError, EOFError) as error:
                 ui.error(str(error))
+        self.queue_files(args.image)
         if task:
             return 0 if self.run_task(task, interactive=False) else 1
         return self.interact()
+
+    def queue_files(self, paths):
+        for path in paths:
+            self.add_images([images.read_image(self.agent.tools._path(path))])
+
+    def add_images(self, batch):
+        images.require_images(self.config, self.args.vision)
+        if len(self.pending_images) + len(batch) > images.MAX_IMAGES:
+            raise ValueError("每次最多附加 4 张图片。")
+        self.pending_images.extend(batch)
+        self.ui.notice(f"待发送 {len(self.pending_images)} 张图片，下条新任务发送。/image clear 可移除。")
 
     def initial_source(self):
         args = self.args
@@ -197,10 +213,11 @@ class Application:
         self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key,))
         tools = ToolRegistry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
                              skills=self.skills)
-        tools.bind_session(self.session)
+        self.pending_images.clear()
         self.agent = Agent(self.make_client(self.config), self.session, tools, self.redact.value(self.fixed),
                            ui, args.max_rounds, args.context_chars, args.context_tokens,
                            phase_diagnostics=args.phase_diagnostics)
+        self.agent.vision = self.args.vision
         ui.context_provider = self.agent.context_usage
         ui.threshold_provider = lambda: self.agent.compaction_threshold() if self.agent.context_chars is None else None
         ui.usage_provider = lambda: self.session.data["usage"]
@@ -281,7 +298,12 @@ class Application:
 
     def run_task(self, prompt=None, *, interactive=True):
         self.connect()
-        result = self.ui.run_action(lambda: self.agent.run(prompt, interactive=interactive and self.ui.tty),
+        attachments = ()
+        if self.pending_images and prompt:
+            images.require_images(self.config, self.args.vision)
+            attachments, self.pending_images = self.pending_images, []
+        result = self.ui.run_action(lambda: self.agent.run(prompt, interactive=interactive and self.ui.tty,
+                                                          attachments=attachments),
                                     client=self.agent.client, processes=self.processes, allow_input=True)
         self.skills.refresh()
         return result

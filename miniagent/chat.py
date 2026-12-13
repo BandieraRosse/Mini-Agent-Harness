@@ -1,6 +1,7 @@
 """Chat Completions request mapping and incremental assembly."""
 import json
 
+from .images import parts
 from .protocol import _phase_fields, _validate_completion
 from .transport import APIError, _events, _StreamEnded
 
@@ -15,6 +16,8 @@ def payload(config, messages, tools, stream):
     clean_messages = []
     for message in messages:
         clean = dict(message)
+        if urls := clean.pop("input_images", None):
+            clean["content"] = parts(clean["content"], urls, responses=False)
         clean.pop("summary_seconds", None)
         clean.pop("deepseek_thinking", None)
         clean.pop("reasoning_summary", None)

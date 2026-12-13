@@ -3,6 +3,7 @@
 import json
 
 from .messages import PHASES
+from .images import parts
 from .protocol import _phase_fields, _validate_completion
 from .transport import APIError, _events
 
@@ -19,6 +20,8 @@ def payload(config, messages, tools, stream):
     for message in messages:
         role = message["role"]
         content = message.get("content")
+        if urls := message.get("input_images"):
+            content = parts(content, urls, responses=True)
         if role == "tool":
             call_id = message["tool_call_id"]
             if call_id in runtime_polls:
@@ -38,14 +41,9 @@ def payload(config, messages, tools, stream):
             content = "Unaccepted draft; required job results were still pending:\n" + (content or "")
         elif message.get("phase_missing"):
             content = "Previous reply with unconfirmed phase:\n" + (content or "")
-        replay = message.get("responses_items")
-        if replay and not message.get("completion_deferred") and not message.get("phase_missing"):
-            restored, canonical = project_items(replay)
-            # Session tool pairing has been validated against the outer message.
-            if (restored.get("tool_calls") == message.get("tool_calls")
-                    and restored.get("content") == content and restored.get("phase") == phase):
-                items.extend(canonical)
-                continue
+        if canonical := _replay(message, content, phase):
+            items.extend(canonical)
+            continue
         if reasoning := message.get("reasoning_content"):
             items.append({"type": "reasoning", "content": [{"type": "reasoning_text", "text": reasoning}]})
         if content or message.get("refusal"):
@@ -57,7 +55,7 @@ def payload(config, messages, tools, stream):
             call_id, function = call["id"], call["function"]
             # Older sessions persist automatic polls as assistant/tool pairs.
             if (call_id.startswith("runtime_") and function["name"] == "poll_command"
-                    and content is None and phase is None and not replay and not message.get("reasoning_content")):
+                    and content is None and phase is None and not message.get("responses_items") and not message.get("reasoning_content")):
                 runtime_polls[call_id] = function["arguments"]
             else:
                 items.append({"type": "function_call", "call_id": call_id, **function})
@@ -298,3 +296,14 @@ def stream(client, response, callbacks, progress, phase_fields):
         if kind in ("response.output_text.delta", "response.output_text.done"):
             update_text(kind, chunk)
     raise AssertionError("SSE parser returned without a Responses terminal event")
+
+
+def _replay(message, content, phase):
+    replay = message.get("responses_items")
+    if replay and not message.get("completion_deferred") and not message.get("phase_missing"):
+        restored, canonical = project_items(replay)
+        # Only replay items that match the session's validated outer message.
+        if (restored.get("tool_calls") == message.get("tool_calls")
+                and restored.get("content") == content and restored.get("phase") == phase):
+            return canonical
+    return None

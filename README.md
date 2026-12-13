@@ -4,6 +4,8 @@
 
 定位是方便日常使用的编程工具，以可靠执行、工具调用效率和清晰交互为重点，参考 Codex 逐步完善核心功能。官方 DeepSeek 的 Flash、V4 Pro 和默认中转的 GPT Luna 使用 Responses，其他 OpenAI 兼容模型默认使用 Chat Completions，两种协议共用工具执行逻辑。
 
+支持[本地图片和截图](docs/usage.md#图片输入)。可用 `miniagent --provider deepseek --model deepseek-flash -i error.png "解释这张截图"`，也可在交互模式输入 `/image paste` 后提交问题。图片原件会发送到所选模型接口。
+
 ## 快速开始
 
 Linux/macOS 下可直接运行 `make` 或 `make run`：首次启动自动创建 `.venv` 并安装增强终端依赖，随后运行当前源码。复用 `dist/wheels/` 的校验缓存；缓存缺失或损坏时从官方 PyPI 下载，不依赖 pip 配置的镜像，也不需要安装项目构建依赖。需要 Python 3.10+（含 `venv`、`pip`）和 Make，在交互终端中运行。

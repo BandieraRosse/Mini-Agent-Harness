@@ -233,14 +233,7 @@ def _details(record, result):
         yield from _block("变更预览" if record.review else "变更", diff, diff=True)
 
 
-def tool_fragments(record: ToolRecord, detailed=False, *, width=100, interactive=True) -> list[tuple[str, str]]:
-    """Render one stored tool call; never redact, mutate, or discard its data."""
-    latest = {} if detailed else (record.latest_result or {})
-    result = {**(record.result or {}), **latest, **(record.live_status or {})}
-    failed = record.interrupted or result.get("ok") is False or result.get("exit_code") not in (None, 0)
-    running = record.streaming or not failed and (
-        (record.result is None and not record.live_status) or result.get("status") == "running")
-    state = "error" if failed else "running" if running else "success"
+def _tool_heading(record, width, state, failed, running, result):
     action, path, suffix = _heading(record, width)
     fragments = [(f"class:tool.{state}", "• "), ("class:tool.command", action)]
     if path:
@@ -255,6 +248,11 @@ def tool_fragments(record: ToolRecord, detailed=False, *, width=100, interactive
     if record.interrupted:
         status = "已中断"
     fragments.append((f"class:tool.{state}", f" · {status}"))
+    return fragments
+
+
+def _execution_info(record, result, running, detailed, state):
+    fragments = []
     if running and record.name == "run_command" and result.get("job_id"):
         fragments.append(("class:tool.muted", f" · {result['job_id']}"))
     if result.get("exit_code") is not None:
@@ -265,6 +263,11 @@ def tool_fragments(record: ToolRecord, detailed=False, *, width=100, interactive
         fragments.append(("class:tool.muted", f" · 总时限 {result['timeout']:g}s"))
     if result.get("status") == "running" and result.get("remaining") is not None:
         fragments.append(("class:tool.muted", f" · 剩余 {result['remaining']:g}s"))
+    return fragments
+
+
+def _directory_and_usage(record, result, detailed, width):
+    fragments = []
     token_note = ""
     if record.result_tokens is not None:
         count = record.result_tokens
@@ -281,6 +284,49 @@ def tool_fragments(record: ToolRecord, detailed=False, *, width=100, interactive
     if token_note:
         fragments.append(("class:tool.muted", token_note))
     fragments.append(("", "\n"))
+    return fragments
+
+
+def _visible_lines(lines, failed, width, interactive):
+    fragments = []
+    visible = _failure_lines(lines) if failed else lines[-3:]
+    omitted = len(lines) - len(visible)
+    style = "class:tool.error" if failed else "class:tool.muted"
+    clipped = [_short(line, max(8, width - 4)) for line in visible]
+    for line in clipped:
+        fragments.append((style, "  └ " + line + "\n"))
+    if omitted or clipped != visible:
+        label = f"{omitted} 行" if omitted else "长行"
+        hint = "Ctrl+T 查看" if interactive else "启动时加 --verbose 查看详情"
+        fragments.append(("class:tool.muted", f"  … {label}已折叠（{hint}）\n"))
+    return fragments
+
+
+def _output_preview(result, failed, generic_exit, width, interactive):
+    fragments = []
+    if result.get("output") or result.get("output_tail"):
+        if result.get("output_tail"):
+            fragments.append(("class:tool.muted", "  输出含首尾两段（分页不连续）\n"))
+        lines = str(result.get("output") or "").splitlines()
+        lines.extend(str(result.get("output_tail") or "").splitlines())
+        fragments.extend(_visible_lines(lines, failed, width, interactive))
+    elif failed and result.get("exit_code") is not None and (generic_exit or not result.get("error")):
+        fragments.append(("class:tool.muted", "  （无输出）\n"))
+    return fragments
+
+
+def _tool_state(record, detailed):
+    latest = {} if detailed else (record.latest_result or {})
+    result = {**(record.result or {}), **latest, **(record.live_status or {})}
+    failed = record.interrupted or result.get("ok") is False or result.get("exit_code") not in (None, 0)
+    running = record.streaming or not failed and (
+        (record.result is None and not record.live_status) or result.get("status") == "running")
+    state = "error" if failed else "running" if running else "success"
+    return result, failed, running, state
+
+
+def _tool_body(record, result, detailed, failed, width, interactive):
+    fragments = []
     generic_exit = result.get("error_code") == "COMMAND_FAILED" and result.get("exit_code") is not None
     if result.get("error") and (detailed or not generic_exit):
         error = result["error"] if detailed else _short(result["error"], max(8, width - 4))
@@ -290,26 +336,20 @@ def tool_fragments(record: ToolRecord, detailed=False, *, width=100, interactive
     if detailed and not record.streaming:
         fragments.extend(_details(record, result))
     elif not detailed:
-        if result.get("output") or result.get("output_tail"):
-            if result.get("output_tail"):
-                fragments.append(("class:tool.muted", "  输出含首尾两段（分页不连续）\n"))
-            lines = str(result.get("output") or "").splitlines()
-            lines.extend(str(result.get("output_tail") or "").splitlines())
-            visible = _failure_lines(lines) if failed else lines[-3:]
-            omitted = len(lines) - len(visible)
-            style = "class:tool.error" if failed else "class:tool.muted"
-            clipped = [_short(line, max(8, width - 4)) for line in visible]
-            for line in clipped:
-                fragments.append((style, "  └ " + line + "\n"))
-            if omitted or clipped != visible:
-                label = f"{omitted} 行" if omitted else "长行"
-                hint = "Ctrl+T 查看" if interactive else "启动时加 --verbose 查看详情"
-                fragments.append(("class:tool.muted", f"  … {label}已折叠（{hint}）\n"))
-        elif failed and result.get("exit_code") is not None and (generic_exit or not result.get("error")):
-            fragments.append(("class:tool.muted", "  （无输出）\n"))
+        fragments.extend(_output_preview(result, failed, generic_exit, width, interactive))
     hint = result.get("guidance") or result.get("next_action")
     if hint and (detailed or not generic_exit):
         fragments.extend(_block("提示", hint))
+    return fragments
+
+
+def tool_fragments(record: ToolRecord, detailed=False, *, width=100, interactive=True) -> list[tuple[str, str]]:
+    """Render one stored tool call; never redact, mutate, or discard its data."""
+    result, failed, running, state = _tool_state(record, detailed)
+    fragments = _tool_heading(record, width, state, failed, running, result)
+    fragments.extend(_execution_info(record, result, running, detailed, state))
+    fragments.extend(_directory_and_usage(record, result, detailed, width))
+    fragments.extend(_tool_body(record, result, detailed, failed, width, interactive))
     for notice in _limitations(result, record.name):
         fragments.append(("class:tool.muted", "  " + notice + "\n"))
     return fragments

@@ -6,12 +6,13 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+from . import images
 from .compaction import Budgets, TOOL, check_view, excerpt, failure_message, history_index, prompt as compact_prompt, rebuild, tool_receipt, validated
 from .api import APIError
 from .tool_errors import tool_failure
 from .messages import classify, unapplied_marker
 from .reply import ReplyDisplay, discard_reply
-from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result
+from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result, tool_statistics
 from .prompts import instruction
 
 
@@ -20,20 +21,6 @@ from .prompts import instruction
 COMMENTARY_LIMIT = 3
 INTERACTIVE_WAIT_MS = 30_000
 RESUMABLE = {'interrupted', 'limit', 'waiting_jobs', 'awaiting_model', 'stalled'}
-
-
-def _observation_key(name, args, result, content):
-    try:
-        params = json.loads(args)
-        if not isinstance(params, dict):
-            return None
-        if name == "read_file":
-            # Different limits can return exactly the same page.
-            params = [result.get("path", params.get("path")), params.get("offset", 1),
-                      params.get("column", 0)]
-        return (name, json.dumps(params, sort_keys=True), content)
-    except (ValueError, RecursionError):
-        return None
 
 
 class Agent:
@@ -45,6 +32,7 @@ class Agent:
         self.compaction_budgets = Budgets()
         self.context_tokens = context_tokens
         self.phase_diagnostics = phase_diagnostics
+        self.vision = "auto"
         if hasattr(tools, "bind_session"):
             tools.bind_session(session)
 
@@ -58,7 +46,7 @@ class Agent:
         return len(json.dumps(value, ensure_ascii=False)) if self.context_chars is not None else estimate_tokens(value)
 
     def context_usage(self):
-        return estimate_tokens([*self.request_messages(fit=False), self.tools.schemas]), self.context_tokens
+        return estimate_tokens([*self.request_messages(fit=False), self.tools.schemas]) + images.reserve(self.session), self.context_tokens
 
     def compaction_threshold(self):
         b = self.compaction_budgets
@@ -66,48 +54,15 @@ class Agent:
         return min(self.input_budget, max(self.input_budget // 2, self.context_tokens - reserve))
 
     def tool_statistics(self):
-        """Estimate each archived call once, independently of request retries."""
-        calls = {}
-        queries = {}
-        seen = set()
-        for item in self.session.messages:
-            for call in item.get("tool_calls", ()):
-                function = call["function"]
-                if function["name"] in ("read_file", "search_text"):
-                    queries[call["id"]] = function["arguments"]
-                calls[call["id"]] = {
-                    "name": function["name"],
-                    "arguments": estimate_tokens(function["arguments"]),
-                    "result": 0, "outcome": "unknown",
-                }
-            if item["role"] != "tool":
-                continue
-            call = calls[item["tool_call_id"]]
-            content = model_observation(item, call["name"])["content"]
-            call["result"] = estimate_tokens(content)
-            try:
-                result = json.loads(content)
-            except ValueError:
-                continue
-            if isinstance(result, dict) and result.get("error_code") != "OUTCOME_UNKNOWN":
-                call["outcome"] = "failed" if result.get("ok") is False else "ok"
-                args = queries.pop(item["tool_call_id"], None)
-                if args is not None and result.get("ok") is True:
-                    key = _observation_key(call["name"], args, result, content)
-                    if key is None:
-                        continue
-                    call["repeat"] = key in seen
-                    seen.add(key)
-        return calls
+        return tool_statistics(self.session.messages)
 
     def _model_history(self, messages, preview_count=0, limit=None):
         names = {}
         for index, item in enumerate(messages):
             if item["role"] != "tool":
                 names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
-                if "reasoning_summary" in item or "summary_seconds" in item or "deepseek_thinking" in item:
-                    item = {k: v for k, v in item.items() if k not in ("reasoning_summary", "summary_seconds", "deepseek_thinking")}
-                yield item
+                private = {"reasoning_summary", "summary_seconds", "deepseek_thinking", "images", "input_images"}
+                yield {k: v for k, v in item.items() if k not in private}
             else:
                 name = names.get(item["tool_call_id"])
                 projected = model_observation(item, name)
@@ -118,7 +73,7 @@ class Agent:
                 yield preview_result(projected, cap) if cap is not None else projected
 
     def _request_size(self, messages):
-        return self._size([*messages, self.tools.schemas])
+        return self._size([*messages, self.tools.schemas]) + images.reserve(self.session)
 
     def _preview_count(self, until, start):
         return max(0, until - start) + bool(self.session.data["summary"])
@@ -464,9 +419,15 @@ class Agent:
         finally:
             dispatch.close()
 
-    def run(self, prompt=None, *, interactive=None):
+    def run(self, prompt=None, *, interactive=None, attachments=()):
         if prompt is None and not self.can_continue:
             raise ValueError("当前会话没有可继续的任务。")
+        refs = None
+        if attachments:
+            if not prompt:
+                raise ValueError("图片需要配合新任务发送。")
+            images.require_images(self.client.config, self.vision)
+            refs = images.snapshot(self.session, self.client.config, attachments)
         started = time.monotonic()
         manager = self.tools.process_manager if interactive is not None else None
         if manager is not None:
@@ -474,7 +435,7 @@ class Agent:
             manager.wait_for_tasks = not interactive
             manager.followup_pending = self.ui.has_pending_inputs if interactive or self.ui.editor else None
         try:
-            return self._run(prompt, managed_wait=manager is not None)
+            return self._run(prompt, managed_wait=manager is not None, refs=refs)
         finally:
             if manager is not None:
                 manager.turn_wait_ms = None
@@ -482,14 +443,17 @@ class Agent:
                 manager.followup_pending = None
             self.ui.work_summary(time.monotonic() - started)
 
-    def _append_user(self, prompt):
+    def _append_user(self, prompt, refs=None):
+        if refs:
+            index = len(self.session.messages) + 1
+            prompt += f"\n[图片 #{index} · {len(refs['hashes'])} 张]"
         self.ui.user(prompt)
         if skills := getattr(self.tools, "skills", None):
             turn = self.session.data["active_turn"]
             for key in skills.mentions(prompt):
                 if key not in turn.setdefault("skills", []):
                     turn["skills"].append(key)
-        self.session.append({"role": "user", "content": prompt})
+        self.session.append({"role": "user", "content": prompt, **({"images": refs} if refs else {})})
 
     def _append_pending_inputs(self):
         take = getattr(self.ui, 'take_pending_inputs', None)
@@ -539,14 +503,19 @@ class Agent:
             raise APIError("Duplicate/missing tool call IDs; no tools executed")
         return ids
 
-
     def _request_reply(self, pending_jobs, number):
+        if images.reserve(self.session) >= self.input_budget:
+            raise ValueError("请减少图片数量或增加上下文窗口。")
         compacted = self.compact()
         display = ReplyDisplay(self.ui, self.client.config, pending_jobs)
         callbacks = display.callbacks()
         if self.phase_diagnostics:
             callbacks["phase_diagnostics"] = True
-        response = self.client.complete(self.request_messages(), self.tools.schemas, **callbacks)
+        messages = self.request_messages()
+        if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:
+            raise ValueError("图片超过当前任务预算，请减少图片数量或增加上下文窗口。")
+        request = images.attach(messages, self.session, self.client.config, self.vision)
+        response = self.client.complete(request, self.tools.schemas, **callbacks)
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
         message, calls, final, ids = self._validate_reply(response["choices"][0])
@@ -616,7 +585,7 @@ class Agent:
             dispatch.close()
             self.ui.usage(usage)
 
-    def _run(self, prompt, *, managed_wait=False):
+    def _begin_turn(self, prompt, refs):
         self.ui.check_cancelled()
         if hasattr(self.tools, "bind_session"):
             self.tools.bind_session(self.session)
@@ -625,7 +594,10 @@ class Agent:
         if self.session.data['status'] != 'awaiting_model':
             self.session.data['status'] = 'running'
         if prompt is not None:
-            self._append_user(prompt)
+            self._append_user(prompt, refs)
+
+    def _run(self, prompt, *, managed_wait=False, refs=None):
+        self._begin_turn(prompt, refs)
         commentary_rounds = 0
         stage = 'waiting_jobs'
         wait_before_request = prompt is None

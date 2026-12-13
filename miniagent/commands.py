@@ -1,4 +1,6 @@
 """Interactive slash commands. Application owns session transitions."""
+from . import images
+from .capture import capture
 from .config import key_path
 from .settings import select_source
 from .ui import HELP
@@ -125,6 +127,22 @@ def inspect_session(app, command, argument):
         show_skills(ui, app.skills)
 
 
+def image_command(app, argument):
+    if not argument or argument == "clear":
+        if argument:
+            app.pending_images.clear()
+        enabled = "可用" if images.supported(app.config, app.args.vision) else "未启用"
+        app.ui.notice(f"图片输入{enabled}，待发送 {len(app.pending_images)} 张。")
+        return
+    images.require_images(app.config, app.args.vision)
+    if argument in ("paste", "screenshot"):
+        app.add_images([capture(argument)])
+    elif argument.startswith("#") and argument[1:].isdigit():
+        app.add_images(images.archived(app.session, int(argument[1:])))
+    else:
+        app.queue_files([argument.strip('"')])
+
+
 def dispatch(app, prompt):
     """Return True only when the interactive loop should exit."""
     ui = app.ui
@@ -135,6 +153,8 @@ def dispatch(app, prompt):
         return True
     if command in {"/new", "/clear"}:
         app.new_session(clear=command == "/clear")
+    elif command == "/image":
+        image_command(app, argument)
     elif command == "/resume":
         resume(app, argument)
     elif command in {"/continue", "/cancel", "/compact"}:

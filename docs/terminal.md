@@ -124,3 +124,9 @@ API 网络读取在等待 socket 就绪时每 100 毫秒检查取消，避免 Wi
 | [bottom_pane/textarea.rs](https://github.com/openai/codex/blob/6326163b9abd7802c0e57be4e326e5f898bbba75/codex-rs/tui/src/bottom_pane/textarea.rs) | 字符边界与显示列分离、移动与删除保持一致 |
 
 统一终端改动参考本机 Codex `afb436df8b70bb5bc57b86d9a3e829968988cd21` 的 [tui.rs](https://github.com/openai/codex/blob/afb436df8b70bb5bc57b86d9a3e829968988cd21/codex-rs/tui/src/tui.rs) 与 [transcript_view.rs](https://github.com/openai/codex/blob/afb436df8b70bb5bc57b86d9a3e829968988cd21/codex-rs/tui/src/transcript_view.rs)：终端由程序统一绘制，记录视口与输入光标分开管理。MiniAgent 使用专用终端线程处理渲染和按键，主线程串行运行 Agent；审批与取消通过 Event 传递。范围限于常用终端交互与运行中追加输入，未引入多 Agent、PTY stdin、插件或语音。
+
+## 添加图片
+
+输入 `/image paste` 或 `/image screenshot` 获取图片，再提交一条任务。仍可正常粘贴多行文本。截图和剪贴板在运行 MiniAgent 的主机上读取，SSH 不会自动访问客户端桌面，远程开发可先把图片放入工作区，再用 [文件路径](usage.md#图片输入) 添加。
+
+Windows 使用 PowerShell 和系统桌面组件，macOS 使用 osascript 和 screencapture。Linux 剪贴板使用 wl-paste 或 xclip，截图使用 gnome-screenshot、grim 配合 slurp 或 scrot。缺少图形环境、工具或权限时可改用本地文件。不要在截图中包含密钥。
