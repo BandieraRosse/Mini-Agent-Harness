@@ -17,7 +17,7 @@ from miniagent.ui import Terminal
 @unittest.skipUnless(importlib.util.find_spec("prompt_toolkit"), "prompt-toolkit is not installed")
 class LiveTerminalTests(unittest.TestCase):
     def test_transcript_margin_groups_tabs_and_copy_after_restore(self):
-        from miniagent.terminal_app import _copy_transcript_range, _transcript_layout, InputTabs
+        from miniagent.terminal_layout import _copy_transcript_range, _transcript_layout, InputTabs
         task = '中文\t\te\u0301\t😀\tX\nnext'
         terminal = Terminal(Redactor(), plain=True)
         terminal.editor = object()
@@ -63,7 +63,7 @@ class LiveTerminalTests(unittest.TestCase):
                 env.ui.run_action(lambda: self.wait(ready))
 
     def test_paste_keeps_tabs_and_diff_uses_source_tab_stops(self):
-        from miniagent.terminal_app import _expand_transcript_tabs, _copy_transcript_range
+        from miniagent.terminal_layout import _expand_transcript_tabs, _copy_transcript_range
         with self.terminal() as env:
             env.pipe.send_text('\x1b[200~中\tX\nA\tB\x1b[201~\r')
             self.assertEqual(env.ui.read(), '中\tX\nA\tB')
@@ -76,7 +76,7 @@ class LiveTerminalTests(unittest.TestCase):
             self.assertIn('+\tnew', _copy_transcript_range(text, tabs, 0, len(text)))
 
     def test_transcript_tabs_align_by_cell_width_and_copy_as_tabs(self):
-        from miniagent.terminal_app import _copy_transcript_range, _expand_transcript_tabs
+        from miniagent.terminal_layout import _copy_transcript_range, _expand_transcript_tabs
 
         fragments = [('class:heading', 'ab'), ('', '\tX\n中'), ('class:path', '文\tY')]
         expanded, tabs = _expand_transcript_tabs(fragments)
@@ -156,6 +156,45 @@ class LiveTerminalTests(unittest.TestCase):
 
     def wait(self, event):
         self.assertTrue(event.wait(3), "expected terminal state was not reached")
+
+    def test_click_fold_and_collapse_without_losing_draft(self):
+        with self.terminal() as env:
+            ui = env.ui
+            ui.user('运行')
+            ui.tool('run_command', {'command': 'test'})
+            ui.result({'ok': True, 'output': 'hidden-line\ntwo\nthree\nfour'})
+            ui.tool('run_command', {'command': 'other'})
+            ui.result({'ok': True, 'output': 'other-hidden\nb\nc\nd'})
+            ready, expanded, collapsed = [threading.Event() for _ in range(3)]
+
+            def inspect(app, text):
+                self.assertNotIn('other-hidden', text)
+                if 'hidden-line' in text:
+                    expanded.set()
+                elif expanded.is_set():
+                    collapsed.set()
+                elif '已折叠' in text:
+                    ready.set()
+
+            def click(needle):
+                app = ui._app
+                lines = app.transcript_selection['text'].splitlines()
+                row = next(i for i, line in enumerate(lines) if needle in line)
+                y, x = app.transcript_window.render_info._rowcol_to_yx[row, 2]
+                env.pipe.send_text(f'\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m')
+
+            def keys():
+                self.wait(ready)
+                env.pipe.send_text('draft')
+                click('已折叠')
+                self.wait(expanded)
+                click('▾ Run')
+                self.wait(collapsed)
+                env.pipe.send_text('\r')
+
+            self.observe(ui, inspect)
+            env.send(keys)
+            self.assertEqual(ui.read(), 'draft')
 
     def test_header_updates_in_place_after_slash_commands(self):
         from miniagent.cli import main
@@ -367,7 +406,7 @@ class LiveTerminalTests(unittest.TestCase):
                     body = app.transcript_window
                     position = app.renderer._last_screen.visible_windows_to_write_positions[body]
                     mapping = body.render_info._rowcol_to_yx
-                    lines = app.transcript_selection['text'].removesuffix('\n\n').split('\n')
+                    lines = app.transcript_selection['text'].split('\n\n', 1)[0].split('\n')
                     last_row, last_col = len(lines) - 1, len(lines[-1]) - 1
                     start_y, start_x = mapping[(last_row, last_col) if last_only else (0, 0)]
                     end_y, _ = mapping[last_row, last_col]
@@ -948,6 +987,8 @@ class LiveTerminalTests(unittest.TestCase):
                 env.ui.tool('search_text', {'query': 'needle'})
                 env.ui.result(tool_failure('PATH_DENIED', 'Protected path'))
                 env.ui.usage({'prompt_tokens': 100, 'completion_tokens': 20})
+                self.assertNotIn(usage, ''.join(t for _, t in env.ui.fragments()))
+                env.ui.toggle_details()
                 self.wait(rendered)
 
             self.observe(env.ui, inspect)

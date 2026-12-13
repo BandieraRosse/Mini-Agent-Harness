@@ -87,9 +87,9 @@ def _validate_reasoning(message):
         raise ValueError("Invalid stored public summary")
     if "deepseek_thinking" in message and type(message["deepseek_thinking"]) is not bool:
         raise ValueError("Invalid thinking display flag")
-    if "summary_seconds" in message and (type(message["summary_seconds"]) not in (int, float)
-                                         or not 0 <= message["summary_seconds"] < float("inf")):
-        raise ValueError("Invalid stored summary duration")
+    for key in ("summary_seconds", "reply_seconds"):
+        if key in message and (type(message[key]) not in (int, float) or not 0 <= message[key] < float("inf")):
+            raise ValueError("Invalid stored message duration")
     if message.get("reasoning_content") is not None and not isinstance(message["reasoning_content"], str):
         raise ValueError("Invalid stored reasoning content")
 

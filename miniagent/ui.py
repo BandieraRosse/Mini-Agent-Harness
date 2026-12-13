@@ -1,6 +1,5 @@
 ﻿"""Small terminal UI: summary transcript, live detail toggle, and Unicode input."""
 
-from dataclasses import dataclass, field
 from datetime import datetime
 import json
 import os
@@ -11,8 +10,9 @@ from time import monotonic
 
 from . import __version__
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
+from .compact_display import usage_line
 from .input import SlashCompleter, help_text
-from .markdown_display import markdown_fragments
+from .transcript import SummaryRecord, TextRecord, Transcript
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
 from .presentation import ToolRecord, tool_fragments
 from .security import StreamRedactor
@@ -23,10 +23,12 @@ STYLES = {
     'tool.running': 'ansiyellow', 'tool.success': 'ansigreen bold',
     'tool.error': 'ansired bold', 'tool.muted': 'ansibrightblack',
     'tool.command': 'bold', 'diff.add': 'ansigreen', 'diff.remove': 'ansired',
-    'diff.header': 'ansicyan', 'user': 'bg:#e4e7eb #202428 bold', 'divider': 'ansibrightblack', 'notice': 'ansibrightblack',
+    'diff.header': 'ansicyan', 'user': 'bg:#34373d #e5e7eb', 'divider': 'ansibrightblack', 'notice': 'ansibrightblack',
     'error': 'ansired', 'heading': 'bold', 'toolbar': 'reverse',
     'path': 'ansicyan', 'md.code': 'ansicyan', 'md.link': 'ansiblue underline',
-    'input': 'bg:ansibrightblack ansiwhite', 'input.prompt': 'ansicyan bold',
+    'input': 'bg:#292c32 #e5e7eb', 'input.prompt': 'ansicyan bold',
+    'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
+    'compact': '#8da8cc bold', 'usage': 'ansibrightblack',
     'frame.border': 'ansicyan', 'stats': 'ansicyan',
     'completion-menu.completion.current': 'reverse',
     'completion-menu.meta.completion': 'ansibrightblack',
@@ -44,52 +46,7 @@ def terminal_text(value):
     return ''.join(c for c in value if c in '\n\t' or ord(c) >= 32 and not 127 <= ord(c) <= 159)
 
 
-@dataclass
-class TextRecord:
-    text: str
-    style: str = ''
-    markdown: bool = False
-    body_tokens: int | None = None
-    _rendered_source: str | None = field(default=None, init=False, repr=False)
-    _rendered: list = field(default_factory=list, init=False, repr=False)
-
-    def render(self, *, enhanced, live=False):
-        if not self.markdown or not enhanced:
-            yield f'class:{self.style}', self.text
-            return
-        boundary = self.text.rfind('\n') + 1 if live else len(self.text)
-        source = self.text[:boundary]
-        if self._rendered_source != source:
-            self._rendered_source = source
-            self._rendered = list(markdown_fragments(source))
-        yield from self._rendered
-        if boundary < len(self.text):
-            yield '', self.text[boundary:]
-
-
-@dataclass
-class SummaryRecord:
-    text: str = ''
-    elapsed: float | None = None
-    interrupted: bool = False
-    deepseek: bool = False
-    restored: bool = False
-
-    def fragments(self, detailed):
-        lines = self.text.strip().splitlines()
-        status = '已中断' if self.interrupted else ('DeepSeek 思考' if self.deepseek else '思考摘要')
-        timing = '' if self.elapsed is None else f' · {self.elapsed:.1f}s'
-        if detailed or (self.elapsed is None and not self.restored):
-            visible = lines if detailed else lines[-3:]
-            body = '\n'.join(visible)
-            if not detailed:
-                body = body[-240:]
-            yield 'class:notice', f'{status}{timing}\n{body}\n\n'
-        else:
-            yield 'class:notice', f'▸ {status}{timing} · {(lines or [""])[0][:80]}\n\n'
-
-
-class Terminal:
+class Terminal(Transcript):
     def __init__(self, redact, *, approval='trust', plain=False):
         self.redact, self.approval = redact, approval
         self.approval_rules = set()
@@ -108,6 +65,8 @@ class Terminal:
         self._stream_tool_redactors = {}
         self.summary_record = None
         self._had_summary = False
+        self._request_start_index = 0
+        self._reply_seconds = None
         self.request_started = None
         self.thinking = False
         self.summary_redactor = None
@@ -115,6 +74,7 @@ class Terminal:
         self.stream_redactor = None
         self.streaming = False
         self.local_usage = {}
+        self.turn_usage_provider = None
         self.usage_provider = None
         self.threshold_provider = None
         self.context_provider = None
@@ -179,7 +139,7 @@ class Terminal:
         title, workspace, saving = self._header
         return [('class:user', self._safe(title) + '\n'),
                 ('class:notice', self._safe(f'权限: {self.approval} | 保存: {saving} | 目录: ')),
-                ('class:path', self._safe(workspace))]
+                ('class:path', self._safe(os.path.basename(os.path.normpath(workspace)) or workspace))]
 
     @staticmethod
     def _input_lexer():
@@ -257,7 +217,15 @@ class Terminal:
         seconds = max(0, round(elapsed))
         minutes, seconds = divmod(seconds, 60)
         duration = f'{minutes}分{seconds:02d}秒' if minutes else f'{seconds}秒'
-        self.notice(f'工作用时 {duration} · 结束于 {datetime.now().astimezone():%Y-%m-%d %H:%M:%S %Z}')
+        row = self.turn_usage_provider() if self.turn_usage_provider else None
+        extra = ''
+        if row:
+            def count(key):
+                if key not in row:
+                    return '未知'
+                return f'{row[key]:,}' + ('+未知' if row.get(key + '_missing') else '')
+            extra = f' · 本轮输入 {count("prompt")} · 输出 {count("completion")} tokens'
+        self.notice(f'工作用时 {duration} · 结束于 {datetime.now().astimezone():%Y-%m-%d %H:%M:%S %Z}{extra}')
 
     def begin_request(self):
         with self._lock:
@@ -265,6 +233,7 @@ class Terminal:
             self._had_summary = False
             self.summary_record = None
             self._request_start_index = len(self.events)
+            self._reply_seconds = None
             self.request_started = monotonic()
             self._changed()
             self.summary_redactor = StreamRedactor(self.redact)
@@ -272,10 +241,16 @@ class Terminal:
     def end_request(self):
         with self._lock:
             self.thinking = False
+            if self.request_started is not None:
+                summary_time = self.summary_record.elapsed if self.summary_record else 0
+                self._reply_seconds = max(0, monotonic() - self.request_started - (summary_time or 0))
+                if self.stream_record is not None:
+                    self.stream_record.elapsed = self._reply_seconds
             self.request_started = None
             self._had_summary = bool(self.summary_record and self.summary_record.text.strip())
             self.summary_record = self.summary_redactor = None
             self._changed()
+            return self._reply_seconds
 
     def set_thinking(self, active):
         with self._lock:
@@ -331,7 +306,7 @@ class Terminal:
             if not self.streaming:
                 self.streaming = True
                 self.stream_redactor = StreamRedactor(self.redact)
-                self.stream_record = TextRecord('', markdown=True)
+                self.stream_record = TextRecord('', markdown=True, elapsed=self._reply_seconds)
                 if self._stream_tools:
                     first = next(i for i, event in enumerate(self.events)
                                  if isinstance(event, ToolRecord) and event.streaming)
@@ -502,12 +477,13 @@ class Terminal:
             original.status_provider = None
         return original
 
-    def result(self, result):
+    def result(self, result, *, elapsed=None):
         with self._lock:
             if self.current_tool is None:
                 self.current_tool = ToolRecord('tool', {})
                 self.events.append(self.current_tool)
             record = self.current_tool
+            record.elapsed = elapsed
             original = self._store_tool_result(record, result)
             self.current_tool = None
             self._changed()
@@ -545,17 +521,47 @@ class Terminal:
             if changed:
                 self._changed()
 
-    def usage(self, usage):
+    def compaction(self, report, **changes):
+        with self._lock:
+            if 'stats' in changes:
+                self.events.append(report)
+            for key, value in changes.items():
+                setattr(report, key, value)
+            if report.done:
+                report.expanded = False
+            if 'usage' in changes and self.usage_provider is None:
+                add_usage(self.local_usage, usage_counts(report.usage))
+            self._changed()
+        if self.editor is None:
+            if 'index' in changes:
+                self._write([('class:notice', report.title() + '\n')])
+            if report.done:
+                self._write(report.fragments(self.detailed, 100))
+
+    def _attach_usage(self, text):
+        # All tools in a parallel batch share one model request.
+        for event in reversed(self.events[self._request_start_index:]):
+            if isinstance(event, ToolRecord):
+                if not event.compact_hidden:
+                    event.usage = text
+            elif isinstance(event, TextRecord) and event.markdown:
+                event.usage = text
+                break
+            else:
+                break
+
+    def usage(self, usage, *, compact=False):
         counts = usage_counts(usage)
         with self._lock:
             if self.usage_provider is None:
                 add_usage(self.local_usage, counts)
-            shown = {key: f'{value:,}' if value is not None else '未知' for key, value in counts.items()}
             note = ' · 未收到公开摘要' if counts['reasoning'] and not self._had_summary else ''
             self._had_summary = False
-            text = (f'  本次请求用量 · 输入 {shown["prompt"]}（缓存 {shown["cached"]}）'
-                    f' · 输出 {shown["completion"]}（推理 {shown["reasoning"]}）{note}\n\n')
-            self._append(TextRecord(text, 'notice'))
+            label = '压缩请求用量' if compact else '本次请求用量'
+            text = f'  {label} · {usage_line(usage)}{note}\n\n'
+            if self.editor is not None and not compact:
+                self._attach_usage(text)
+            self._append(TextRecord(text, 'notice' if compact else 'usage'))
         if self.editor is None:
             self._write([('class:notice', text)])
 
@@ -602,59 +608,6 @@ class Terminal:
             self.check_cancelled()
         self.check_cancelled()
         return request['allowed']
-
-    @staticmethod
-    def _body_count(record):
-        label = '回复正文' if record.markdown else '用户正文'
-        return 'class:tool.muted', f'  {label} ≈{record.body_tokens:,} tokens\n\n'
-
-    def _message_fragments(self, record):
-        yield from record.render(enhanced=self.editor is not None, live=record is self.stream_record)
-        if record is self.stream_record and self._stream_tools:
-            yield '', '\n\n'
-        if self.detailed and record.body_tokens is not None:
-            yield self._body_count(record)
-
-    def fragments(self, start=0, *, width=100):
-        with self._lock:
-            if start == 0 and self._fragments_cache is not None and self._fragment_width == width:
-                return self._fragments_cache
-            result = []
-            last_group = None
-            for event in self.events[start:]:
-                if isinstance(event, SummaryRecord):
-                    result.extend(event.fragments(self.detailed))
-                elif isinstance(event, ToolRecord):
-                    if event.compact_hidden and not self.detailed:
-                        continue
-                    if event.name not in {'poll_command', 'cancel_command'}:
-                        if last_group not in (None, event.group):
-                            result.append(('class:divider', '────────────\n'))
-                        last_group = event.group
-                    result.extend(tool_fragments(event, self.detailed, width=width))
-                    result.append(('', '\n'))
-                else:
-                    if event.style == 'user':
-                        last_group = None
-                    result.extend(self._message_fragments(event))
-            if self._approval is not None:
-                result.append(('class:tool.running', '\n需要确认的操作：\n'))
-                for line in self._approval['details'].splitlines(keepends=True):
-                    style = 'diff.add' if line.startswith('+') else 'diff.remove' if line.startswith('-') else 'tool.command'
-                    result.append((f'class:{style}', line))
-                result.append(('class:tool.running', '\n允许执行？ Y 批准 / N 拒绝\n'))
-                if self._approval.get('rule') is not None:
-                    result.append(('class:tool.running', 'A 本会话记住此完整命令及工作目录\n'))
-            result = [(style, self._safe(text)) for style, text in result]
-            if start == 0:
-                self._fragment_width = width
-                self._fragments_cache = result
-            return result
-
-    def toggle_details(self):
-        with self._lock:
-            self.detailed = not self.detailed
-            self._changed()
 
     def _make_app(self):
         from .terminal_app import build_app
@@ -790,7 +743,7 @@ class Terminal:
                 deepseek = message.get('deepseek_thinking') is True
                 summary = message.get('reasoning_content' if deepseek else 'reasoning_summary')
                 if isinstance(summary, str) and summary.strip():
-                    record = SummaryRecord(self._safe(summary), deepseek=deepseek, restored=True)
+                    record = SummaryRecord(self._safe(summary), deepseek=deepseek)
                     record.elapsed = message.get('summary_seconds')
                     self.events.append(record)
                 if message.get('completion_deferred'):
@@ -799,7 +752,8 @@ class Terminal:
                     self.events.append(TextRecord(PHASE_CONFIRMED_NOTICE + '\n', 'notice'))
                 elif message.get('content'):
                     body = self._safe(message['content'])
-                    self.events.append(TextRecord(body + '\n\n', markdown=True, body_tokens=estimate_tokens(body)))
+                    self.events.append(TextRecord(body + '\n\n', markdown=True, body_tokens=estimate_tokens(body),
+                                                  elapsed=message.get('reply_seconds')))
                 if message.get('phase_missing'):
                     self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
                 for call in message.get('tool_calls', []):

@@ -270,7 +270,7 @@ class TurnLifecycleTests(unittest.TestCase):
     def test_short_commands_after_wait_threshold_return_direct_results(self):
         command = python_command("from pathlib import Path; import time\n"
                                  "while not Path('finish').exists(): time.sleep(.01)")
-        self.ui.result.side_effect = lambda result: (self.root / 'finish').touch()
+        self.ui.result.side_effect = lambda result, **kwargs: (self.root / 'finish').touch()
         launch = call('launch', json.dumps({'command': command}), 'run_command')
         short = call('short', json.dumps({'command': python_command("print('done')")}), 'run_command')
         agent = self.agent(completion(None, [launch]), completion(None, [short]), completion('verified'))

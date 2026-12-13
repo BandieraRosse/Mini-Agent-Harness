@@ -57,7 +57,7 @@ class PresentationTests(unittest.TestCase):
         result.update(status="completed", remaining=0)
         self.assertNotIn("剩余", rendered(ToolRecord("poll_command", {"job_id": "job1"}, result)))
 
-    def test_read_summary_names_range_without_contents(self):
+    def test_read_summary_names_range_and_previews_tail(self):
         record = ToolRecord("read_file", {"path": "中文.py"}, {
             "ok": True, "path": "中文.py", "offset": 5, "total_lines": 20,
             "content": "5: private detail\n6: second",
@@ -68,7 +68,7 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("5–6 / 20", text)
         self.assertIn("本次仅读取部分文件", text)
         self.assertNotIn("截断", text)
-        self.assertNotIn("private detail", text)
+        self.assertIn("private detail", text)
 
     def test_search_summaries_count_returned_results(self):
         for name, args, field in [("search_text", {"query": "你好English"}, "matches"),
@@ -85,7 +85,8 @@ class PresentationTests(unittest.TestCase):
             "ok": True, "exit_code": 0, "elapsed": 1.23, "output": "one\ntwo\nthree\nfour\nfive"})
         text = rendered(record)
         self.assertIn("python -m unittest", text)
-        self.assertIn("工作目录: tests", text)
+        self.assertNotIn("工作目录", text)
+        self.assertIn("工作目录: tests", rendered(record, True))
         self.assertIn("exit 0", text)
         self.assertIn("1.23s", text)
         self.assertNotIn("one\n", text)

@@ -137,8 +137,7 @@ class CompressionTests(unittest.TestCase):
                     self.assertEqual(self.session.data, before)
                     continue
                 self.agent.compact(True)
-                notices = [args[0] for args, _ in self.agent.ui.notice.call_args_list]
-                self.assertIn(f"应急 {requested > 25000}", notices[-1])
+                self.assertEqual(self.agent.ui.compaction.call_args.kwargs["emergency"], requested > 25000)
                 self.assertEqual(self.session.active_messages()[-1], self.raw[0])
 
     def test_tail_priority_and_recent_eviction(self):
@@ -161,9 +160,10 @@ class CompressionTests(unittest.TestCase):
         self.client.complete.side_effect = TimeoutError("timeout")
         self.agent.compact(True)
         self.client.complete.assert_called_once()
-        notices = "\n".join(args[0] for args, _ in self.agent.ui.notice.call_args_list)
-        for text in ("压缩准备", "ID | TYPE", "发送压缩请求", "timeout", "兜底 True"):
-            self.assertIn(text, notices)
+        updates = [call.kwargs for call in self.agent.ui.compaction.call_args_list]
+        self.assertIn("stats", updates[0])
+        self.assertIn("ID | TYPE", updates[1]["index"])
+        self.assertEqual(updates[2]["fallback"], "timeout")
         self.assertTrue(self.session.data["context_failure"])
         self.assertEqual(self.session.active_messages()[-1], self.raw[0])
 
@@ -187,6 +187,42 @@ class CompressionTests(unittest.TestCase):
         self.assertEqual(restored.active_messages()[-1]["content"], "follow-up")
         self.assertEqual(restored.messages[2], self.raw[2])
 
+    def test_live_report_expands_then_folds_and_keeps_details(self):
+        from miniagent.ui import Terminal
+        ui = self.agent.ui = Terminal(self.session.redact, plain=True)
+        ui.editor = object()
+        self.raw.append({'role': 'assistant', 'content': 'line one | more\nline two'})
+        self.reply('remember this', keep=[{'id': 1, 'ranges': [[1, 2]]}])
+        response = self.client.complete.return_value
+        response['usage'] = {'prompt_tokens': 6083, 'completion_tokens': 1237}
+
+        def shown():
+            return ''.join(text for _, text in ui.fragments())
+
+        def complete(*args, **kwargs):
+            self.assertIn('正在生成摘要', shown())
+            self.assertIn('line one | more', shown())
+            ui.toggle_record(ui.events[0])
+            self.assertNotIn('消息索引', shown())
+            ui.toggle_record(ui.events[0])
+            return response
+
+        self.client.complete.side_effect = complete
+        self.agent.compact(True)
+        report, = ui.events
+        self.assertIn('上下文已压缩', shown())
+        self.assertNotIn('消息索引', shown())
+        ui.toggle_record(report)
+        for label in ('手动压缩', '消息索引', '第 1–2 行', '压缩请求用量', '6,083', '1,237', 'remember this'):
+            self.assertIn(label, shown())
+        self.assertNotIn('本次请求用量', shown())
+        ui.toggle_details()
+        ui.toggle_details()
+        self.assertIn('remember this', shown())
+        ui.toggle_record(report)
+        self.assertNotIn('remember this', shown())
+        self.client.complete.assert_called_once()
+
     def test_plain_terminal_displays_model_strategy(self):
         from contextlib import redirect_stdout
         from io import StringIO
@@ -194,12 +230,13 @@ class CompressionTests(unittest.TestCase):
         self.raw.append({"role": "assistant", "content": "old analysis"})
         self.reply("handoff text", keep=[{"id": 1}])
         self.agent.ui = Terminal(self.session.redact, plain=True)
+        self.agent.ui.detailed = True
         output = StringIO()
         with redirect_stdout(output):
             self.agent.compact(True)
         text = output.getvalue()
-        for token in ("ID | TYPE", "1 | A", "发送压缩请求", "handoff text", '"keep"',
-                      '"compress_users"', "ID 1 区间", "原文", "舍弃", "兜底 False", "上下文已就绪"):
+        for token in ("消息索引", "模型", "正在生成摘要", "handoff text", "保留原文",
+                      "手动压缩", "沿用当前原文", "上下文已就绪"):
             self.assertIn(token, text)
         args, kwargs = self.client.complete.call_args
         self.assertEqual([t["function"]["name"] for t in kwargs["tools"]], ["compact_context"])

@@ -68,6 +68,14 @@ def settings(app, command, argument):
 def status(app):
     ui, workspace, config, args = app.ui, app.workspace, app.config, app.args
     session, agent = app.session, app.agent
+    if ui.editor is not None:
+        unit = "字符" if args.context_chars is not None else "tokens"
+        ui.table([("项目", "当前设置"), ("目录", workspace), ("模型", f"{config.provider}/{config.model}"),
+                  ("权限", ui.approval), ("会话", session.data["id"]), ("状态", session.data["status"]),
+                  ("消息数", len(session.messages)), ("保存", "开启" if session.enabled else "关闭"),
+                  ("上下文窗口", f"{args.context_tokens:,} tokens"), ("输入预算", f"{agent.input_budget:,} {unit}")])
+        ui.print(ui.statistics(include_compression=True))
+        return
     ui.print(f"目录: {workspace}\n模型: {config.provider}/{config.model}\n权限: {ui.approval}\n"
              f"会话: {session.data['id']}\n状态: {session.data['status']}\n"
              f"消息数: {len(session.messages)}\n保存: {session.enabled}")
@@ -182,6 +190,7 @@ def show_turn_statistics(ui, session):
         ui.notice("暂无逐轮用量。旧会话的累计用量无法拆分。")
         return
     ui.print("逐轮用量（按任务起始消息编号，仅含开始统计后收到的模型回复）")
+    rows = [("任务", "请求", "输入", "含缓存", "输出", "含推理")]
     for key, row in sorted(turns.items(), key=lambda item: int(item[0])):
         def count(field):
             if field not in row:
@@ -189,9 +198,15 @@ def show_turn_statistics(ui, session):
             return f"{row[field]:,}" + ("+未知" if row.get(field + "_missing") else "")
 
         compact = f"（含压缩 {row['compactions']} 次）" if row.get("compactions") else ""
+        if ui.editor is not None:
+            rows.append((f"#{int(key)+1}", f"{row['requests']}{compact}", count("prompt"), count("cached"),
+                         count("completion"), count("reasoning")))
+            continue
         ui.print(f"#{int(key) + 1}  请求 {row['requests']} 次{compact} | "
                  f"输入 {count('prompt')}（含缓存 {count('cached')}） | "
                  f"输出 {count('completion')}（含推理 {count('reasoning')}）")
+    if len(rows) > 1:
+        ui.table(rows)
 
 
 def show_tool_statistics(ui, agent, name):
@@ -219,15 +234,28 @@ def show_tool_statistics(ui, agent, name):
     if not totals:
         ui.notice("当前会话没有匹配的工具调用。")
         return
+    _tool_totals(ui, totals, automatic_polls, repeats)
+
+
+def _tool_totals(ui, totals, automatic_polls, repeats):
     ui.print("会话工具统计（估算 token）")
+    rows = [("工具", "次数", "失败", "未知", "参数", "结果", "合计", "备注")]
     for tool, (count, failures, unknown, arguments, result) in sorted(
             totals.items(), key=lambda item: (-(item[1][3] + item[1][4]), item[0])):
-        ui.print(f"{tool}  {count} 次 | 失败 {failures} | 未知 {unknown} | "
-                 f"参数 {arguments:,} | 结果 {result:,} | 合计 {arguments + result:,}")
+        note = ""
         if tool == "poll_command":
-            ui.print(f"  模型发起 {count - automatic_polls} 次 | 自动轮询 {automatic_polls} 次")
+            note = f"模型发起 {count - automatic_polls} 次 | 自动轮询 {automatic_polls} 次"
         if tool in ("read_file", "search_text"):
-            ui.print(f"  重复且结果相同 {repeats.get(tool, 0)} 次")
+            note = f"重复且结果相同 {repeats.get(tool, 0)} 次"
+        if ui.editor is not None:
+            rows.append((tool, count, failures, unknown, f"{arguments:,}", f"{result:,}", f"{arguments+result:,}", note))
+        else:
+            ui.print(f"{tool}  {count} 次 | 失败 {failures} | 未知 {unknown} | "
+                     f"参数 {arguments:,} | 结果 {result:,} | 合计 {arguments + result:,}")
+            if note:
+                ui.print(f"  {note}")
+    if len(rows) > 1:
+        ui.table(rows)
 
 
 def show_sessions(ui, session):

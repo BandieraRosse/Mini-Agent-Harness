@@ -140,7 +140,7 @@ class AgentTests(unittest.TestCase):
         observed = []
         self.ui.end_stream.side_effect = lambda: observed.append('reply')
         self.ui.usage.side_effect = lambda usage: observed.append(('usage', usage))
-        self.ui.result.side_effect = lambda result: observed.append('result')
+        self.ui.result.side_effect = lambda result, **kwargs: observed.append('result')
         agent.run('work')
         self.assertEqual(observed, ['reply', 'result', 'result', ('usage', response['usage']),
                                     'reply', ('usage', {})])

@@ -221,6 +221,8 @@ class Application:
         ui.context_provider = self.agent.context_usage
         ui.threshold_provider = lambda: self.agent.compaction_threshold() if self.agent.context_chars is None else None
         ui.usage_provider = lambda: self.session.data["usage"]
+        ui.turn_usage_provider = lambda: self.session.data.get("turn_usage", {}).get(
+            str((self.session.data.get("active_turn") or {}).get("start")))
 
     def load(self, name, *, initial=False):
         self.session.load(name, save_current=not initial)

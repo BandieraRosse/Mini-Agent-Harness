@@ -1,7 +1,5 @@
 """One persistent renderer; transcript scrolling never owns keyboard focus."""
 import asyncio
-from bisect import bisect_right
-from heapq import merge
 import threading
 from time import monotonic
 
@@ -21,7 +19,7 @@ from prompt_toolkit.layout.containers import ConditionalContainer, Float, FloatC
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.margins import ScrollbarMargin
 from prompt_toolkit.layout.menus import CompletionsMenu
-from prompt_toolkit.layout.processors import BeforeInput, ConditionalProcessor, PasswordProcessor, Processor, Transformation
+from prompt_toolkit.layout.processors import BeforeInput, ConditionalProcessor, PasswordProcessor
 from prompt_toolkit.layout.screen import Char
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType, MouseModifier
 from prompt_toolkit.styles import Style
@@ -29,81 +27,7 @@ from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
 from .input import register_completion_bindings, register_editing_bindings
-
-
-def _expand_transcript_tabs(fragments, tab_width=4):
-    """Expand tabs across style boundaries and remember their display ranges."""
-    if not any('\t' in text for _, text in fragments):
-        return fragments, []
-    expanded, tabs = [], []
-    column = offset = 0
-    for style, text in fragments:
-        parts = []
-        if style == 'class:user' and text.startswith('› '):
-            column = -get_cwidth('› ')
-        elif style in {'class:diff.add', 'class:diff.remove'} and text.startswith(('    +', '    -')):
-            column = -1  # The diff marker is outside the source text.
-        for char in text:
-            if char == '\t':
-                count = tab_width - column % tab_width
-                tabs.append((offset, offset + count))
-                char = ' ' * count
-            column = 0 if char == '\n' else column + get_cwidth(Char.display_mappings.get(char, char))
-            offset += len(char)
-            parts.append(char)
-        expanded.append((style, ''.join(parts)))
-    return expanded, tabs
-
-
-class InputTabs(Processor):
-    def apply_transformation(self, ti):
-        if not any('\t' in text for _, text in ti.fragments):
-            return Transformation(ti.fragments)
-        expanded, tabs = _expand_transcript_tabs(ti.fragments)
-        positions = [0]
-        stops = dict(tabs)
-        for _, text in ti.fragments:
-            for _ in text:
-                pos = positions[-1]
-                positions.append(stops.get(pos, pos + 1))
-        return Transformation(expanded, lambda i: positions[min(i, len(positions) - 1)],
-                              lambda i: bisect_right(positions, i) - 1)
-
-
-def _transcript_layout(fragments):
-    """Decorate only the viewport. Prefixes and row fills never enter selection text."""
-    rows, indented, decorations = set(), set(), []
-    padded = []
-    row = offset = 0
-    for style, text in fragments:
-        if style == 'class:user' and text.startswith('› '):
-            padded.append(('class:margin', '\n'))
-        padded.append((style, text))
-    snapshot, tabs = _expand_transcript_tabs(padded)
-    for style, text in snapshot:
-        count = text.count('\n')
-        if style == 'class:user' and text.startswith('› '):
-            rows.update(range(row - 1, row + count))
-            indented.update(range(row + 1, row + count - 1))
-        if style in {'class:divider', 'class:margin'}:
-            decorations.append((offset, offset + len(text)))
-        row += count
-        offset += len(text)
-    return snapshot, tabs, decorations, rows, indented
-
-
-def _copy_transcript_range(text, tabs, start, end, decorations=()):
-    parts = []
-    for left, right, replacement in merge(
-            ((a, b, '') for a, b in decorations), ((a, b, '\t') for a, b in tabs)):
-        if left >= end:
-            break
-        if right <= start or (replacement and (left < start or right > end)):
-            continue
-        parts.extend([text[start:max(left, start)], replacement])
-        start = min(right, end)
-    parts.append(text[start:end])
-    return ''.join(parts)
+from .terminal_layout import InputTabs, _copy_transcript_range, _transcript_layout, fold_rows
 
 
 class UnifiedApplication(Application):
@@ -186,11 +110,8 @@ def build_app(terminal, styles):
     composer = Window(control, height=Dimension(min=1, max=8), always_hide_cursor=~available,
                       dont_extend_height=True, wrap_lines=True, style='class:input')
     user_rows, indented = set(), set()
-    snapshot = []
-    rows = [Point(0, 0)]
-    row_starts = [0]
-    cached = None
-    viewport_width = 1
+    snapshot, rows, row_starts = [], [Point(0, 0)], [0]
+    cached, clickable, viewport_width = None, {}, 1
     selection = {'start': None, 'end': None, 'dragging': False, 'edge': 0, 'text': '', 'tabs': [], 'decorations': []}
     drag_task = None
 
@@ -217,8 +138,12 @@ def build_app(terminal, styles):
         nonlocal snapshot, rows, row_starts, cached
         nonlocal user_rows, indented
         width = viewport_width
-        fragments = terminal.fragments(width=width)
+        with terminal._lock:
+            fragments = terminal.fragments(width=width)
+            targets = terminal._fold_targets
         if cached is None or cached[0] is not fragments or cached[1] != width:
+            clickable.clear()
+            clickable.update(fold_rows(fragments, targets))
             (snapshot, selection['tabs'], selection['decorations'],
              user_rows, indented) = _transcript_layout(fragments)
             rows = []
@@ -251,12 +176,28 @@ def build_app(terminal, styles):
             index += len(text)
         return highlighted
 
+    # The transcript cursor anchors scrolling. Only the composer receives focus.
     def anchor():
         index = len(rows) - 1 if terminal._scroll_line is None else terminal._scroll_line
         return rows[min(len(rows) - 1, max(0, index))]
 
-    # This virtual cursor is only a viewport anchor. The control cannot receive
-    # focus; the real terminal cursor is always rendered by the composer.
+    def click_target(event):
+        if event.modifiers or terminal.detailed:
+            return None
+        return clickable.get(event.position.y)
+
+    def toggle_at(event):
+        target = click_target(event)
+        if target is None or target is not selection.get('target'):
+            return
+        info = body.render_info
+        height = info.window_height if info else 13
+        top = max(0, len(rows) - height) if terminal._scroll_line is None else terminal._scroll_line
+        heading = next(y for y, item in clickable.items() if item is target)
+        # Keep the heading visible even when the bottom collapse link was used.
+        terminal._scroll_line = min(top, row_starts[heading])
+        terminal.toggle_record(target)
+
     class TranscriptControl(FormattedTextControl):
         def create_content(self, width, height):
             nonlocal viewport_width
@@ -270,11 +211,15 @@ def build_app(terminal, styles):
             index = offset(mouse_event.position)
             if mouse_event.event_type == MouseEventType.MOUSE_DOWN:
                 start = selection['start'] if MouseModifier.SHIFT in mouse_event.modifiers else None
+                selection['target'] = click_target(mouse_event)
                 selection.update(start=index if start is None else start, end=index, dragging=True, edge=0)
             elif selection['dragging']:
+                if selection['start'] != index:
+                    selection['target'] = None
                 selection['end'] = index
                 if mouse_event.event_type == MouseEventType.MOUSE_UP:
                     selection.update(dragging=False, edge=0)
+                    toggle_at(mouse_event)
             return None
 
     class TranscriptWindow(Window):
@@ -330,6 +275,8 @@ def build_app(terminal, styles):
             # otherwise consumes the first page inside the current viewport.
             bottom = max(0, len(rows) - height)
             index = bottom if terminal._scroll_line is None else min(bottom, terminal._scroll_line)
+            if index == bottom:
+                terminal._scroll_line = None
             point = rows[index]
             self.horizontal_scroll = 0
             self.vertical_scroll = point.y

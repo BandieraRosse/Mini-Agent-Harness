@@ -1,0 +1,207 @@
+"""Render history independently of the terminal input loop."""
+from dataclasses import dataclass, field
+
+from .budget import estimate_tokens
+from .compact_display import CompactRecord
+from .markdown_display import markdown_fragments
+from .presentation import ToolRecord, tool_fragments, _clip
+from .tables import plain_table
+
+
+@dataclass
+class TextRecord:
+    text: str
+    style: str = ''
+    markdown: bool = False
+    body_tokens: int | None = None
+    elapsed: float | None = None
+    expanded: bool = False
+    usage: str = ''
+    _rendered_source: tuple | None = field(default=None, init=False, repr=False)
+    _rendered: list = field(default_factory=list, init=False, repr=False)
+
+    def has_band(self):
+        return self.style == 'user' and self.body_tokens is not None
+
+    def long_input(self):
+        return self.style == 'user' and self.text.count('\n') > 9
+
+    def render(self, *, enhanced, live=False, width=100):
+        if not self.markdown or not enhanced:
+            yield f'class:{self.style}', self.text
+            return
+        boundary = self.text.rfind('\n') + 1 if live else len(self.text)
+        source = self.text[:boundary]
+        if self._rendered_source != (source, width):
+            self._rendered_source = source, width
+            self._rendered = list(markdown_fragments(source, width))
+        yield from self._rendered
+        if boundary < len(self.text):
+            yield '', self.text[boundary:]
+
+
+@dataclass
+class SummaryRecord:
+    text: str = ''
+    elapsed: float | None = None
+    interrupted: bool = False
+    deepseek: bool = False
+    expanded: bool = False
+
+    def fragments(self, detailed):
+        lines = self.text.strip().splitlines()
+        label = 'DeepSeek 思考' if self.deepseek else '思考摘要'
+        if self.interrupted:
+            label += ' · 已中断'
+        if self.elapsed is not None:
+            label += f' · {self.elapsed:.2f}s'
+        if self.text:
+            label += f' · ≈{estimate_tokens(self.text):,} tokens'
+        if not detailed and len(lines) > 3:
+            label += f' · {len(lines)-3} 行已折叠'
+        yield 'class:thought.title', f'{"▾" if detailed else "▸"} {label}\n'
+        body = self.text.rstrip() if detailed else '\n'.join(_clip(line, 80) for line in lines[-3:])
+        for line in body.split('\n'):
+            yield 'class:thought', '  │ ' + line + '\n'
+        yield '', '\n'
+
+
+@dataclass
+class TableRecord:
+    rows: list
+    expanded: bool = False
+
+
+class Transcript:
+    def table(self, rows):
+        self._append(TableRecord([[self._safe(str(v)) for v in row] for row in rows]))
+
+
+    @staticmethod
+    def _body_count(record):
+        label = '回复正文' if record.markdown else '用户正文'
+        timing = '' if record.elapsed is None else f'{record.elapsed:.2f}s · '
+        return 'class:tool.muted', f'  {timing}{label} ≈{record.body_tokens:,} tokens\n\n'
+
+    def _message_fragments(self, record, width=100):
+        enhanced = self.editor is not None
+        live = record is self.stream_record
+        if record.style == 'usage' and enhanced and not self.detailed:
+            return
+        if enhanced and record.long_input():
+            lines = record.text[:-2].splitlines()
+            if not (record.expanded or self.detailed):
+                yield 'class:user', '\n'.join(lines[:3]) + '\n\n'
+                yield 'class:fold', f'  ▸ {len(lines)-3} 行已折叠\n'
+            else:
+                yield 'class:user', record.text
+                yield 'class:fold', '  ▴ 收起\n'
+        elif enhanced and record.has_band() and not self.detailed:
+            yield 'class:user', record.text[:-1] + f'  ≈{record.body_tokens:,} tokens\n'
+            return
+        else:
+            yield from record.render(enhanced=enhanced, live=live, width=width)
+        if live and self._stream_tools:
+            yield '', '\n\n'
+        yield from self._metadata(record, enhanced)
+
+    def _metadata(self, record, enhanced):
+        if record.body_tokens is not None and (enhanced or self.detailed):
+            if self.detailed:
+                yield self._body_count(record)
+            else:
+                time = '' if record.elapsed is None else f'{record.elapsed:.2f}s · '
+                yield 'class:tool.muted', f'  {time}≈{record.body_tokens:,} tokens'
+                if record.usage:
+                    yield 'class:fold', '  ▾ 请求用量\n' if record.expanded else '  ▸ 请求用量\n'
+                    if record.expanded:
+                        yield 'class:usage', record.usage
+                else:
+                    yield '', '\n'
+
+    def _tool_fragments(self, event, detailed, width):
+        parts = tool_fragments(event, detailed, width=width, interactive=self.editor is not None)
+        if self.editor is not None:
+            parts[0] = parts[0][0], '▾ ' if detailed else '▸ '
+        yield from parts
+        if event.usage and detailed and not self.detailed:
+            yield 'class:usage', event.usage
+        if detailed and not self.detailed and event.name == 'run_command' and event.result:
+            job = event.result.get('job_id')
+            if job:
+                for poll in self.events:
+                    if isinstance(poll, ToolRecord) and poll.compact_hidden and poll.args.get('job_id') == job:
+                        yield from tool_fragments(poll, True, width=width)
+        yield '', '\n'
+
+    def _event_parts(self, event, width):
+        detailed = self.detailed or event.expanded
+        if isinstance(event, TableRecord):
+            yield from plain_table(event.rows, width)
+            yield '', '\n'
+        elif isinstance(event, CompactRecord):
+            yield from event.fragments(detailed, width)
+        elif isinstance(event, SummaryRecord):
+            yield from event.fragments(detailed)
+        elif isinstance(event, ToolRecord):
+            yield from self._tool_fragments(event, detailed, width)
+        else:
+            yield from self._message_fragments(event, width)
+
+    def _records(self, start, width):
+        last_group = None
+        for event in self.events[start:]:
+            if isinstance(event, ToolRecord):
+                if event.compact_hidden and not self.detailed:
+                    continue
+                if event.name not in {'poll_command', 'cancel_command'}:
+                    if last_group not in (None, event.group):
+                        yield None, [('class:divider', '────────────\n')]
+                    last_group = event.group
+            elif isinstance(event, TextRecord) and event.style == 'user':
+                last_group = None
+            parts = list(self._event_parts(event, width))
+            if event.expanded and not self.detailed and not isinstance(event, TextRecord):
+                if sum(text.count('\n') for _, text in parts) > 6:
+                    parts.append(('class:fold', '  ▴ 收起\n'))
+            yield event, parts
+
+    def toggle_record(self, event):
+        with self._lock:
+            if not self.detailed and any(item is event for item in self.events):
+                event.expanded = not event.expanded
+                self._changed()
+
+    def fragments(self, start=0, *, width=100):
+        with self._lock:
+            if start == 0 and self._fragments_cache is not None and self._fragment_width == width:
+                return self._fragments_cache
+            result = []
+            targets = {}
+            for event, parts in self._records(start, width):
+                for index, (style, text) in enumerate(parts):
+                    if style == 'class:fold' or (index == 0 and isinstance(event, (ToolRecord, SummaryRecord, CompactRecord))):
+                        targets[len(result)] = event
+                    result.append((style, text))
+            if self._approval is not None:
+                self._approval_fragments(result)
+            result = [(style, self._safe(text)) for style, text in result]
+            if start == 0:
+                self._fold_targets = targets
+                self._fragment_width = width
+                self._fragments_cache = result
+            return result
+
+    def toggle_details(self):
+        with self._lock:
+            self.detailed = not self.detailed
+            self._changed()
+
+    def _approval_fragments(self, result):
+        result.append(('class:tool.running', '\n需要确认的操作：\n'))
+        for line in self._approval['details'].splitlines(keepends=True):
+            style = 'diff.add' if line.startswith('+') else 'diff.remove' if line.startswith('-') else 'tool.command'
+            result.append((f'class:{style}', line))
+        result.append(('class:tool.running', '\n允许执行？ Y 批准 / N 拒绝\n'))
+        if self._approval.get('rule') is not None:
+            result.append(('class:tool.running', 'A 本会话记住此完整命令及工作目录\n'))

@@ -28,6 +28,9 @@ class ToolRecord:
     result_tokens: int | None = None
     poll_tokens: int = 0
     group: int = 0
+    elapsed: float | None = None
+    expanded: bool = False
+    usage: str = ""
 
 
 def _clip(text, limit):
@@ -257,8 +260,14 @@ def _execution_info(record, result, running, detailed, state):
         fragments.append(("class:tool.muted", f" · {result['job_id']}"))
     if result.get("exit_code") is not None:
         fragments.append((f"class:tool.{state}", f" · exit {result['exit_code']}"))
-    if result.get("elapsed") is not None:
-        fragments.append(("class:tool.muted", f" · {result['elapsed']}s"))
+    elapsed = result.get("elapsed", record.elapsed)
+    if elapsed is not None:
+        duration = f"{elapsed:.2f}" if type(elapsed) in (int, float) else str(elapsed)
+        fragments.append(("class:tool.muted", f" · {duration}s"))
+    if record.result_tokens is not None:
+        polls = 0 if detailed else record.poll_tokens
+        label = "含后续工具结果" if polls else "结果"
+        fragments.append(("class:tool.muted", f" · {label} ≈{record.result_tokens + polls:,} tokens"))
     if result.get("timeout") is not None and (running or detailed):
         fragments.append(("class:tool.muted", f" · 总时限 {result['timeout']:g}s"))
     if result.get("status") == "running" and result.get("remaining") is not None:
@@ -266,39 +275,30 @@ def _execution_info(record, result, running, detailed, state):
     return fragments
 
 
-def _directory_and_usage(record, result, detailed, width):
-    fragments = []
-    token_note = ""
-    if record.result_tokens is not None:
-        count = record.result_tokens
-        label = "结果"
-        if not detailed and record.poll_tokens:
-            count += record.poll_tokens
-            label = "含后续工具结果"
-        token_note = f" · {label} ≈{count:,} tokens"
+def _directory(record, result, detailed):
     cwd = str(result.get("cwd", record.args.get("cwd", ".")))
     command = record.name in {"run_command", "poll_command", "cancel_command"}
-    if command and not record.streaming and (detailed or cwd != "."):
-        directory = cwd if detailed else _short(cwd, max(12, width - 12 - len(token_note)))
-        fragments.append(("class:tool.muted", f"\n  工作目录: {directory}"))
-    if token_note:
-        fragments.append(("class:tool.muted", token_note))
-    fragments.append(("", "\n"))
-    return fragments
+    if not detailed and command and record.args.get("cwd") not in (None, "", "."):
+        return [("class:tool.muted", f" · {_short(record.args['cwd'], 32)}\n")]
+    if command and not record.streaming and detailed:
+        return [("class:tool.muted", f"\n  工作目录: {cwd}\n")]
+    return [("", "\n")]
 
 
 def _visible_lines(lines, failed, width, interactive):
     fragments = []
-    visible = _failure_lines(lines) if failed else lines[-3:]
+    visible = lines[-3:]
+    if failed:
+        visible = [line for line in _failure_lines(lines) if line not in visible] + visible
     omitted = len(lines) - len(visible)
     style = "class:tool.error" if failed else "class:tool.muted"
     clipped = [_short(line, max(8, width - 4)) for line in visible]
-    for line in clipped:
-        fragments.append((style, "  └ " + line + "\n"))
     if omitted or clipped != visible:
         label = f"{omitted} 行" if omitted else "长行"
-        hint = "Ctrl+T 查看" if interactive else "启动时加 --verbose 查看详情"
-        fragments.append(("class:tool.muted", f"  … {label}已折叠（{hint}）\n"))
+        hint = "点击展开 · Ctrl+T" if interactive else "启动时加 --verbose 查看详情"
+        fragments.append(("class:fold", f"  ▸ {label}已折叠（{hint}）\n"))
+    for line in clipped:
+        fragments.append((style, "  │ " + line + "\n"))
     return fragments
 
 
@@ -325,6 +325,27 @@ def _tool_state(record, detailed):
     return result, failed, running, state
 
 
+def _file_preview(record, result, width, interactive):
+    if not interactive:
+        return []
+    if record.name not in {"read_file", "search_text", "find_files", "list_directory", "list_symbols"}:
+        return []
+    if record.name == "read_file":
+        lines = str(result.get("content") or "").splitlines()
+    else:
+        lines = []
+        items = next((result[k] for k in ("matches", "files", "entries", "symbols") if result.get(k)), [])
+        for item in items:
+            if isinstance(item, str):
+                lines.append(item)
+            elif isinstance(item, dict) and "path" in item:
+                suffix = f":{item['line']}  {item.get('text', '')}" if "line" in item else ""
+                lines.append(str(item["path"]) + suffix)
+            elif isinstance(item, (list, tuple)) and len(item) == 4:
+                lines.append(f"{item[0]} · {item[2]}–{item[3]} 行")
+    return _visible_lines(lines, False, width, True)
+
+
 def _tool_body(record, result, detailed, failed, width, interactive):
     fragments = []
     generic_exit = result.get("error_code") == "COMMAND_FAILED" and result.get("exit_code") is not None
@@ -336,6 +357,7 @@ def _tool_body(record, result, detailed, failed, width, interactive):
     if detailed and not record.streaming:
         fragments.extend(_details(record, result))
     elif not detailed:
+        fragments.extend(_file_preview(record, result, width, interactive))
         fragments.extend(_output_preview(result, failed, generic_exit, width, interactive))
     hint = result.get("guidance") or result.get("next_action")
     if hint and (detailed or not generic_exit):
@@ -348,7 +370,7 @@ def tool_fragments(record: ToolRecord, detailed=False, *, width=100, interactive
     result, failed, running, state = _tool_state(record, detailed)
     fragments = _tool_heading(record, width, state, failed, running, result)
     fragments.extend(_execution_info(record, result, running, detailed, state))
-    fragments.extend(_directory_and_usage(record, result, detailed, width))
+    fragments.extend(_directory(record, result, detailed))
     fragments.extend(_tool_body(record, result, detailed, failed, width, interactive))
     for notice in _limitations(result, record.name):
         fragments.append(("class:tool.muted", "  " + notice + "\n"))

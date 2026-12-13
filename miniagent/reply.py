@@ -34,7 +34,9 @@ class ReplyDisplay:
                 message["summary_seconds"] = duration
         else:
             self.ui.finish_summary()
-        self.ui.end_request()
+        seconds = self.ui.end_request()
+        if message.get("content") and type(seconds) in (int, float):
+            message["reply_seconds"] = seconds
 
     def reconcile(self, message, admitted):
         if self.preview:

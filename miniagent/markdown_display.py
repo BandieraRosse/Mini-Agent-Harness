@@ -5,6 +5,8 @@ callers keep the original Markdown for sessions and plain output.
 """
 import re
 
+from .tables import table
+
 
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
@@ -37,33 +39,74 @@ def _inline(line, base=""):
         yield base, line[last:]
 
 
-def markdown_fragments(source):
+def _cells(line):
+    text = line.strip().removeprefix('|')
+    if text.endswith('|') and not text.endswith(r'\|'):
+        text = text[:-1]
+    return [part.strip().replace('\t', '    ') for part in re.split(r'(?<!\\)\|', text)]
+
+
+def _alignment(rule):
+    if not rule.endswith(':'):
+        return 'left'
+    return 'center' if rule.startswith(':') else 'right'
+
+
+def _table(lines, index, width):
+    if index + 1 >= len(lines) or '|' not in lines[index] or lines[index].startswith(('    ', '\t')):
+        return
+    header, rules = map(_cells, lines[index:index+2])
+    if len(header) != len(rules) or not all(re.fullmatch(':?-{3,}:?', rule) for rule in rules):
+        return
+    alignment = [_alignment(rule) for rule in rules]
+    rows = [[list(_inline(value, 'class:heading')) for value in header]]
+    end = index + 2
+    while end < len(lines) and '|' in lines[end]:
+        parts = _cells(lines[end])
+        if len(parts) != len(header) or _FENCE.fullmatch(lines[end].rstrip()):
+            break
+        rows.append([list(_inline(value)) for value in parts])
+        end += 1
+    return end, table(rows, width, alignment)
+
+
+def markdown_fragments(source, width=100):
     """Render basic block syntax and single-line inline markup."""
     fence = None
-    for raw in source.splitlines(keepends=True):
+    lines = source.splitlines(keepends=True)
+    index = 0
+    while index < len(lines):
+        raw = lines[index]
         line = raw.removesuffix("\n")
-        newline = "\n" if raw.endswith("\n") else ""
         match = _FENCE.fullmatch(line)
+        if not fence and (block := _table(lines, index, width)):
+            index, fragments = block
+            yield from fragments
+            continue
+        index += 1
         if fence:
             if match and match[1].startswith(fence) and not match[2].strip():
                 fence = None
             else:
                 yield "class:md.code", raw
-            continue
-        if match and (match[1][0] == "~" or "`" not in match[2]):
+        elif match and (match[1][0] == "~" or "`" not in match[2]):
             fence = match[1]
-            continue
-        heading = _HEADING.fullmatch(line)
-        bullet = _BULLET.fullmatch(line)
-        if heading:
-            yield from _inline(re.sub(r"[ \t]+#+[ \t]*$", "", heading[1]), "class:heading")
-        elif line.startswith(("    ", "\t")) and not bullet:
-            yield "class:md.code", line
-        elif bullet:
-            marker = "•" if bullet[2] in "-+*" else bullet[2]
-            yield "class:tool.muted", bullet[1] + marker + bullet[3]
-            yield from _inline(bullet[4])
         else:
-            yield from _inline(line)
-        if newline:
-            yield "", newline
+            yield from _line(line, raw.endswith("\n"))
+
+
+def _line(line, newline):
+    heading = _HEADING.fullmatch(line)
+    bullet = _BULLET.fullmatch(line)
+    if heading:
+        yield from _inline(re.sub(r"[ \t]+#+[ \t]*$", "", heading[1]), "class:heading")
+    elif line.startswith(("    ", "\t")) and not bullet:
+        yield "class:md.code", line
+    elif bullet:
+        marker = "•" if bullet[2] in "-+*" else bullet[2]
+        yield "class:tool.muted", bullet[1] + marker + bullet[3]
+        yield from _inline(bullet[4])
+    else:
+        yield from _inline(line)
+    if newline:
+        yield "", "\n"

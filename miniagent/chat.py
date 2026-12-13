@@ -19,6 +19,7 @@ def payload(config, messages, tools, stream):
         if urls := clean.pop("input_images", None):
             clean["content"] = parts(clean["content"], urls, responses=False)
         clean.pop("summary_seconds", None)
+        clean.pop("reply_seconds", None)
         clean.pop("deepseek_thinking", None)
         clean.pop("reasoning_summary", None)
         clean.pop("responses_reasoning", None)

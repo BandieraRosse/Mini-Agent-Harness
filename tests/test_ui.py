@@ -282,12 +282,12 @@ class UITests(unittest.TestCase):
         ui.end_request()
         ui.usage({"output_tokens_details": {"reasoning_tokens": 3}})
         self.assertNotIn("未收到公开摘要", screen())
-        self.assertNotIn("step", screen())
+        self.assertIn("step [REDACTED]", screen())
         ui.restore([{"role": "assistant", "deepseek_thinking": True,
                      "reasoning_content": "start\nstep sensitive-key", "content": "answer"},
                     {"role": "assistant", "reasoning_content": "not-visible", "content": "other"}])
         self.assertIn("▸ DeepSeek 思考", screen())
-        self.assertNotIn("step", screen())
+        self.assertIn("step [REDACTED]", screen())
         ui.toggle_details()
         self.assertEqual(screen().count("step [REDACTED]"), 1)
         self.assertNotIn("not-visible", screen())
@@ -308,7 +308,8 @@ class UITests(unittest.TestCase):
         self.assertIn("fourth [REDACTED]", shown())
         terminal.toggle_details()
         self.assertIn("▸ 思考摘要", shown())
-        self.assertNotIn("fourth", shown())
+        self.assertIn("fourth [REDACTED]", shown())
+        self.assertNotIn("first", shown())
         duration = terminal.finish_summary()
         terminal.end_request()
         terminal.end_stream()
@@ -317,6 +318,48 @@ class UITests(unittest.TestCase):
         self.assertIn("▸ 思考摘要", shown())
         terminal.toggle_details()
         self.assertIn("second", shown())
+
+    def test_request_usage_and_thought_independently_toggle(self):
+        ui = Terminal(Redactor(), plain=True)
+        ui.editor = object()
+
+        def screen():
+            return ''.join(text for _, text in ui.fragments())
+
+        ui.begin_request()
+        ui.finish_summary('first\nsecond\nthird\nfourth')
+        ui.stream('reply')
+        ui.end_request()
+        ui.end_stream()
+        ui.usage({'input_tokens': 123, 'output_tokens': 6})
+        thought, reply, _ = ui.events
+        self.assertNotIn('first', screen())
+        self.assertNotIn('输入 123', screen())
+        self.assertIn('s · ≈2 tokens', screen())
+        ui.toggle_record(thought)
+        self.assertIn('first', screen())
+        self.assertNotIn('输入 123', screen())
+        ui.toggle_record(reply)
+        self.assertEqual(screen().count('输入 123'), 1)
+        ui.toggle_details()
+        self.assertEqual(screen().count('输入 123'), 1)
+        ui.toggle_details()
+        ui.toggle_record(thought)
+        self.assertNotIn('first', screen())
+        self.assertIn('输入 123', screen())
+
+    def test_table_reflows_when_width_changes_after_stream(self):
+        ui = Terminal(Redactor(), plain=True)
+        ui.editor = object()
+        ui.stream('| 项目 | 情况 |\n|---|---|\n| 机型 | Acer')
+        ui.stream(' SFA16‑71（x64），BIOS 1.00 / 2025‑04 |')
+        ui.end_stream()
+        wide = ''.join(t for _, t in ui.fragments(width=80))
+        narrow = ''.join(t for _, t in ui.fragments(width=20))
+        self.assertNotIn('|---', wide)
+        self.assertIn('BIOS 1.00 / 2025‑04', wide)
+        self.assertGreater(narrow.count('\n'), wide.count('\n'))
+        self.assertEqual(wide, ''.join(t for _, t in ui.fragments(width=80)))
 
     def test_parallel_previews_promoted_by_id_and_partial_call_marked(self):
         terminal = Terminal(Redactor(), plain=True)
