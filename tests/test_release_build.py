@@ -80,7 +80,7 @@ class ReleaseBuildTests(unittest.TestCase):
             names = archive.getnames()
             for name in ("miniagent/system_skills/skill-creator/SKILL.md",
                          "miniagent/system_skills/skill-installer/SKILL.md", "miniagent/skill_admin.py",
-                         "agent.py", "miniagent/instructions.md", "miniagent/_installer.py", "prompt_toolkit/__init__.py",
+                         "agent.py", "miniagent/prompts/instructions.md", "miniagent/_installer.py", "prompt_toolkit/__init__.py",
                          "ruamel/yaml/__init__.py", "wcwidth/__init__.py", "wcwidth-0.9.1.dist-info/licenses/LICENSE"):
                 self.assertIn(prefix + name, names)
             for info in archive.getmembers():

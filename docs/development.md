@@ -58,7 +58,7 @@ API 阻塞读取取消测试需要本地 socket pair 和 `socket.shutdown`。测
 
 详细说明放在对应专题，其他页面通过相对链接引用，避免多处复制容易过期的参数表或验证数字。新专题加入索引，并提供返回索引、仓库首页和 Agent 入口的链接。
 
-`AGENTS.md` 是开发指令，`miniagent/instructions.md` 是内置运行指令，`docs/` 是按需读取的说明；三者的用途不同。文档链接不会自动注入模型上下文，加载行为见 [架构](architecture.md#一轮任务)。
+`AGENTS.md` 是开发指令，`miniagent/prompts/instructions.md` 是内置运行指令，`docs/` 是按需读取的说明；三者的用途不同。文档链接不会自动注入模型上下文，加载行为见 [架构](architecture.md#一轮任务)。
 
 ## 质量检查
 

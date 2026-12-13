@@ -3,12 +3,13 @@
 import platform
 from pathlib import Path
 
+from .prompts import instruction
 from .processes import shell_description
 
 
 def fixed_messages(workspace):
     workspace = Path(workspace).resolve()
-    instructions = Path(__file__).with_name("instructions.md").read_text(encoding="utf-8")
+    instructions = instruction("instructions")
     shell = shell_description()
     environment = (
         f"Workspace: {workspace}\nOS: {platform.platform()}\nShell: {shell}\n"

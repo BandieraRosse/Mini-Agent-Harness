@@ -1,0 +1,301 @@
+"""Workspace paths, UTF-8 reads and transactional file edits."""
+from __future__ import annotations
+
+import ast
+import difflib
+import errno
+import os
+from pathlib import Path
+import stat
+import tempfile
+
+from ..locks import acquire_lock
+from ..tool_errors import ToolError, tool_failure
+
+
+from .patch import _newline, _apply_hunks, _parse_patch, _parse_context_patch, _locate_context_hunks
+
+
+MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_OUTPUT_CHARS = 24_000
+_REPARSE_NAME_SURROGATE = 0x20000000
+
+
+def _protected(parts: tuple[str, ...]) -> bool:
+    return any(part.lower() in {".git", ".miniagent", ".deepseek_api_key", ".openai_api_key", ".api_key", ".env", "chatgpt-auth.dat", "chatgpt-auth.lock"}
+               or part.lower().startswith("chatgpt-auth-")
+               or (part.lower().startswith(".env.") and not part.lower().endswith(".example"))
+               for part in parts)
+
+
+def _text(data: bytes) -> str:
+    if b"\x00" in data:
+        raise ToolError("Binary files are not supported by text tools.", "UNSUPPORTED_FILE")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ToolError("File is not UTF-8 text; use a shell command for other encodings.", "UNSUPPORTED_FILE") from exc
+
+
+def _bounded_text(value: str, limit: int = MAX_OUTPUT_CHARS) -> str:
+    if len(value) <= limit:
+        return value
+    return value[:limit] + "\n[truncated]"
+
+
+class FileTools:
+    def _path(self, value: str, *, directory: bool = False) -> Path:
+        if not value or "\x00" in value:
+            raise ToolError("Path must be nonempty and contain no NUL characters.")
+        raw = Path(value)
+        if ".." in raw.parts:
+            raise ToolError("Parent traversal ('..') is not allowed.", "PATH_DENIED")
+        candidate = raw if raw.is_absolute() else self.workspace / raw
+        try:
+            lexical = candidate.relative_to(self.workspace)
+            resolved = candidate.resolve(strict=False)
+            relative = resolved.relative_to(self.workspace)
+        except (ValueError, RuntimeError) as exc:
+            raise ToolError("Path is outside the workspace or traverses an invalid symlink.", "PATH_DENIED") from exc
+        if _protected(lexical.parts) or _protected(relative.parts):
+            raise ToolError("Protected secret, Git metadata, or session path is unavailable.", "PATH_DENIED")
+        from ..config import user_directory
+        if resolved.is_relative_to(user_directory().resolve()):
+            raise ToolError("MiniAgent user configuration and credentials are protected.", "PATH_DENIED")
+        # Windows NTFS alternate streams must not bypass the filename checks.
+        if any(":" in part for part in lexical.parts):
+            raise ToolError("Alternate data streams are not supported.", "PATH_DENIED")
+        if directory and not resolved.is_dir():
+            raise ToolError("Directory does not exist.", "NOT_FOUND")
+        return resolved
+
+    def _relative(self, path: Path) -> str:
+        return path.relative_to(self.workspace).as_posix()
+
+    def _read(self, path: Path) -> tuple[bytes, str]:
+        try:
+            info = path.stat()
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise ToolError("File does not exist or is not a regular file.", "NOT_FOUND") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise ToolError("File does not exist or is not a regular file.", "NOT_FOUND")
+        if info.st_size > MAX_FILE_BYTES:
+            raise ToolError(f"File exceeds {MAX_FILE_BYTES} bytes; use a bounded shell read.", "UNSUPPORTED_FILE")
+        with path.open("rb") as handle:
+            data = handle.read(MAX_FILE_BYTES + 1)
+        if len(data) > MAX_FILE_BYTES:
+            raise ToolError(f"File exceeds {MAX_FILE_BYTES} bytes; use a bounded shell read.", "UNSUPPORTED_FILE")
+        return data, _text(data)
+
+    def _read_file(self, path: str, offset: int = 1, limit: int = 200, column: int = 0) -> dict:
+        target = self._path(path)
+        _, content = self._read(target)
+        # Redact before paging so a key split across two pages cannot be reconstructed.
+        content = self.redact(content)
+        lines = content.splitlines(keepends=True)
+        if offset > len(lines) + 1:
+            raise ToolError(f"offset exceeds the end of file ({len(lines)} lines).")
+        index = offset - 1
+        if column and (index >= len(lines) or column >= len(lines[index].rstrip("\r\n"))):
+            raise ToolError("column exceeds the selected line.")
+        output = []
+        used = consumed = 0
+        next_column = column
+        while index < len(lines) and consumed < limit:
+            line = lines[index].rstrip("\r\n")
+            prefix = f"{index + 1}: "
+            available = MAX_OUTPUT_CHARS - used - len(prefix) - 1
+            if available <= 0:
+                break
+            fragment = line[next_column:next_column + available]
+            output.append(prefix + fragment)
+            used += len(prefix) + len(fragment) + 1
+            if next_column + len(fragment) < len(line):
+                next_column += len(fragment)
+                break
+            index += 1
+            consumed += 1
+            next_column = 0
+        return {"ok": True, "path": self._relative(target),
+                "content": "\n".join(output), "total_lines": len(lines), "offset": offset,
+                "next_offset": index + 1, "next_column": next_column, "truncated": index < len(lines)}
+
+    def _list_symbols(self, path: str, offset: int = 0, limit: int = 100) -> dict:
+        target = self._path(path)
+        if target.suffix.lower() not in {".py", ".pyi"}:
+            raise ToolError("Symbol listing supports Python .py and .pyi files. Use search_text or read_file for this file.")
+        _, source = self._read(target)
+        try:
+            tree = ast.parse(source, filename=self._relative(target))
+        except SyntaxError as exc:
+            raise ToolError(f"Cannot parse Python at line {exc.lineno}: {exc.msg}. Inspect the source with read_file.") from exc
+        except RecursionError as exc:
+            raise ToolError("Python source is too deeply nested to list symbols. Use read_file.") from exc
+
+        symbols = []
+        count = chars = 0
+        stack = [(ast.iter_child_nodes(tree), "")]
+        while stack:
+            self._check_cancelled()
+            children, parent = stack[-1]
+            node = next(children, None)
+            if node is None:
+                stack.pop()
+                continue
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = _bounded_text(f"{parent}.{node.name}" if parent else node.name, 1000)
+                parent = name
+                count += 1
+                if count > offset:
+                    if len(symbols) >= limit or chars + len(name) > MAX_OUTPUT_CHARS:
+                        return {"ok": True, "path": self._relative(target), "symbols": symbols,
+                                "next_offset": offset + len(symbols), "truncated": True}
+                    kind = "class" if isinstance(node, ast.ClassDef) else "function"
+                    start = node.decorator_list[0].lineno if node.decorator_list else node.lineno
+                    symbols.append([name, kind, start, node.end_lineno])
+                    chars += len(name)
+            stack.append((ast.iter_child_nodes(node), parent))
+        return {"ok": True, "path": self._relative(target), "symbols": symbols, "truncated": False}
+
+    def _diff(self, path: Path, before: str, after: str) -> str:
+        name = self._relative(path)
+        parts = difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
+                                    fromfile="a/" + name, tofile="b/" + name)
+        return self.redact("".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                                  for line in parts))
+
+    def _stage(self, target: Path, data: bytes, mode: int | None) -> Path:
+        descriptor, name = tempfile.mkstemp(prefix=".miniagent-edit-", dir=target.parent)
+        temporary = Path(name)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if mode is not None:
+                temporary.chmod(mode)
+            return temporary
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+
+    def _create_file(self, path: str, content: str) -> dict:
+        target = self._path(path)
+        if target.exists():
+            raise ToolError("File already exists; use replace_text or apply_patch.", "FILE_EXISTS")
+        data = content.encode("utf-8")
+        if len(data) > MAX_FILE_BYTES:
+            raise ToolError("New file exceeds the file size limit.")
+        _text(data)
+        diff = self._diff(target, "", content)
+        if not self._approve_file(f"Create {self._relative(target)}\n{diff}"):
+            return tool_failure("APPROVAL_DENIED", "User declined file creation.", declined=True)
+        with self._write_lock():
+            if self._path(path) != target:
+                raise ToolError("Path changed while awaiting approval; retry after reading the workspace.", "EDIT_CONFLICT")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            self._publish_new_file(target, data)
+        return {"ok": True, "path": self._relative(target),
+                "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
+
+    def _write_lock(self):
+        return acquire_lock(self.workspace, "workspace.lock", check_cancelled=self._check_cancelled)
+
+    def _publish_new_file(self, target: Path, data: bytes) -> None:
+        temporary = self._stage(target, data, None)
+        try:
+            # Hard linking publishes the complete file atomically and fails if it exists.
+            link = getattr(os, "link", None)
+            if link is not None:
+                try:
+                    link(temporary, target)
+                except NotImplementedError:
+                    link = None
+                except OSError as exc:
+                    if exc.errno not in {errno.ENOSYS, errno.ENOTSUP, errno.EPERM, errno.EXDEV}:
+                        raise
+                    link = None
+            if link is None:
+                # Some Android Python builds lack link(); exclusive creation still
+                # prevents overwrites, but readers may observe incomplete content.
+                with target.open("xb") as handle:
+                    try:
+                        handle.write(data)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    except BaseException:
+                        identity = os.fstat(handle.fileno())
+                        handle.close()
+                        if target.exists() and os.path.samestat(identity, target.stat()):
+                            target.unlink()
+                        raise
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _replace_text(self, path: str, old_text: str, new_text: str) -> dict:
+        target = self._path(path)
+        original, before = self._read(target)
+        if not old_text:
+            raise ToolError("old_text must not be empty.")
+        # Prefer the literal match; allow LF input against a CRLF file as a convenience.
+        if old_text not in before:
+            old_text = old_text.replace("\r\n", "\n").replace("\n", _newline(before))
+        newline = _newline(old_text) if "\n" in old_text else _newline(before)
+        new_text = new_text.replace("\r\n", "\n").replace("\n", newline)
+        first = before.find(old_text)
+        if first < 0:
+            raise ToolError("old_text matched 0 times; exactly one match is required.", "EDIT_CONFLICT")
+        if before.find(old_text, first + 1) >= 0:
+            raise ToolError("old_text matched at least 2 times; exactly one match is required.", "EDIT_CONFLICT")
+        after = before.replace(old_text, new_text, 1)
+        return self._commit([(target, original, after.encode("utf-8"))])
+
+    def _commit(self, changes: list[tuple[Path, bytes, bytes]]) -> dict:
+        for _, _, data in changes:
+            if len(data) > MAX_FILE_BYTES:
+                raise ToolError("Result exceeds the file size limit.")
+            _text(data)
+        changes = [change for change in changes if change[1] != change[2]]
+        if not changes:
+            return {"ok": True, "changed": False, "files": [], "diff": ""}
+        diff = "\n".join(self._diff(path, _text(before), _text(after)) for path, before, after in changes)
+        if not self._approve_file(diff):
+            return tool_failure("APPROVAL_DENIED", "User declined file changes.", declined=True)
+        staged: list[tuple[Path, Path]] = []
+        applied = []
+        try:
+            with self._write_lock():
+                for target, original, updated in changes:
+                    if self._path(str(target)) != target or self._read(target)[0] != original:
+                        raise ToolError(f"File changed since edit preparation: {self._relative(target)}", "EDIT_CONFLICT")
+                    staged.append((target, self._stage(target, updated, stat.S_IMODE(target.stat().st_mode))))
+                for target, temporary in staged:
+                    os.replace(temporary, target)
+                    applied.append(self._relative(target))
+        except OSError as exc:
+            # Multi-file filesystem transactions do not exist here; explicitly report partial writes.
+            return tool_failure("PARTIAL_WRITE" if applied else "IO_ERROR", str(exc), applied_files=applied,
+                                partial_write=bool(applied), guidance="Read affected files before retrying; existing changes were not rolled back.")
+        finally:
+            for _, temporary in staged:
+                temporary.unlink(missing_ok=True)
+        return {"ok": True, "changed": True,
+                "files": [{"path": self._relative(path)} for path, _, _ in changes],
+                "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
+
+    def _apply_patch(self, patch: str) -> dict:
+        context_format = patch.startswith("*** Begin Patch")
+        sections = _parse_context_patch(patch) if context_format else _parse_patch(patch)
+        changes = []
+        seen: set[Path] = set()
+        for name, hunks in sections:
+            target = self._path(name)
+            if target in seen:
+                raise ToolError("A patch must contain only one section per file.")
+            seen.add(target)
+            original, content = self._read(target)
+            if context_format:
+                hunks = _locate_context_hunks(content, hunks)
+            updated = _apply_hunks(content, hunks)
+            changes.append((target, original, updated.encode("utf-8")))
+        return self._commit(changes)

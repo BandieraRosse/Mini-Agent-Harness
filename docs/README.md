@@ -25,7 +25,7 @@ MiniAgent 是面向日常编程的轻量终端工具，重点是可靠的核心�
 
 1. 从 [使用指南](usage.md) 运行一次任务，观察模型如何读取文件、调用工具并继续回答。
 2. 阅读 [架构的一轮任务](architecture.md#一轮任务)，对照 `miniagent/core.py`、`messages.py` 和 `api.py` 追踪消息阶段、请求与结果。
-3. 阅读 [工具参考](tools.md)，对照 `miniagent/tools.py` 和 `processes.py` 理解参数校验、审批与真实执行。
+3. 阅读 [工具参考](tools.md)，对照 `miniagent/tools/registry.py` 和 `processes.py` 理解参数校验、审批与真实执行。
 4. 阅读 [架构的会话与恢复](architecture.md#会话与恢复) 和压缩说明，对照 `sessions.py`、`budget.py` 与 `tests/test_sessions.py`、`tests/test_turn_lifecycle.py`。
 5. 按 [开发指南](development.md) 做一次小改动并验证；需要界面或部署知识时，再读取对应专题。
 

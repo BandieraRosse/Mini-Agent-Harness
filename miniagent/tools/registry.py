@@ -1,0 +1,236 @@
+"""Small, bounded workspace tools for single-session file edits.
+
+Path checks help avoid accidents. Shell commands still run with the user's own
+permissions: this module is not a security sandbox.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any, Callable
+
+from ..tool_errors import ToolError, tool_failure
+
+
+from .files import MAX_FILE_BYTES, FileTools, _bounded_text, _protected
+from .search import SearchTools
+from .shell import ShellTools
+
+
+def _schema(name: str, description: str, properties: dict, required: list[str]) -> dict:
+    return {"type": "function", "function": {"name": name, "description": description,
+            "parameters": {"type": "object", "properties": properties,
+                           "required": required, "additionalProperties": False}}}
+
+
+def _string(description: str) -> dict:
+    return {"type": "string", "description": description}
+
+
+OUTPUT_MODE = {"type": "string", "enum": ["page", "head", "tail", "head_tail"],
+               "description": "Choose a log view. Use page with offset to read retained output in order."}
+OUTPUT_BUDGET = {"type": "integer", "minimum": 256, "maximum": 65536,
+                 "description": "Combined UTF-8 log budget. Defaults to 2048 running, 4096 on success, 8192 on failure."}
+
+
+SCHEMAS = [
+    _schema("read_skill", "Read the requested SKILL.md body or a referenced UTF-8 resource. Continue with next_offset while truncated.",
+            {"name": _string("Skill name from the catalog, including scope"),
+             "path": _string("SKILL.md (default) or relative path under references/, scripts/ or assets/"),
+             "offset": {"type": "integer", "minimum": 0}}, ["name"]),
+    _schema("read_history", "Read a page of an archived session message as JSON by its one-based history ID.",
+            {"id": {"type": "integer", "minimum": 1},
+             "offset": {"type": "integer", "minimum": 0, "description": "Character offset, default 0. Continue with next_offset."},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 24000}}, ["id"]),
+    _schema("read_tool_result", "Page through an archived tool result by result_ref without rerunning the tool.",
+            {"tool_call_id": _string("Original call ID / result_ref"),
+             "offset": {"type": "integer", "minimum": 0, "description": "Character offset, default 0. Continue with next_offset."},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 24000}}, ["tool_call_id"]),
+    _schema("list_directory", "List workspace entries; excludes secrets and generated directories.",
+            {"path": _string("Relative directory, default '.'"),
+             "offset": {"type": "integer", "minimum": 0},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
+    _schema("find_files", "Find file paths by glob; default excludes binaries, secrets and generated directories.",
+            {"pattern": _string("Glob against workspace-relative path; '**' matches zero or more path components, '*?[]' stay within a component. Slash-free patterns match basenames. Default '*'"),
+             "path": _string("Directory to search, default '.'"),
+             "offset": {"type": "integer", "minimum": 0},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
+    _schema("search_text", "Find any of several literal terms in one scan. Supply query or queries. Results group unique lines by file.",
+            {"query": _string("Single nonempty term"), "path": _string("File or directory, default '.'"),
+             "queries": {"type": "array", "items": {"type": "string", "maxLength": 4096},
+                         "minItems": 1, "maxItems": 16, "description": "Match any term; each is literal and single-line"},
+             "case_sensitive": {"type": "boolean"},
+             "include_glob": _string("Include workspace-relative paths matching this glob; default '*'"),
+             "exclude_glob": _string("Exclude workspace-relative paths matching this glob; default none"),
+             "context_lines": {"type": "integer", "minimum": 0, "maximum": 5},
+             "files_only": {"type": "boolean", "description": "Return unique files, not line matches; offset counts files"},
+             "offset": {"type": "integer", "minimum": 0},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
+    _schema("read_file", "Read line-numbered UTF-8 text. Continue with next_offset/next_column when truncated.",
+            {"path": _string("Workspace-relative file"),
+             "offset": {"type": "integer", "minimum": 1, "description": "First line, default 1"},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+             "column": {"type": "integer", "minimum": 0, "description": "Character offset within first line; default 0"}}, ["path"]),
+    _schema("list_symbols", "List Python classes and function definitions with line ranges. Use read_file for source.",
+            {"path": _string("Python .py or .pyi file"),
+             "offset": {"type": "integer", "minimum": 0},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, ["path"]),
+    _schema("create_file", "Create a UTF-8 file without overwriting. Shows a diff before approval. Creates missing parent directories.",
+            {"path": _string("Workspace-relative new file"), "content": _string("Complete content")}, ["path", "content"]),
+    _schema("replace_text", "Replace one unique exact text match. Shows diff before approval.",
+            {"path": _string("Workspace-relative file"), "old_text": _string("Nonempty unique existing text"),
+             "new_text": _string("Replacement text")},
+            ["path", "old_text", "new_text"]),
+    _schema("apply_patch", "Edit existing files using unique exact context, without line numbers: *** Begin Patch, *** Update File: path, @@, space/minus/plus lines, *** End Patch. Strict unified diff also supported. All files are preflighted; ambiguous context fails. Use create_file for new files.",
+            {"patch": _string("Context patch (preferred) or strict unified diff; no renames/additions/deletions")},
+            ["patch"]),
+    _schema("run_command", "Run a shell command. Shows recent output while running and both ends of long completed logs. If complete=false, pass job_id to poll_command.",
+            {"command": _string("Shell command"), "cwd": _string("Workspace-relative directory, default '.'"),
+             "timeout": {"type": "number", "minimum": 0, "maximum": 86400, "description": "Total process lifetime in positive seconds, default 600; termination deadline is not extended by polling. Set explicitly for long tasks"},
+             "background": {"type": "boolean", "description": "Compatibility shortcut for yield_time_ms=0"},
+             "purpose": {"type": "string", "enum": ["task", "service", "launch"], "description": "task is the default and requires observing completion. service is an intentional long-lived server. launch returns immediately and is only for an explicit request to start without waiting. All jobs stop when MiniAgent exits."},
+             "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "Wait before returning, default 10000; separate from process timeout"},
+             "output_mode": OUTPUT_MODE,
+             "max_output_bytes": OUTPUT_BUDGET}, ["command"]),
+    _schema("poll_command", "Pass job_id alone to wait within the turn budget and return new output. Explicit log views leave the default cursor unchanged. omitted_range and skipped_range identify unavailable bytes.",
+            {"job_id": _string("ID from run_command"),
+             "offset": {"type": "integer", "minimum": 0, "description": "Absolute byte offset. Page from 0 using next_offset, or use output_tail_end_offset to skip a tail preview."},
+             "wait_ms": {"type": "integer", "minimum": 0, "maximum": 300000, "description": "Per-call wait cap, also subject to the turn budget. 0 returns immediately. Log reads default to 1000 ms."},
+             "wait_for_completion": {"type": "boolean", "description": "False wakes on new output. Set true without wait_ms only for an explicit user request to wait until the task exits; this uses the original process timeout."},
+             "output_mode": OUTPUT_MODE,
+             "max_output_bytes": OUTPUT_BUDGET}, ["job_id"]),
+    _schema("cancel_command", "Cancel a known running job and its child processes.",
+            {"job_id": _string("ID from run_command")}, ["job_id"]),
+]
+
+
+class ToolRegistry(FileTools, SearchTools, ShellTools):
+    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "list_symbols", "read_tool_result", "read_history", "read_skill"})
+    def __init__(self, workspace: Path, process_manager: Any,
+                 approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
+        self.skills = skills
+        self.workspace = Path(workspace).resolve(strict=True)
+        if not self.workspace.is_dir():
+            raise ValueError("Workspace must be a directory.")
+        self.process_manager = process_manager
+        self.approve = approve
+        self.redact = redact
+        self.permission_mode = permission_mode or (lambda: 'ask')
+        self._specs = {schema["function"]["name"]: schema["function"]["parameters"] for schema in SCHEMAS}
+        self.session = None
+
+    @property
+    def schemas(self):
+        allowed = self.parallel_safe | {"poll_command"} if self.permission_mode() == "read-only" else self._specs
+        return [item for item in SCHEMAS if item["function"]["name"] in allowed
+                and (item["function"]["name"] != "read_skill" or self.skill_catalog())]
+
+    def _selected_skills(self):
+        turn = self.session.data.get("active_turn") if self.session else None
+        return (turn or {}).get("skills", [])
+
+    def skill_catalog(self):
+        return self.redact(self.skills.catalog(self._selected_skills())) if self.skills else ""
+
+    def _read_skill(self, name: str, path: str = "SKILL.md", offset: int = 0):
+        if not self.skills:
+            raise ToolError("No Skills available.", "NOT_FOUND")
+        if _protected(tuple(path.split("/"))):
+            raise ToolError("Protected resource.", "PATH_DENIED")
+        return self.skills.read(self._selected_skills(), name, path, offset)
+
+    def bind_session(self, session):
+        self.session = session
+
+    def _read_history(self, id: int, offset: int = 0, limit: int = 8000):
+        if self.session is None or id > len(self.session.messages):
+            raise ToolError("No archived message for this ID.", "NOT_FOUND")
+        text = json.dumps(self.session.messages[id - 1], ensure_ascii=False)
+        if offset > len(text):
+            raise ToolError("Offset exceeds archived message.", "INVALID_OFFSET")
+        end = min(len(text), offset + limit)
+        return {"ok": True, "id": id, "content": text[offset:end], "next_offset": end,
+                "total_chars": len(text), "truncated": end < len(text)}
+
+    def _read_tool_result(self, tool_call_id: str, offset: int = 0, limit: int = 8000):
+        if self.session is not None:
+            for item in reversed(self.session.messages):
+                if item.get("role") == "tool" and item.get("tool_call_id") == tool_call_id:
+                    content = item["content"]
+                    if offset > len(content):
+                        raise ToolError("offset exceeds the archived result.", "INVALID_OFFSET")
+                    end = min(len(content), offset + limit)
+                    return {"ok": True, "tool_call_id": tool_call_id, "content": content[offset:end],
+                            "next_offset": end, "truncated": end < len(content), "total_chars": len(content)}
+        raise ToolError("No archived result for this tool_call_id.", "NOT_FOUND")
+
+    def execute(self, name: str, arguments: dict) -> dict:
+        try:
+            if not isinstance(name, str) or name not in self._specs:
+                raise ToolError("Unknown tool name.", "UNKNOWN_TOOL")
+            if self.permission_mode() == 'read-only' and name not in self.parallel_safe | {'poll_command'}:
+                raise ToolError("This operation is unavailable in read-only mode.", "PERMISSION_DENIED")
+            self._validate(name, arguments)
+            self._check_cancelled()
+            result = getattr(self, "_" + name)(**arguments)
+            return self._redact(result)
+        except (ToolError, OSError, ValueError, TypeError) as exc:
+            code = exc.code if isinstance(exc, ToolError) else (
+                "FILE_EXISTS" if isinstance(exc, FileExistsError) else
+                "NOT_FOUND" if isinstance(exc, FileNotFoundError) else
+                "IO_ERROR" if isinstance(exc, OSError) else "INVALID_ARGUMENT")
+            return tool_failure(code, _bounded_text(self.redact(str(exc)), 2000))
+
+    def _check_cancelled(self) -> None:
+        event = getattr(self.process_manager, "cancel_event", None)
+        if event is not None and event.is_set():
+            raise KeyboardInterrupt()
+
+    def _approve_file(self, detail: str) -> bool:
+        try:
+            approved = self.approve("file", self.redact(detail))
+        except Exception as exc:
+            raise ToolError(f"File approval failed: {exc}", "APPROVAL_FAILED") from exc
+        self._check_cancelled()
+        return approved
+
+    def _redact(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self.redact(value)
+        if isinstance(value, dict):
+            return {key: self._redact(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._redact(item) for item in value]
+        return value
+
+    def _validate(self, name: str, args: dict) -> None:
+        if not isinstance(args, dict):
+            raise ToolError("Tool arguments must be an object.")
+        spec = self._specs[name]
+        if set(args) - set(spec["properties"]):
+            raise ToolError("Unknown arguments: " + ", ".join(str(k) for k in set(args) - set(spec["properties"])))
+        for key in spec["required"]:
+            if key not in args:
+                raise ToolError(f"Missing required argument: {key}")
+        for key, value in args.items():
+            rule = spec["properties"][key]
+            kind = rule["type"]
+            valid = ((kind == "string" and isinstance(value, str))
+                     or (kind == "integer" and type(value) is int)
+                     or (kind == "number" and type(value) in (int, float))
+                     or (kind == "boolean" and type(value) is bool)
+                     or (kind == "array" and isinstance(value, list))
+                     or (kind == "object" and isinstance(value, dict)))
+            if not valid:
+                raise ToolError(f"{key} must be {kind}.")
+            if "enum" in rule and value not in rule["enum"]:
+                raise ToolError(f"{key} must be one of {rule['enum']}.")
+            if kind == "number" and not math.isfinite(value):
+                raise ToolError(f"{key} must be finite.")
+            if "minimum" in rule and value < rule["minimum"]:
+                raise ToolError(f"{key} must be at least {rule['minimum']}.")
+            if "maximum" in rule and value > rule["maximum"]:
+                raise ToolError(f"{key} must be at most {rule['maximum']}.")
+            if isinstance(value, str) and len(value) > MAX_FILE_BYTES:
+                raise ToolError(f"{key} exceeds the {MAX_FILE_BYTES}-character limit.")

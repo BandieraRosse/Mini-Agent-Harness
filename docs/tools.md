@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
-工具定义来自 `miniagent/tools.py` 的 `SCHEMAS`，使用 Chat Completions function calling 格式。所有调用通过 `ToolRegistry.execute(name, arguments)` 返回 JSON 对象；`ok: false` 表示失败，细节来自 `error` 或命令的 `output`、`exit_code`。参数拼写、类型、范围错误也返回工具结果，Agent 可以据此修正调用。
+工具定义来自 `miniagent/tools/registry.py` 的 `SCHEMAS`，使用 Chat Completions function calling 格式。所有调用通过 `ToolRegistry.execute(name, arguments)` 返回 JSON 对象；`ok: false` 表示失败，细节来自 `error` 或命令的 `output`、`exit_code`。参数拼写、类型、范围错误也返回工具结果，Agent 可以据此修正调用。
 
 归档的失败结果包含 `error_code`、`error`、`retryable`、`next_action`。模型侧的普通命令失败通过 `error_code`、退出码和输出表达。`retryable` 指能否原样重试，当前统一为 `false`，仍可修正参数、重新读取文件或排查失败后继续工作。归档保留 `denied`、`declined`、`partial_write`、`uncertain` 等原字段。
 

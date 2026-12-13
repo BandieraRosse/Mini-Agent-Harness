@@ -28,7 +28,7 @@ def update_file(workspace, send, release):
         release.recv()
         replace(source, target)
 
-    with patch("miniagent.tools.os.replace", paused_replace):
+    with patch("miniagent.tools.files.os.replace", paused_replace):
         result = registry.execute("replace_text", dict(path="代码.txt", old_text="a=0", new_text="a=1"))
     send.send(result)
 

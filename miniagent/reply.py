@@ -1,0 +1,56 @@
+"""Display a provisional response and reconcile it after validation."""
+
+from .messages import MessageDisplay
+
+
+class ReplyDisplay:
+    def __init__(self, ui, config, pending_jobs):
+        self.ui = ui
+        self.native = getattr(config, "uses_responses", False)
+        self.deepseek = getattr(config, "deepseek_thinking", False) is True
+        self.preview = self.native and ui.editor is not None and not pending_jobs
+        self.display = MessageDisplay(ui.stream, stream_final=not pending_jobs)
+
+    def callbacks(self):
+        self.ui.begin_request()
+        text = self.ui.stream if self.preview else None
+        callbacks = dict(on_text=text if self.native else self.display.feed,
+                         on_thinking=self.ui.set_thinking, on_summary=self.ui.summary_delta,
+                         on_tool=self.ui.tool_stream)
+        if self.deepseek:
+            callbacks["on_reasoning"] = self.ui.reasoning_delta
+        return callbacks
+
+    def finish_summary(self, message, ids):
+        self.ui.discard_tool_stream(keep_ids=ids)
+        summary = message.get("reasoning_summary")
+        if message.get("reasoning_content"):
+            message["deepseek_thinking"] = self.deepseek
+            if self.deepseek:
+                summary = message["reasoning_content"]
+        if isinstance(summary, str) and summary.strip():
+            duration = self.ui.finish_summary(summary, deepseek=message.get("deepseek_thinking", False))
+            if type(duration) in (int, float):
+                message["summary_seconds"] = duration
+        else:
+            self.ui.finish_summary()
+        self.ui.end_request()
+
+    def reconcile(self, message, admitted):
+        if self.preview:
+            content = message.get("content") or message.get("refusal")
+            self.ui.reconcile_preview(content if admitted else None)
+        else:
+            self.display.finish(message, admitted=admitted)
+            self.ui.end_stream()
+
+
+def discard_reply(ui, config, interrupted):
+    if interrupted:
+        ui.finish_summary(interrupted=True)
+        ui.end_request()
+    ui.discard_tool_stream(interrupted=True)
+    if getattr(config, "uses_responses", False) and ui.editor is not None:
+        ui.reconcile_preview(None)
+    else:
+        ui.end_stream()

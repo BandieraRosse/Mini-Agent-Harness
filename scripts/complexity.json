@@ -1,37 +1,14 @@
 {
-  "miniagent/api.py": {
-    "lines": 848
-  },
-  "miniagent/api.py:ChatClient._stream": {
-    "CCN": 66,
-    "NLOC": 130,
-    "args": 9
-  },
-  "miniagent/api.py:ChatClient._stream_responses": {
-    "CCN": 73,
-    "NLOC": 106,
-    "args": 9
-  },
   "miniagent/api.py:ChatClient.complete": {
-    "CCN": 43,
-    "NLOC": 118,
+    "CCN": 31,
+    "NLOC": 92,
     "args": 11
   },
   "miniagent/api.py:ChatClient.list_models": {
     "CCN": 23
   },
-  "miniagent/api.py:_events": {
-    "CCN": 17
-  },
-  "miniagent/api.py:_validate_completion": {
-    "CCN": 38
-  },
   "miniagent/budget.py:_command_observation": {
     "CCN": 20
-  },
-  "miniagent/cli.py:main": {
-    "CCN": 111,
-    "NLOC": 309
   },
   "miniagent/compaction.py:check_view": {
     "CCN": 23
@@ -49,9 +26,6 @@
   "miniagent/config.py:_validate_base_url": {
     "CCN": 20
   },
-  "miniagent/core.py": {
-    "lines": 710
-  },
   "miniagent/core.py:Agent.__init__": {
     "args": 10
   },
@@ -59,8 +33,7 @@
     "CCN": 17
   },
   "miniagent/core.py:Agent._run": {
-    "CCN": 84,
-    "NLOC": 168
+    "CCN": 18
   },
   "miniagent/core.py:Agent._select_turn": {
     "CCN": 19
@@ -138,34 +111,34 @@
   "miniagent/terminal_app.py:build_app.positioned_mouse": {
     "CCN": 33
   },
-  "miniagent/tools.py": {
-    "lines": 1001
-  },
-  "miniagent/tools.py:ToolRegistry._commit": {
+  "miniagent/tools/files.py:FileTools._commit": {
     "CCN": 17
   },
-  "miniagent/tools.py:ToolRegistry._run_command": {
-    "args": 9
+  "miniagent/tools/patch.py:_apply_hunks": {
+    "CCN": 19
   },
-  "miniagent/tools.py:ToolRegistry._search_text": {
+  "miniagent/tools/patch.py:_parse_context_patch": {
+    "CCN": 20
+  },
+  "miniagent/tools/patch.py:_parse_patch": {
+    "CCN": 30
+  },
+  "miniagent/tools/registry.py:ToolRegistry._validate": {
+    "CCN": 29
+  },
+  "miniagent/tools/search.py:SearchTools._search_text": {
     "CCN": 49,
     "NLOC": 82,
     "args": 11
   },
-  "miniagent/tools.py:ToolRegistry._validate": {
-    "CCN": 29
-  },
-  "miniagent/tools.py:ToolRegistry._walk": {
+  "miniagent/tools/search.py:SearchTools._walk": {
     "CCN": 26
   },
-  "miniagent/tools.py:_apply_hunks": {
-    "CCN": 19
+  "miniagent/tools/shell.py:ShellTools._run_command": {
+    "args": 9
   },
-  "miniagent/tools.py:_parse_context_patch": {
-    "CCN": 20
-  },
-  "miniagent/tools.py:_parse_patch": {
-    "CCN": 30
+  "miniagent/transport.py:_events": {
+    "CCN": 17
   },
   "miniagent/ui.py": {
     "lines": 881

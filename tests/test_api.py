@@ -298,7 +298,7 @@ class APITests(unittest.TestCase):
                                         (self.stream_chunk({'content': 'partial'}), 1)):
             with self.subTest(expected_requests=expected_requests):
                 client = ChatClient(Config(base_url=DEEPSEEK_CHAT_URL, max_retries=1), 'secret-token')
-                with patch.object(client._opener, 'open', side_effect=[io.BytesIO(first), io.BytesIO(valid)]) as opener, patch('miniagent.api.time.sleep'):
+                with patch.object(client._opener, 'open', side_effect=[io.BytesIO(first), io.BytesIO(valid)]) as opener, patch('miniagent.transport.time.sleep'):
                     if expected_requests == 2:
                         self.assertEqual(client.complete([])['choices'][0]['message']['phase'], 'commentary')
                     else:
@@ -315,7 +315,7 @@ class APITests(unittest.TestCase):
                 headers['Retry-After'] = value
                 error = urllib.error.HTTPError(client.config.endpoint, code, 'busy', headers, io.BytesIO())
                 with patch.object(client._opener, 'open', side_effect=[error, TimeoutError()]) as opener, \
-                        patch('miniagent.api.time.time', return_value=0), patch('miniagent.api.time.sleep') as sleep:
+                        patch('miniagent.transport.time.time', return_value=0), patch('miniagent.transport.time.sleep') as sleep:
                     with self.assertRaises(APIError) as caught:
                         client.complete([])
                 if delay is None:
@@ -333,7 +333,7 @@ class APITests(unittest.TestCase):
             with self.subTest(kind=kind):
                 data = ('data: ' + json.dumps({'type': kind, 'delta': 'x'}) + '\n\n').encode()
                 with patch.object(client._opener, 'open', side_effect=[io.BytesIO(data), io.BytesIO()]) as opener, \
-                        patch('miniagent.api.time.sleep'):
+                        patch('miniagent.transport.time.sleep'):
                     with self.assertRaisesRegex(APIError, 'terminal event'):
                         client.complete([])
                 self.assertEqual(opener.call_count, 2 if kind == 'response.created' else 1)

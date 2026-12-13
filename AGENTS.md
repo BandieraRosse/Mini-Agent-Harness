@@ -14,12 +14,12 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 
 | 任务 | 先读文档 | 主要代码 |
 | --- | --- | --- |
-| 理解 Agent 循环、上下文、会话和恢复 | [架构](docs/architecture.md) | `miniagent/context.py`、`core.py`、`messages.py`、`budget.py`、`api.py`、`sessions.py` |
-| 配置模型、API key、启动与排错 | [使用指南](docs/usage.md)、[Gemini 接入运维记录](docs/gemini-integration-runbook.md) | `miniagent/config.py`、`settings.py`、`cli.py`、`api.py` |
+| 理解 Agent 循环、上下文、会话和恢复 | [架构](docs/architecture.md) | `miniagent/context.py`、`prompts/`、`core.py`、`reply.py`、`messages.py`、`budget.py`、`api.py`、`sessions.py` |
+| 配置模型、API key、启动与排错 | [使用指南](docs/usage.md)、[Gemini 接入运维记录](docs/gemini-integration-runbook.md) | `miniagent/config.py`、`settings.py`、`cli.py`、`commands.py`、`api.py`、`transport.py` |
 | Skill 创建、安装、发现和读取 | [使用指南](docs/usage.md#agent-skills)、[架构](docs/architecture.md) | `miniagent/skills.py`、`skill_admin.py`、`system_skills/`、`core.py`、`tools.py` |
-| 文件工具、补丁、命令和后台任务 | [工具参考](docs/tools.md) | `miniagent/tools.py`、`processes.py`、`security.py` |
+| 文件工具、补丁、命令和后台任务 | [工具参考](docs/tools.md) | `miniagent/tools/`、`processes.py`、`security.py` |
 | 终端显示、输入、快捷键和审批 | [终端交互](docs/terminal.md) | `miniagent/ui.py`、`terminal_app.py`、`input.py`、`presentation.py` |
-| 终端与流式响应验收 | [实施清单](docs/terminal-plan.md) | `miniagent/terminal_app.py`、`presentation.py`、`api.py`、`responses.py` |
+| 终端与流式响应验收 | [实施清单](docs/terminal-plan.md) | `miniagent/terminal_app.py`、`presentation.py`、`api.py`、`chat.py`、`responses.py`、`protocol.py` |
 | 构建、分发、安装和升级 | [分发与安装](docs/distribution.md) | `scripts/`、`pyproject.toml` |
 | 了解已有验证及其局限 | [验收记录](docs/validation.md) | `tests/` |
 
@@ -46,6 +46,6 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 
 ## 指令与文档的加载边界
 
-本文件约束本仓库的开发。`miniagent/instructions.md` 是程序内置的运行指令，修改它会影响 MiniAgent 的行为。
+本文件约束本仓库的开发。`miniagent/prompts/instructions.md` 是程序内置的运行指令，修改它会影响 MiniAgent 的行为。
 
 MiniAgent 从 `-C` 指定的目标目录加载根 `AGENTS.md`，不存在时回退到 `Agent.md`；不会自动展开 Markdown 链接或递归加载 `docs/`。本文件中的链接是按需阅读入口，具体机制见 [架构](docs/architecture.md)。

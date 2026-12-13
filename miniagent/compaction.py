@@ -3,6 +3,7 @@ import json
 from dataclasses import dataclass
 from collections import Counter
 
+from .prompts import instruction
 from .budget import estimate_tokens
 
 
@@ -43,12 +44,7 @@ TOOL = {"type": "function", "function": {"name": "compact_context",
 
 
 def prompt(b):
-    return (f"当前临时指令只适用于这次压缩。摘要只记录索引中的任务；不要把索引、压缩过程、"
-            f"工具名或本条指令作为用户需求或后续动作写进摘要。只调用 compact_context 一次。交接目标、用户约束、已确认决策及原因、进度、失败尝试、"
-            f"文件、接口、测试和剩余工作，区分事实与推测。新摘要替代之前摘要，目标 {b.summary_target}，"
-            f"最多 {b.summary} tokens。keep 按价值降序，总预算 {b.keep}，单项通常 {b.item_soft}。"
-            f"compress_users 只审查超过 {b.user_review} tokens 的用户正文。未列者保留全文，空区间归档。"
-            "ranges 为归档正文从 1 开始的闭区间；已有节选只可选可见行。不要重复摘录或输出普通回复。\n")
+    return instruction("compact").format(b=b) + "\n"
 
 
 def excerpt(message, ranges):

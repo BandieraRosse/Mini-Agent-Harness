@@ -9,7 +9,7 @@ from pathlib import Path
 from . import __version__
 from .api import APIError, ChatClient
 from .config import (CLIPROXY_OPUS_MODEL, GEMINI_MODELS, GPT_62_MODELS, GPT_MODELS,
-                     LEGACY_GEMINI_MODELS, LEGACY_MODELS, PROVIDERS, Preferences, key_path,
+                     LEGACY_GEMINI_MODELS, LEGACY_MODELS, PROVIDERS, Preferences,
                      load_api_key, load_saved_api_key)
 from .settings import select_source, credentials, DisconnectedClient
 from .context import fixed_messages
@@ -20,7 +20,8 @@ from .security import Redactor
 from .sessions import Session
 from .skills import SkillLibrary
 from .tools import ToolRegistry
-from .ui import HELP, Terminal
+from .ui import Terminal
+from . import commands
 
 
 def positive_int(value):
@@ -71,6 +72,24 @@ def main(argv=None):
         return skill_main(arguments[1:])
     if arguments and arguments[0] in {"login", "logout", "login-status"}:
         parser().error("ChatGPT login has been removed; use --provider openai --base-url URL and configure an API key")
+    args = parse_options(arguments)
+    ui = Terminal(Redactor(), approval="read-only" if args.read_only else "ask" if args.ask else "trust", plain=args.plain)
+    ui.detailed = args.verbose
+    app = Application(args, ui)
+    try:
+        return app.start()
+    except KeyboardInterrupt:
+        ui.end_stream()
+        ui.notice("已中断。")
+        return 130
+    except (APIError, ValueError, OSError, EOFError) as error:
+        ui.error(str(error))
+        return 1
+    finally:
+        app.close()
+
+
+def parse_options(arguments):
     argparser = parser()
     args = argparser.parse_args(arguments)
     if args.task and args.prompt:
@@ -82,131 +101,193 @@ def main(argv=None):
     workspace = args.workspace.resolve()
     if not workspace.is_dir():
         argparser.error("workspace must be an existing directory")
-    processes = None
-    session = None
-    ui = Terminal(Redactor(), approval="read-only" if args.read_only else "ask" if args.ask else "trust", plain=args.plain)
-    ui.detailed = args.verbose
-    try:
-        skills = SkillLibrary(workspace, auto=not args.no_auto_skills)
+    args.workspace = workspace
+    return args
 
-        def show_skills():
-            for scope in ("system", "workspace", "global"):
-                for name, description, implicit, source in skills.list(scope):
-                    flag = "" if implicit and skills.auto else " [仅显式]"
-                    ui.print(f"${source}:{name}{flag}  {description}")
-            if not skills.entries:
-                ui.print("没有发现可用的 Skill。")
 
-        for entry in skills.errors:
-            ui.notice(f"跳过无法读取或格式无效的 Skill {entry}")
+class Application:
+    """Own the active session, connection and process lifetime."""
+
+    def __init__(self, args, ui):
+        self.args, self.workspace, self.ui = args, args.workspace, ui
+        self.session = self.processes = self.key = None
+        self.connected = False
+
+    def close(self):
+        try:
+            if self.processes is not None:
+                self.processes.close()
+        finally:
+            if self.session is not None:
+                self.session.close()
+            self.ui.close()
+
+    def start(self):
+        args, ui = self.args, self.ui
+        self.skills = SkillLibrary(self.workspace, auto=not args.no_auto_skills)
+        commands.skill_errors(ui, self.skills)
         if args.list_skills:
-            show_skills()
+            commands.show_skills(ui, self.skills)
             return 0
-        preferences = Preferences()
-        config = preferences.config(provider=args.provider, model=args.model, base_url=args.base_url, timeout=args.timeout)
-        session = Session(workspace, config.provider, config.model, save=not args.no_save)
+        self.preferences = Preferences()
+        self.config = self.preferences.config(provider=args.provider, model=args.model,
+                                              base_url=args.base_url, timeout=args.timeout)
+        self.session = Session(self.workspace, self.config.provider, self.config.model, save=not args.no_save)
         if args.list_sessions:
-            show_sessions(ui, session)
+            commands.show_sessions(ui, self.session)
             return 0
-        def update_header():
-            ui.set_header(workspace, config.provider, config.model, save=not args.no_save)
-
-        update_header()
+        self.update_header()
         ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · / 查看命令")
-        selected = None
-        interactive = not (args.task or args.prompt)
-        if interactive and ui.tty and not args.no_update_check:
+        task = args.prompt or args.task
+        interactive = not task and ui.tty
+        if interactive and not args.no_update_check:
             from .updates import check_for_update
             if check_for_update(ui):
                 return 0
-        if interactive and ui.tty and args.provider is None and args.model is None and args.base_url is None:
-            selected = select_source(ui, preferences, config)
-            if selected:
-                preferences.save(selected)
-                config = selected
-                session.data.update(provider=config.provider, model=config.model)
-                update_header()
-        fixed = fixed_messages(workspace)
-        redact = Redactor()
-        key = None
-        connected = False
-        if not (interactive and ui.tty):
-            key = load_api_key(config, workspace,
-                               prompt=(lambda label: ui.ask(label, secret=True)) if ui.editor else None)
-            connected = True
-        redact.add(key)
-        ui.redact, session.redact = redact, redact
-        def make_client(settings):
-            if key is None:
-                return DisconnectedClient(settings)
-            return ChatClient(settings, key)
-        client = make_client(config)
-        known_models = default_models(config)
-        if ui.completer is not None:
-            ui.completer.skill_choices = skills.list
-            ui.completer.choices["model"] = lambda: known_models
-            ui.completer.choices["resume"] = lambda: ["latest", *[item["id"] for item in session.list_saved()[:30]]]
-        processes = ProcessManager(workspace, ui.approve, redact, secrets=(key,))
-        registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval, skills=skills)
-        if args.resume:
-            session.load(args.resume)
-            session.data.update(provider=config.provider, model=config.model)
-            session.save()
-            ui.restore(session.messages)
-            ui.notice(f"已恢复 {session.data['id']}；后台任务不跨进程恢复。")
-        agent = Agent(client, session, registry, redact.value(fixed), ui, args.max_rounds, args.context_chars,
-                      args.context_tokens, phase_diagnostics=args.phase_diagnostics)
-        ui.context_provider = agent.context_usage
-        ui.threshold_provider = lambda: agent.compaction_threshold() if agent.context_chars is None else None
-        ui.usage_provider = lambda: agent.session.data["usage"]
-
-        def connect(edit=False, *, saved_only=False):
-            nonlocal key, client, connected
-            if connected and not edit:
-                return
-            if saved_only:
-                new_key = load_saved_api_key(config, workspace)
-                if new_key is None:
-                    return
-                redact.add(new_key)
-            else:
-                new_key = credentials(ui, config, workspace, redact, edit=edit)
-            key = new_key
-            client = make_client(config)
-            agent.client = client
-            agent.fixed = redact.value(fixed)
-            connected = True
-
-        def refresh_models():
-            try:
-                connect(saved_only=config.provider == "openai")
-                if connected:
-                    available = ui.run_action(client.list_models, client=client)
-                    preferred = [name for name in preferred_models(config) if name in available]
-                    known_models[:] = order_models([config.model, *preferred, *available],
-                                                   preferred, config.model)
-            except (APIError, ValueError, OSError) as error:
-                ui.notice(f"未能获取模型列表：{error}；可手动输入模型名称。")
-
+        selected = self.initial_source() if interactive else None
+        self.initialize(interactive)
         if selected:
             try:
-                connect()
-                refresh_models()
-                model = choose_model(ui, config, known_models)
-                if model:
-                    config = replace(config, model=model)
-                    preferences.save(config)
-                    client = make_client(config)
-                    agent.client = client
-                    session.data.update(provider=config.provider, model=config.model)
-                    update_header()
+                self.connect()
+                self.change_model("", announce=False)
             except (APIError, ValueError, OSError, EOFError) as error:
                 ui.error(str(error))
-
-        task = args.prompt or args.task
         if task:
-            return 0 if ui.run_action(lambda: agent.run(task, interactive=False), client=client,
-                                      processes=processes, allow_input=True) else 1
+            return 0 if self.run_task(task, interactive=False) else 1
+        return self.interact()
+
+    def initial_source(self):
+        args = self.args
+        if args.provider is not None or args.model is not None or args.base_url is not None:
+            return None
+        selected = select_source(self.ui, self.preferences, self.config)
+        if selected:
+            self.preferences.save(selected)
+            self.config = selected
+            self.session.data.update(provider=selected.provider, model=selected.model)
+            self.update_header()
+        return selected
+
+    def update_header(self):
+        self.ui.set_header(self.workspace, self.config.provider, self.config.model, save=not self.args.no_save)
+
+    def initialize(self, interactive):
+        ui, args = self.ui, self.args
+        self.fixed = fixed_messages(self.workspace)
+        self.redact = ui.redact = self.session.redact = Redactor()
+        if not interactive:
+            self.key = load_api_key(self.config, self.workspace,
+                                    prompt=(lambda label: ui.ask(label, secret=True)) if ui.editor else None)
+            self.connected = True
+        self.redact.add(self.key)
+        self.known_models = default_models(self.config)
+        if ui.completer is not None:
+            ui.completer.skill_choices = self.skills.list
+            ui.completer.choices["model"] = lambda: self.known_models
+            ui.completer.choices["resume"] = lambda: ["latest", *[item["id"] for item in self.session.list_saved()[:30]]]
+        if args.resume:
+            self.load(args.resume, initial=True)
+        self.bind_agent()
+
+    def bind_agent(self):
+        args, ui = self.args, self.ui
+        if self.processes is not None:
+            self.processes.close()
+            ui.approval_rules.clear()
+        self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key,))
+        tools = ToolRegistry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
+                             skills=self.skills)
+        tools.bind_session(self.session)
+        self.agent = Agent(self.make_client(self.config), self.session, tools, self.redact.value(self.fixed),
+                           ui, args.max_rounds, args.context_chars, args.context_tokens,
+                           phase_diagnostics=args.phase_diagnostics)
+        ui.context_provider = self.agent.context_usage
+        ui.threshold_provider = lambda: self.agent.compaction_threshold() if self.agent.context_chars is None else None
+        ui.usage_provider = lambda: self.session.data["usage"]
+
+    def load(self, name, *, initial=False):
+        self.session.load(name, save_current=not initial)
+        self.session.data.update(provider=self.config.provider, model=self.config.model)
+        self.session.save()
+        if not initial:
+            self.bind_agent()
+        self.ui.restore(self.session.messages)
+        note = "后台任务不跨进程恢复。" if initial else "等待新指令，不自动执行历史操作。"
+        self.ui.notice(f"已恢复 {self.session.data['id']}；{note}")
+
+    def new_session(self, *, provider=None, clear=False):
+        self.session.save()
+        self.session.close()
+        if provider:
+            self.config, self.key, self.connected = provider, None, False
+            self.known_models = default_models(provider)
+            self.update_header()
+        self.session = Session(self.workspace, self.config.provider, self.config.model,
+                               save=not self.args.no_save, redact=self.redact)
+        self.bind_agent()
+        self.ui.clear_history(clear_screen=clear)
+        if provider:
+            self.ui.notice(f"已切换来源: {provider.provider}/{provider.model}；已新建会话，下次请求时验证凭据。")
+        else:
+            self.ui.notice("已新建会话，旧会话可通过 /resume 恢复。" if self.session.enabled else "已新建内存会话。")
+
+    def make_client(self, config):
+        return DisconnectedClient(config) if self.key is None else ChatClient(config, self.key)
+
+    def connect(self, edit=False, *, saved_only=False):
+        if self.connected and not edit:
+            return
+        if saved_only:
+            key = load_saved_api_key(self.config, self.workspace)
+            if key is None:
+                return
+            self.redact.add(key)
+        else:
+            key = credentials(self.ui, self.config, self.workspace, self.redact, edit=edit)
+        self.key = key
+        self.agent.client = self.make_client(self.config)
+        self.agent.fixed = self.redact.value(self.fixed)
+        self.connected = True
+
+    def refresh_models(self):
+        config, ui = self.config, self.ui
+        try:
+            self.connect(saved_only=config.provider == "openai")
+            if self.connected:
+                client = self.agent.client
+                available = ui.run_action(client.list_models, client=client)
+                preferred = [name for name in preferred_models(config) if name in available]
+                self.known_models = order_models([config.model, *preferred, *available], preferred, config.model)
+        except (APIError, ValueError, OSError) as error:
+            ui.notice(f"未能获取模型列表：{error}；可手动输入模型名称。")
+
+    def change_model(self, model, *, announce=True):
+        if not model:
+            self.refresh_models()
+            model = choose_model(self.ui, self.config, self.known_models)
+            if not model:
+                return
+        config = replace(self.config, model=model)
+        client = self.make_client(config)
+        self.preferences.save(config)
+        self.config, self.agent.client = config, client
+        self.update_header()
+        if model not in self.known_models:
+            self.known_models.append(model)
+        self.session.data.update(provider=config.provider, model=model)
+        if announce:
+            self.session.save()
+            self.ui.notice(f"已切换模型: {config.provider}/{model}；对话上下文保留。")
+
+    def run_task(self, prompt=None, *, interactive=True):
+        self.connect()
+        result = self.ui.run_action(lambda: self.agent.run(prompt, interactive=interactive and self.ui.tty),
+                                    client=self.agent.client, processes=self.processes, allow_input=True)
+        self.skills.refresh()
+        return result
+
+    def interact(self):
+        ui = self.ui
         while True:
             try:
                 try:
@@ -216,263 +297,25 @@ def main(argv=None):
                     continue
                 if not prompt:
                     continue
-                if prompt.strip() == "继续" and agent.can_continue:
+                if prompt.strip() == "继续" and self.agent.can_continue:
                     prompt = "/continue"
                 if prompt.startswith("/"):
-                    parts = prompt.split(maxsplit=1)
-                    command, argument = parts[0], parts[1].strip() if len(parts) == 2 else ""
-                    if command == "/skills":
-                        skills.refresh()
-                        for entry in skills.errors:
-                            ui.notice(f"跳过无法读取或格式无效的 Skill {entry}")
-                        show_skills()
-                        continue
-                    if command in {"/exit", "/quit"}:
-                        session.save()
+                    if commands.dispatch(self, prompt):
                         break
-                    if command == "/continue":
-                        if argument:
-                            raise ValueError("用法：/continue（不接受参数）")
-                        if not agent.can_continue:
-                            ui.notice("当前会话没有可继续的任务。")
-                            continue
-                        connect()
-                        ui.run_action(lambda: agent.run(interactive=ui.tty), client=client,
-                                      processes=processes, allow_input=True)
-                        skills.refresh()
-                        continue
-                    if command == "/cancel":
-                        if not argument or len(argument.split()) != 1:
-                            raise ValueError("用法：/cancel JOB_ID")
-                        ui.tool('cancel_command', {'job_id': argument})
-                        ui.result(processes.cancel(argument, observe=False))
-                        continue
-                    if command == "/help":
-                        ui.print(HELP)
-                    elif command in {"/new", "/clear"}:
-                        session.save()
-                        processes.close()
-                        processes = ProcessManager(workspace, ui.approve, redact, secrets=(key,))
-                        registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval, skills=skills)
-                        ui.approval_rules.clear()
-                        session.close()
-                        session = Session(workspace, config.provider, config.model, save=not args.no_save, redact=redact)
-                        registry.bind_session(session)
-                        agent.session, agent.tools = session, registry
-                        ui.clear_history(clear_screen=command == "/clear")
-                        ui.notice("已新建会话，旧会话可通过 /resume 恢复。" if session.enabled else "已新建内存会话。")
-                    elif command == "/sessions":
-                        show_sessions(ui, session)
-                    elif command == "/resume":
-                        if not argument:
-                            choices = [(item["id"], f"{item['id']}  {item['title']}") for item in session.list_saved()[:30]]
-                            if not choices:
-                                ui.notice("当前项目没有保存的会话。")
-                                continue
-                            argument = ui.choose("恢复会话", choices)
-                            if not argument:
-                                continue
-                        session.load(argument, save_current=True)
-                        session.data.update(provider=config.provider, model=config.model)
-                        session.save()
-                        processes.close()
-                        processes = ProcessManager(workspace, ui.approve, redact, secrets=(key,))
-                        registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval, skills=skills)
-                        ui.approval_rules.clear()
-                        registry.bind_session(session)
-                        agent.session, agent.tools = session, registry
-                        ui.restore(session.messages)
-                        ui.notice(f"已恢复 {session.data['id']}；等待新指令，不自动执行历史操作。")
-                    elif command == "/save":
-                        session.save()
-                        ui.notice(f"已保存 {session.path}" if session.enabled else "当前为 --no-save 模式，会话仅保存在内存。")
-                    elif command == "/compact":
-                        connect()
-                        if not ui.run_action(lambda: agent.compact(force=True), client=client, processes=processes):
-                            ui.notice("当前没有需要压缩的较早上下文。")
-                    elif command in {"/permissions", "/approval"}:
-                        if not argument:
-                            argument = ui.choose(f"权限 · 当前 {ui.approval}", [
-                                ("ask", "ask — 每次文件修改和命令执行前确认"),
-                                ("trust", "trust — 信任当前项目会话（Shell 使用当前用户权限）"),
-                                ("read-only", "read-only — 仅允许读取，不执行命令或修改文件"),
-                            ])
-                            if not argument:
-                                continue
-                        if argument == 'rules':
-                            ui.print('\n\n'.join(detail for _, detail in sorted(ui.approval_rules)) or '没有记住的命令。')
-                            continue
-                        if argument == 'reset':
-                            ui.approval_rules.clear()
-                            ui.notice('已清除本会话记住的命令。')
-                            continue
-                        if argument not in {"ask", "trust", "read-only"}:
-                            raise ValueError("用法：/permissions ask|trust|read-only|rules|reset")
-                        ui.approval = argument
-                        ui.notice(f"权限模式: {argument}")
-                    elif command in {"/settings", "/provider"}:
-                        action = "provider" if command == "/provider" else ui.choose(
-                            f"设置 · {config.provider}/{config.model}", [
-                                ("provider", "切换 API 来源 / 编辑网关地址"),
-                                ("model", "切换模型"), ("credentials", "设置 API key（临时使用 / 长期保存）"),
-                                ("location", "查看配置和密钥文件位置"),
-                            ])
-                        if action == "model":
-                            command, argument = "/model", ""
-                        elif action == "provider":
-                            updated = select_source(ui, preferences, config, argument if command == "/provider" else "")
-                            if updated:
-                                preferences.save(updated)
-                                session.save()
-                                processes.close()
-                                processes = ProcessManager(workspace, ui.approve, redact)
-                                registry = ToolRegistry(workspace, processes, ui.approve, redact, lambda: ui.approval, skills=skills)
-                                ui.approval_rules.clear()
-                                config, key, connected = updated, None, False
-                                client = make_client(config)
-                                session.close()
-                                session = Session(workspace, config.provider, config.model, save=not args.no_save, redact=redact)
-                                agent.client, agent.session, agent.tools = client, session, registry
-                                update_header()
-                                registry.bind_session(session)
-                                known_models[:] = default_models(config)
-                                ui.clear_history()
-                                ui.notice(f"已切换来源: {config.provider}/{config.model}；已新建会话，下次请求时验证凭据。")
-                        elif action == "credentials":
-                            connect(edit=True)
-                            preferences.save(config)
-                            ui.notice("凭据已就绪。")
-                        elif action == "location":
-                            ui.print(f"用户配置: {preferences.path}\n当前 API key: {key_path(config)}")
-                        if command != "/model":
-                            continue
-                    if command == "/model":
-                        if not argument:
-                            refresh_models()
-                            argument = choose_model(ui, config, known_models)
-                            if not argument:
-                                continue
-                        updated_config = replace(config, model=argument)
-                        updated_client = make_client(updated_config)
-                        preferences.save(updated_config)
-                        config, client = updated_config, updated_client
-                        agent.client = client
-                        update_header()
-                        if config.model not in known_models:
-                            known_models.append(config.model)
-                        session.data.update(provider=config.provider, model=config.model)
-                        session.save()
-                        ui.notice(f"已切换模型: {config.provider}/{config.model}；对话上下文保留。")
-                    elif command == "/status":
-                        ui.print(f"目录: {workspace}\n模型: {config.provider}/{config.model}\n权限: {ui.approval}\n"
-                                 f"会话: {session.data['id']}\n状态: {session.data['status']}\n"
-                                 f"消息数: {len(session.messages)}\n保存: {session.enabled}")
-                        ui.print(f"上下文窗口: {args.context_tokens} estimated tokens | 输入预算: {agent.input_budget}" +
-                                 (' chars (legacy override)' if args.context_chars is not None else ' estimated tokens'))
-                        ui.print(ui.statistics(include_compression=True))
-                    elif command == "/stats":
-                        if argument == "turns":
-                            show_turn_statistics(ui, agent.session)
-                        else:
-                            show_tool_statistics(ui, agent, argument)
-                    elif command == "/paste" and ui.editor:
-                        ui.notice("增强输入支持 Alt+Enter/Ctrl+J 换行，也可直接粘贴多行。")
-                    elif command not in {"/help", "/new", "/clear", "/sessions", "/resume", "/save", "/compact", "/permissions", "/approval"}:
-                        ui.error("未知命令或参数；输入 /help 查看帮助。")
-                    continue
-                connect()
-                ui.run_action(lambda: agent.run(prompt, interactive=ui.tty), client=client,
-                              processes=processes, allow_input=True)
-                skills.refresh()
+                else:
+                    self.run_task(prompt)
             except KeyboardInterrupt:
                 ui.end_stream()
-                processes.cancel_all()
-                ui.notice("当前工作已中断；输入 /continue 可继续任务。" if agent.can_continue
+                self.processes.cancel_all()
+                ui.notice("当前工作已中断；输入 /continue 可继续任务。" if self.agent.can_continue
                           else "当前工作已中断；可以继续输入。")
             except EOFError:
-                session.save()
+                self.session.save()
                 ui.print()
                 break
             except (APIError, ValueError, OSError) as error:
                 ui.error(str(error))
         return 0
-    except KeyboardInterrupt:
-        ui.end_stream()
-        ui.notice("已中断。")
-        return 130
-    except (APIError, ValueError, OSError, EOFError) as error:
-        ui.error(str(error))
-        return 1
-    finally:
-        try:
-            if processes is not None:
-                processes.close()
-        finally:
-            if session is not None:
-                session.close()
-            ui.close()
-
-
-def show_turn_statistics(ui, session):
-    turns = session.data.get("turn_usage", {})
-    if not turns:
-        ui.notice("暂无逐轮用量。旧会话的累计用量无法拆分。")
-        return
-    ui.print("逐轮用量（按任务起始消息编号，仅含开始统计后收到的模型回复）")
-    for key, row in sorted(turns.items(), key=lambda item: int(item[0])):
-        def count(field):
-            if field not in row:
-                return "未知"
-            return f"{row[field]:,}" + ("+未知" if row.get(field + "_missing") else "")
-
-        compact = f"（含压缩 {row['compactions']} 次）" if row.get("compactions") else ""
-        ui.print(f"#{int(key) + 1}  请求 {row['requests']} 次{compact} | "
-                 f"输入 {count('prompt')}（含缓存 {count('cached')}） | "
-                 f"输出 {count('completion')}（含推理 {count('reasoning')}）")
-
-
-def show_tool_statistics(ui, agent, name):
-    totals = {}
-    automatic_polls = 0
-    repeats = {}
-    for call_id, call in agent.tool_statistics().items():
-        tool = call["name"]
-        if name and tool != name:
-            continue
-        row = totals.setdefault(tool, [0, 0, 0, 0, 0])
-        arguments, result, outcome = call["arguments"], call["result"], call["outcome"]
-        row[0] += 1
-        row[1] += outcome == "failed"
-        row[2] += outcome == "unknown"
-        row[3] += arguments
-        row[4] += result
-        automatic = tool == "poll_command" and call_id.startswith("runtime_")
-        automatic_polls += automatic
-        if call.get("repeat"):
-            repeats[tool] = repeats.get(tool, 0) + 1
-        if name:
-            source = "  自动轮询" if automatic else "  相同结果" if call.get("repeat") else ""
-            ui.print(f"{call_id}{source}  {outcome}  参数 {arguments:,} | 结果 {result:,}")
-    if not totals:
-        ui.notice("当前会话没有匹配的工具调用。")
-        return
-    ui.print("会话工具统计（估算 token）")
-    for tool, (count, failures, unknown, arguments, result) in sorted(
-            totals.items(), key=lambda item: (-(item[1][3] + item[1][4]), item[0])):
-        ui.print(f"{tool}  {count} 次 | 失败 {failures} | 未知 {unknown} | "
-                 f"参数 {arguments:,} | 结果 {result:,} | 合计 {arguments + result:,}")
-        if tool == "poll_command":
-            ui.print(f"  模型发起 {count - automatic_polls} 次 | 自动轮询 {automatic_polls} 次")
-        if tool in ("read_file", "search_text"):
-            ui.print(f"  重复且结果相同 {repeats.get(tool, 0)} 次")
-
-
-def show_sessions(ui, session):
-    items = session.list_saved()
-    if not items:
-        ui.notice("当前项目没有保存的会话。")
-    for item in items[:30]:
-        ui.print(f"{item['id']}  {item['title']}")
 
 
 def preferred_models(config):

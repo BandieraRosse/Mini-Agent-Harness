@@ -143,8 +143,11 @@ def _wheel_files(data, name, version):
 
 
 def _source_files():
-    paths = [ROOT / "agent.py", ROOT / "miniagent" / "instructions.md", ROOT / "scripts" / "install.py"]
+    paths = [ROOT / "agent.py", ROOT / "scripts" / "install.py"]
+    for name in ("instructions", "compact", "legacy_compact", "continue", "native_continue", "phase_conflict"):
+        paths.append(ROOT / "miniagent" / "prompts" / f"{name}.md")
     paths.extend(sorted((ROOT / "miniagent").glob("*.py")))
+    paths.extend(sorted((ROOT / "miniagent" / "tools").glob("*.py")))
     for name in ("skill-creator", "skill-installer"):
         paths.append(ROOT / "miniagent" / "system_skills" / name / "SKILL.md")
     files = {}

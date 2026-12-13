@@ -10,21 +10,25 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 
 | 文件 | 责任 |
 | --- | --- |
-| `miniagent/cli.py` | 参数、斜杠命令、生命周期与依赖组装 |
+| `miniagent/cli.py` | 参数、生命周期与依赖组装 |
+| `miniagent/commands.py` | 斜杠命令和统计展示 |
 | `miniagent/ui.py` | 终端记录、流式文字、工具状态、审批及界面生命周期 |
 | `miniagent/terminal_app.py` | 持续运行的统一界面、输入框、菜单与记录视口滚动 |
 | `miniagent/presentation.py` | 同一工具记录的摘要和详情渲染、状态与 diff 颜色 |
 | `miniagent/input.py` | 命令注册表与补全、中英混合输入的字符边界 |
 | `miniagent/config.py` | provider/model/endpoint 校验、用户配置和独立密钥文件 |
 | `miniagent/settings.py` | API 来源选择、OpenAI 兼容 API 地址和密钥保存选择 |
-| `miniagent/api.py` | 标准库 HTTP、SSE 组装、重试和协议完整性 |
+| `miniagent/api.py` | 统一模型客户端、请求和重试策略 |
+| `transport.py`、`protocol.py` | HTTP、SSE、取消、退避和共用回复校验 |
+| `chat.py`、`responses.py`、`reply.py` | 两种协议的请求与事件组装，以及终端预览和最终对账 |
 | `miniagent/skills.py` | 系统、工作区和个人 Skill 发现、调用策略和按需读取 |
 | `miniagent/skill_admin.py`、`system_skills/` | 创建、校验和安装命令及内置 Skill 指令 |
-| `miniagent/context.py`、`instructions.md` | 运行环境和项目指令 |
+| `miniagent/context.py`、`prompts/` | 运行环境和项目指令 |
 | `miniagent/core.py` | 多轮执行、完成门槛、只读并行调度、上下文压缩 |
 | `miniagent/messages.py`、`budget.py` | 消息阶段与展示、256k 预算和结果分页 |
 | `miniagent/sessions.py` | JSONL 增量日志、原子 JSON 检查点、会话列表与恢复 |
-| `miniagent/tools.py` | 工具 schema、参数验证、搜索与可靠文件编辑 |
+| `miniagent/tools/registry.py` | 工具 schema、参数验证、分派及历史读取 |
+| `tools/files.py`、`search.py`、`patch.py`、`shell.py` | 文件读写、搜索、内存补丁和命令适配 |
 | `miniagent/tool_errors.py` | 工具失败的稳定错误码、重试语义与恢复建议 |
 | `miniagent/processes.py` | Shell 子进程、后台任务、超时与取消 |
 | `miniagent/security.py` | 已知密钥脱敏与流式分片处理 |
@@ -43,9 +47,11 @@ YAML 头解析、终端补全、依赖打包和相关测试改编自 [ILsoMachin
 
 ## 指令与工具说明
 
-`miniagent/instructions.md` 规定任务范围、自主决策、追加要求、验证和恢复原则。模型应先从项目中查证，常规可逆的细节按项目惯例处理。遇到影响结果的重要歧义或需要额外授权时，先完成独立工作，再向用户说明需要决定的事项。审批模式仍由运行时执行。
+`prompts.py` 按名加载随包分发的 Markdown。压缩使用 `compact.md` 和兼容旧字符窗口的 `legacy_compact.md`。继续工作使用 `continue.md`、`native_continue.md` 和 `phase_conflict.md`。动态环境、协议专用标记和工具 schema 仍与实现放在一起。新增模板需同步构建白名单。
 
-工具选择和执行顺序写在共用指令中。参数范围、默认值、日志视图和分页游标由 `miniagent/tools.py` 的工具定义说明。模型应根据实际工具结果判断执行状态，不能把进程启动当作验证成功。
+`miniagent/prompts/instructions.md` 规定任务范围、自主决策、追加要求、验证和恢复原则。模型应先从项目中查证，常规可逆的细节按项目惯例处理。遇到影响结果的重要歧义或需要额外授权时，先完成独立工作，再向用户说明需要决定的事项。审批模式仍由运行时执行。
+
+工具选择和执行顺序写在共用指令中。参数范围、默认值、日志视图和分页游标由 `miniagent/tools/registry.py` 的工具定义说明。模型应根据实际工具结果判断执行状态，不能把进程启动当作验证成功。
 
 ## 一轮任务
 

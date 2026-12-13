@@ -330,7 +330,7 @@ class ToolTests(unittest.TestCase):
                 raise PermissionError(errno.EACCES, "Access denied", path)
             return scandir(path)
 
-        with mock.patch("miniagent.tools.os.scandir", side_effect=checked_scandir):
+        with mock.patch("miniagent.tools.search.os.scandir", side_effect=checked_scandir):
             result = self.call("search_text", query="needle", files_only=True)
             denied = self.call("search_text", query="needle", path="blocked")
         self.assertEqual(result["files"], ["readable/public.txt"])
@@ -342,7 +342,7 @@ class ToolTests(unittest.TestCase):
     def test_search_keeps_matches_from_a_directory_at_the_entry_limit(self):
         for index in range(4):
             self.write(f"{index}.txt", "needle")
-        with mock.patch("miniagent.tools.MAX_SCAN_ENTRIES", 2):
+        with mock.patch("miniagent.tools.search.MAX_SCAN_ENTRIES", 2):
             result = self.call("search_text", query="needle", files_only=True)
         self.assertEqual(len(result["files"]), 2)
         self.assertEqual(result["files"], sorted(result["files"]))
@@ -355,7 +355,7 @@ class ToolTests(unittest.TestCase):
         self.write("Project/src/main.py", "needle")
         self.write("note", "needle")
         options = dict(query="needle", include_glob=r".\Project\src\**\*.py", files_only=True)
-        with mock.patch("miniagent.tools.MAX_SCAN_ENTRIES", 5):
+        with mock.patch("miniagent.tools.search.MAX_SCAN_ENTRIES", 5):
             from_root = self.call("search_text", **options)
             from_subdir = self.call("search_text", path="Project/src", **options)
         for result in (from_root, from_subdir):
@@ -549,7 +549,7 @@ class ToolTests(unittest.TestCase):
             original_replace(source, target)
 
         patch = "".join(f"--- a/{name}.txt\n+++ b/{name}.txt\n@@ -1 +1 @@\n-old\n+new\n" for name in ["a", "b"])
-        with mock.patch("miniagent.tools.os.replace", side_effect=fail_second):
+        with mock.patch("miniagent.tools.files.os.replace", side_effect=fail_second):
             partial = self.call("apply_patch", patch=patch)
         self.assertEqual(partial["error_code"], "PARTIAL_WRITE")
         self.assertEqual(partial["applied_files"], ["a.txt"])
