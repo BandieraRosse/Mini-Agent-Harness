@@ -28,7 +28,8 @@ from prompt_toolkit.widgets import Frame
 
 from .compact_display import CompactMessage
 from .input import register_completion_bindings, register_editing_bindings
-from .terminal_layout import InputTabs, _copy_transcript_range, _transcript_layout, draw_collapse_bar, fold_rows
+from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
+                              draw_collapse_bar, fold_rows, follow_frame, highlight_range, wrap_transcript)
 
 
 class UnifiedApplication(Application):
@@ -119,10 +120,17 @@ def build_app(terminal, styles):
     snapshot, rows, row_starts = [], [Point(0, 0)], [0]
     cached, fold_map, viewport_width = None, {}, 1
     selection = {'start': None, 'end': None, 'dragging': False, 'edge': 0, 'text': '', 'tabs': [], 'decorations': []}
-    drag_task = None
+    drag_task, activity = None, TranscriptActivity()
+    history_generation, shown_approval = terminal._history_generation, None
 
     def clear_selection():
-        selection.update(start=None, end=None, dragging=False, edge=0)
+        selection.update(start=None, end=None, dragging=False, edge=0, target=None)
+
+    def holding_selection():
+        return selection['dragging'] or selection['start'] != selection['end']
+
+    def show_follow_control():
+        return terminal._scroll_line is not None or (holding_selection() and activity.unseen)
 
     def selected_text():
         if selection['start'] is None or selection['end'] is None:
@@ -142,45 +150,36 @@ def build_app(terminal, styles):
 
     def content():
         nonlocal snapshot, rows, row_starts, cached
-        nonlocal user_rows, indented
+        nonlocal user_rows, indented, history_generation, shown_approval
         width = viewport_width
         with terminal._lock:
+            if history_generation != terminal._history_generation:
+                history_generation = terminal._history_generation
+                clear_selection()
+                activity.observed = None
             fragments = terminal.fragments(width=width)
-            targets = terminal._fold_targets
+            targets, approval = terminal._fold_targets, terminal._approval
+        held = holding_selection()
+        if not held and approval is not shown_approval:
+            shown_approval = approval
+            if approval is not None:
+                terminal._scroll_line = None
+        activity.observe(fragments, width, held or terminal._scroll_line is not None)
+        if held and cached is not None:
+            # Mouse positions and copy offsets must refer to the same snapshot.
+            fragments, _, targets = cached
         if cached is None or cached[0] is not fragments or cached[1] != width:
             fold_map.clear()
             fold_map.update(fold_rows(fragments, targets))
             (snapshot, selection['tabs'], selection['decorations'],
              user_rows, indented) = _transcript_layout(fragments)
-            rows = []
-            row_starts = []
-            for y, line in enumerate(fragment_list_to_text(snapshot).split('\n')):
-                row_starts.append(len(rows))
-                rows.append(Point(0, y))
-                used = len(line_prefix(y, 0))
-                for x, char in enumerate(line):
-                    cells = get_cwidth(Char.display_mappings.get(char, char))
-                    if used and used + cells > width:
-                        rows.append(Point(x, y))
-                        used = len(line_prefix(y, 1))
-                    used += cells
-            cached = (fragments, width)
-        text = fragment_list_to_text(snapshot)
-        if not text.startswith(selection['text']):
-            clear_selection()
-        selection['text'] = text
-        if not selected_text():
+            selection['text'] = fragment_list_to_text(snapshot)
+            rows, row_starts = wrap_transcript(selection['text'], width, line_prefix)
+            cached = (fragments, width, targets)
+        if not held:
             return snapshot
         start, end = sorted((selection['start'], selection['end']))
-        highlighted, index = [], 0
-        for style, text in snapshot:
-            left = max(0, min(len(text), start - index))
-            right = max(left, min(len(text), end - index))
-            highlighted.extend([(style, text[:left]),
-                                (style + ' reverse', text[left:right]),
-                                (style, text[right:])])
-            index += len(text)
-        return highlighted
+        return highlight_range(snapshot, start, end)
 
     # The transcript cursor anchors scrolling. Only the composer receives focus.
     def anchor():
@@ -208,6 +207,7 @@ def build_app(terminal, styles):
         # Keep the heading visible even when the bottom collapse link was used.
         terminal._scroll_line = min(top, row_starts[heading])
         terminal.toggle_record(target)
+        activity.observed = None
 
     class TranscriptControl(FormattedTextControl):
         def create_content(self, width, height):
@@ -455,13 +455,15 @@ def build_app(terminal, styles):
         terminal._scroll_line = 0
 
     @bindings.add('c-end', eager=True)
-    def last(event):
+    def last(event=None):
+        clear_selection()
         terminal._scroll_line = None
 
     @bindings.add('c-t', eager=True)
     def details(event):
         clear_selection()
         terminal.toggle_details()
+        activity.observed = None
 
     @bindings.add('escape', 'enter', filter=reading, eager=True)
     @bindings.add('c-j', filter=reading, eager=True)
@@ -475,7 +477,7 @@ def build_app(terminal, styles):
     @bindings.add('c-c', eager=True)
     @bindings.add('escape')
     def cancel(event):
-        if selected_text() or selection['dragging']:
+        if holding_selection():
             text = selected_text()
             if text and event.key_sequence[-1].key == 'c-c':
                 from .clipboard import copy_text
@@ -531,6 +533,8 @@ def build_app(terminal, styles):
     def approve(event):
         with terminal._lock:
             pending = terminal._approval
+            if pending is None or pending is not shown_approval:
+                return
             answer = event.data.lower()
             if answer == 'a' and pending.get('rule') is None:
                 return
@@ -613,7 +617,7 @@ def build_app(terminal, styles):
         ConditionalContainer(Window(FormattedTextControl(
             lambda: terminal._safe((terminal._request or {}).get('label', ''))), height=1), filter=choosing),
         ConditionalContainer(menu_window, filter=choosing),
-        ConditionalContainer(Frame(composer), filter=~choosing),
+        ConditionalContainer(follow_frame(Frame(composer), activity, show_follow_control, last), filter=~choosing),
         Window(FormattedTextControl(terminal.statistics), dont_extend_height=True,
                wrap_lines=True, style='class:stats'),
         Window(FormattedTextControl(footer), height=1, style='class:toolbar'),

@@ -3,10 +3,15 @@ from bisect import bisect_right
 from heapq import merge
 from typing import NamedTuple
 
+from prompt_toolkit.application import get_app
+from prompt_toolkit.data_structures import Point
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.layout import Window
+from prompt_toolkit.layout.containers import ConditionalContainer, Float, FloatContainer
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.processors import Processor, Transformation
 from prompt_toolkit.layout.screen import Char, WritePosition
+from prompt_toolkit.mouse_events import MouseButton, MouseEventType
 from prompt_toolkit.utils import get_cwidth
 
 
@@ -44,6 +49,72 @@ def draw_collapse_bar(screen, handlers, position, title):
     label = '  ▴ 收起 · ' + title.removeprefix('• ')
     bar = Window(FormattedTextControl(label), style='class:fold reverse', always_hide_cursor=True)
     bar.write_to_screen(screen, handlers, area, '', True, 0)
+
+
+class TranscriptActivity:
+    """Track changes to the live transcript while its viewport is held."""
+
+    def __init__(self):
+        self.observed = None
+        self.unseen = False
+
+    def observe(self, fragments, width, held):
+        if not held:
+            self.unseen = False
+        elif self.observed is not None:
+            previous, previous_width = self.observed
+            if width == previous_width and previous is not fragments:
+                self.unseen |= previous != fragments
+        self.observed = fragments, width
+
+    def label(self, width):
+        status = '有新消息' if self.unseen else '无新消息'
+        for label in (f'〔 {status} · ↓ 回到底部 〕', '〔 ↓ 回到底部 〕', '↓'):
+            if get_cwidth(label) <= width:
+                return label
+        return ''
+
+
+def follow_frame(frame, activity, visible, jump):
+    def click(event):
+        if event.event_type == MouseEventType.MOUSE_UP and event.button in {MouseButton.LEFT, MouseButton.NONE}:
+            jump()
+            return None
+        return NotImplemented
+
+    def label():
+        text = activity.label(get_app().output.get_size().columns - 2)
+        return [('class:fold reverse', text, click)]
+
+    control = ConditionalContainer(Window(FormattedTextControl(label)), filter=Condition(visible))
+    return FloatContainer(frame, floats=[Float(top=0, height=1, content=control)])
+
+
+def wrap_transcript(text, width, prefix):
+    rows, row_starts = [], []
+    for y, line in enumerate(text.split('\n')):
+        row_starts.append(len(rows))
+        rows.append(Point(0, y))
+        used = len(prefix(y, 0))
+        for x, char in enumerate(line):
+            cells = get_cwidth(Char.display_mappings.get(char, char))
+            if used and used + cells > width:
+                rows.append(Point(x, y))
+                used = len(prefix(y, 1))
+            used += cells
+    return rows, row_starts
+
+
+def highlight_range(fragments, start, end):
+    highlighted, index = [], 0
+    for style, text in fragments:
+        left = max(0, min(len(text), start - index))
+        right = max(left, min(len(text), end - index))
+        highlighted.extend([(style, text[:left]),
+                            (style + ' reverse', text[left:right]),
+                            (style, text[right:])])
+        index += len(text)
+    return highlighted
 
 
 def _expand_transcript_tabs(fragments, tab_width=4):

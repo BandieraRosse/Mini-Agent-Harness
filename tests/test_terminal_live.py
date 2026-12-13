@@ -574,16 +574,21 @@ class LiveTerminalTests(unittest.TestCase):
         with self.terminal() as env:
             ui = env.ui
             ui.stream('中文 answer')
-            ui.end_stream()
-            ready, selected, copied, release = (threading.Event() for _ in range(4))
+            ready, dragging, updated, selected, copied, release = (threading.Event() for _ in range(6))
             env.releases.append(release)
 
             def rendered(app, text):
                 ready.set()
                 state = app.transcript_selection
+                if state['dragging']:
+                    dragging.set()
+                    screen = app.renderer._last_screen
+                    if any('有新消息' in ''.join(cell.char for _, cell in sorted(row.items()))
+                           for row in screen.data_buffer.values()):
+                        updated.set()
                 if state['start'] is not None and not state['dragging']:
                     selected.set()
-                if app.clipboard.get_data().text:
+                if app.clipboard.get_data().text and 'reconciled output' in text:
                     copied.set()
             self.observe(ui, rendered)
 
@@ -591,16 +596,17 @@ class LiveTerminalTests(unittest.TestCase):
                 self.wait(ready)
                 app = ui._app
 
-                def select():
+                def move(kind, x, button):
                     control = app.transcript_window.content
-                    for kind, point, button in (
-                        (MouseEventType.MOUSE_DOWN, Point(2, 0), MouseButton.LEFT),
-                        (MouseEventType.MOUSE_MOVE, Point(0, 0), MouseButton.LEFT),
-                        (MouseEventType.MOUSE_UP, Point(0, 0), MouseButton.NONE),
-                    ):
-                        control.mouse_handler(MouseEvent(point, kind, button, frozenset()))
+                    control.mouse_handler(MouseEvent(Point(x, 0), kind, button, frozenset()))
                     app.invalidate()
-                app.loop.call_soon_threadsafe(select)
+
+                app.loop.call_soon_threadsafe(move, MouseEventType.MOUSE_DOWN, 2, MouseButton.LEFT)
+                self.wait(dragging)
+                ui.reconcile_preview('reconciled output')
+                self.wait(updated)
+                app.loop.call_soon_threadsafe(move, MouseEventType.MOUSE_MOVE, 0, MouseButton.LEFT)
+                app.loop.call_soon_threadsafe(move, MouseEventType.MOUSE_UP, 0, MouseButton.NONE)
                 self.wait(selected)
                 env.pipe.send_text('\x03')
                 self.wait(copied)
@@ -611,6 +617,44 @@ class LiveTerminalTests(unittest.TestCase):
                 env.send(keys)
                 ui.run_action(lambda: self.wait(release))
                 copy.assert_called_once()
+
+    def test_return_to_bottom_indicator_tracks_output_and_accepts_mouse_click(self):
+        with self.terminal() as env:
+            ui = env.ui
+            ui.notice('\n'.join(f'row {i:03d}' for i in range(100)))
+            at_bottom, parked, unseen, returned = (threading.Event() for _ in range(4))
+            target = []
+
+            def rendered(app, text):
+                screen = app.renderer._last_screen
+                for y, row in screen.data_buffer.items():
+                    line = ''.join(row[x].char for x in range(app.output.get_size().columns))
+                    if '无新消息' in line:
+                        parked.set()
+                    if '有新消息' in line:
+                        target[:] = [(next(x for x, cell in row.items() if cell.char == '↓'), y)]
+                        unseen.set()
+                        return
+                if ui._scroll_line is None:
+                    at_bottom.set()
+                    if unseen.is_set():
+                        returned.set()
+
+            self.observe(ui, rendered)
+
+            def keys():
+                self.wait(at_bottom)
+                env.pipe.send_text('draft\x1b[5~')
+                self.wait(parked)
+                ui.notice('new output')
+                self.wait(unseen)
+                x, y = target[0]
+                env.pipe.send_text(f'\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m')
+                self.wait(returned)
+                env.pipe.send_text('\r')
+
+            env.send(keys)
+            self.assertEqual(ui.read(), 'draft')
 
     def test_ctrl_t_during_execution_expands_previous_arguments_and_result(self):
         with self.terminal() as env:

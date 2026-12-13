@@ -55,6 +55,7 @@ class Terminal(Transcript):
         self.editor = None
         self.detailed = False
         self.events = []
+        self._history_generation = 0
         self.current_tool = None
         self._group = 0
         self._plain_group = None
@@ -588,7 +589,6 @@ class Terminal(Transcript):
         with self._lock:
             self.check_cancelled()
             self._approval = request
-            self._scroll_line = None
             self._changed()
         while not request['event'].wait(0.1):
             self.check_cancelled()
@@ -709,6 +709,7 @@ class Terminal(Transcript):
         with self._lock:
             self.discard_tool_stream()
             self.events.clear()
+            self._history_generation += 1
             self._job_records.clear()
             self.current_tool = None
             self._scroll_line = None
