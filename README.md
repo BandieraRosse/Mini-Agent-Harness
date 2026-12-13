@@ -82,7 +82,7 @@ curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh
 
 ## 能做什么
 
-通过 [Agent Skills](docs/usage.md#agent-skills) 加载项目或个人工作流程。运行 `miniagent --list-skills` 查看，任务开头用 `$名称` 指定。
+通过 [Agent Skills](docs/usage.md#agent-skills) 加载项目或个人工作流程。运行 `miniagent --list-skills` 查看，任务开头用 `$名称` 指定。内置 `$skill-creator` 和 `$skill-installer`，也可用 `miniagent skill --help` 查看无需模型的管理命令。
 
 - 中间消息与最终答复分离；没有工具调用也可以继续执行，必需后台任务终态未返回时不能收尾。
 - 文件列表、搜索、glob 过滤和分页读取，独立读取最多 4 路并行；新建文件、精确替换、唯一上下文补丁，审批后复查内容变化。

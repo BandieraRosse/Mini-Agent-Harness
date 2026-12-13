@@ -4,10 +4,13 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
+import sys
 
 
 NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
-MENTION = re.compile(r"\$((?:(?:workspace|global):)?" + NAME + r")(?=\s|$)")
+MENTION = re.compile(r"\$((?:(?:workspace|global|system):)?" + NAME + r")(?=\s|$)")
+SYSTEM = Path(__file__).resolve().parent / "system_skills"
+BUILTINS = ("skill-creator", "skill-installer")
 MAX_HEADER = 16_384
 MAX_TEXT = 64_000
 
@@ -56,7 +59,7 @@ class Skill:
     implicit: bool
 
 
-def _metadata(directory):
+def metadata(directory):
     with _file(directory, "SKILL.md").open("rb") as stream:
         header = _front_matter(stream)
     description = header.get("description")
@@ -73,23 +76,44 @@ def _metadata(directory):
         policy = _yaml(data).get("policy", {})
         if not isinstance(policy, dict):
             raise ValueError("Invalid Skill policy")
-        implicit = policy.get("allow_implicit_invocation", True) is True
+        implicit = policy.get("allow_implicit_invocation", True)
+        if not isinstance(implicit, bool):
+            raise ValueError("allow_implicit_invocation must be a boolean")
     return Skill(directory, " ".join(description.split()), implicit)
+
+
+def instructions(directory, path="SKILL.md"):
+    with _file(directory, path).open("rb") as stream:
+        if path == "SKILL.md":
+            _front_matter(stream)
+        data = stream.read(MAX_TEXT + 1)
+    if len(data) > MAX_TEXT or b"\x00" in data:
+        raise ValueError("Skill files must be UTF-8 text up to 64 KB")
+    text = data.decode("utf-8-sig")
+    if path == "SKILL.md" and not text.strip():
+        raise ValueError("Empty Skill instructions")
+    return text
 
 
 class SkillLibrary:
     def __init__(self, workspace, *, auto=True):
         self.auto = auto
-        self.entries = {}
-        self.errors = []
-        for scope, base in (("workspace", Path(workspace).resolve()), ("global", Path.home())):
+        self.workspace = Path(workspace).resolve()
+        self.refresh()
+
+    def refresh(self):
+        entries = {}
+        errors = []
+        for name in BUILTINS:
+            entries[f"system:{name}"] = metadata(SYSTEM / name)
+        for scope, base in (("workspace", self.workspace), ("global", Path.home())):
             root = base / ".agents" / "skills"
             try:
                 if not root.is_dir() or root.resolve() != root:
                     continue
                 directories = sorted(root.iterdir())
             except (OSError, RuntimeError):
-                self.errors.append(str(root))
+                errors.append(str(root))
                 continue
             for directory in directories:
                 name = directory.name
@@ -97,9 +121,11 @@ class SkillLibrary:
                     continue
                 try:
                     if directory.is_dir():
-                        self.entries[f"{scope}:{name}"] = _metadata(directory)
+                        entries[f"{scope}:{name}"] = metadata(directory)
                 except (OSError, RuntimeError, ValueError):
-                    self.errors.append(f"{scope}:{name}")
+                    errors.append(f"{scope}:{name}")
+
+        self.entries, self.errors = entries, errors
 
     def list(self, scope=None):
         seen = set()
@@ -113,6 +139,8 @@ class SkillLibrary:
     def key(self, name):
         if ":" in name:
             return name
+        if name in BUILTINS:
+            return f"system:{name}"
         return f"workspace:{name}" if f"workspace:{name}" in self.entries else f"global:{name}"
 
     def mentions(self, prompt):
@@ -148,15 +176,12 @@ class SkillLibrary:
             raise ValueError("Skill unavailable for this task")
         if path != "SKILL.md" and path.split("/")[0] not in {"references", "scripts", "assets"}:
             raise ValueError("Expected SKILL.md or a resource under references/, scripts/ or assets/")
-        with _file(skill.directory, path).open("rb") as stream:
-            if path == "SKILL.md":
-                _front_matter(stream)
-            data = stream.read(MAX_TEXT + 1)
-        if len(data) > MAX_TEXT or b"\x00" in data:
-            raise ValueError("Skill files must be UTF-8 text up to 64 KB")
-        text = data.decode("utf-8-sig")
-        if offset > len(text) or (path == "SKILL.md" and not text.strip()):
+        text = instructions(skill.directory, path)
+        if offset > len(text):
             raise ValueError("Invalid offset or empty Skill instructions")
         end = min(offset + 8000, len(text))
-        return {"ok": True, "name": key, "directory": str(skill.directory), "path": path,
-                "content": text[offset:end], "next_offset": end, "truncated": end < len(text)}
+        result = {"ok": True, "name": key, "directory": str(skill.directory), "path": path,
+                  "content": text[offset:end], "next_offset": end, "truncated": end < len(text)}
+        if key.startswith("system:"):
+            result["skill_command"] = [sys.executable, str(SYSTEM.parent / "skill_admin.py")]
+        return result

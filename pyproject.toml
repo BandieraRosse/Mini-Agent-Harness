@@ -20,4 +20,4 @@ miniagent = "miniagent.cli:main"
 packages = ["miniagent"]
 
 [tool.setuptools.package-data]
-miniagent = ["instructions.md"]
+miniagent = ["instructions.md", "system_skills/*/SKILL.md"]

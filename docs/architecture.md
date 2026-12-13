@@ -18,7 +18,8 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 | `miniagent/config.py` | provider/model/endpoint 校验、用户配置和独立密钥文件 |
 | `miniagent/settings.py` | API 来源选择、OpenAI 兼容 API 地址和密钥保存选择 |
 | `miniagent/api.py` | 标准库 HTTP、SSE 组装、重试和协议完整性 |
-| `miniagent/skills.py` | 本地 Skill 发现、调用策略和按需读取 |
+| `miniagent/skills.py` | 系统、工作区和个人 Skill 发现、调用策略和按需读取 |
+| `miniagent/skill_admin.py`、`system_skills/` | 创建、校验和安装命令及内置 Skill 指令 |
 | `miniagent/context.py`、`instructions.md` | 运行环境和项目指令 |
 | `miniagent/core.py` | 多轮执行、完成门槛、只读并行调度、上下文压缩 |
 | `miniagent/messages.py`、`budget.py` | 消息阶段与展示、256k 预算和结果分页 |
@@ -34,7 +35,9 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 
 ## Skill 加载
 
-[Agent Skills](usage.md#agent-skills) 只读发现两级目录。启动时读取 YAML 头与可选策略，自动目录按名称和描述估算约 8000 字符，超出部分仍可显式指定。任务开头及追加输入开头的 `$名称` 记录在当前回合，暂停和恢复保留选择，新任务重新选择。目录作为独立系统消息计入请求预算。模型通过 `read_skill` 按需获取正文和引用文本，历史沿用普通工具归档、压缩与恢复。脚本仍须通过现有命令审批流程。
+[Agent Skills](usage.md#agent-skills) 按内置、工作区、个人的顺序发现。启动时、交互任务完成后和输入 `/skills` 时读取 YAML 头与可选策略，自动目录按名称和描述估算约 8000 字符，超出部分仍可显式指定。任务开头及追加输入开头的 `$名称` 记录在当前回合，暂停和恢复保留选择，新任务重新选择。目录作为独立系统消息计入请求预算。模型通过 `read_skill` 按需获取正文和引用文本，历史沿用普通工具归档、压缩与恢复。脚本仍须通过现有命令审批流程。
+
+内置工作流参考本地 Codex 的 `codex-rs/skills/src/assets/samples/`。两份 `SKILL.md` 随包只读分发，启动时无需向用户目录写入文件。读取内置 Skill 时同时返回当前解释器和管理脚本的绝对路径，避免命令行 PATH 指向另一版本。管理命令与模型工具分开，模型通过现有 `run_command` 调用，沿用只读、逐次审批和信任模式。安装先在目标目录旁暂存并验证，更新时保留旧目录，切换失败则尝试回滚。
 
 YAML 头解析、终端补全、依赖打包和相关测试改编自 [ILsoMachine 的 Mini-Agent-Harness 分支](https://github.com/ILsoMachine/Mini-Agent-Harness/tree/824cb32728682222d1bd9d83f744df968a5c697d)。主线采用模型选择和按回合管理的显式调用，不使用短语匹配。
 

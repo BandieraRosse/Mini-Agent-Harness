@@ -75,7 +75,31 @@ API key 隐藏输入后可选「保存到用户目录」或「仅本次运行使
 
 ## Agent Skills
 
-把可信的 Skill 目录放在工作区的 `.agents/skills/` 或个人的 `~/.agents/skills/`。启动时扫描两处的直接子目录，修改元数据后重启。个人目录可能与其他 Agent 共享。示例文件 `.agents/skills/review-notes/SKILL.md` 如下。
+内置两个系统 Skill。可在交互中直接输入以下任务，也可以用自然语言描述需求，让模型根据目录选择。
+
+```text
+$skill-creator 创建 review-notes，检查会议纪要中的负责人和截止日期
+$skill-installer 从 ./shared/review-notes 安装到当前项目
+```
+
+两行示例是创建和安装同名 Skill 的两种独立用法。模型调用管理脚本时沿用命令审批，`--read-only` 下无法执行。自行在终端运行以下命令无需模型和密钥。
+
+```bash
+miniagent skill create review-notes --description "检查会议决定的负责人和日期" --body "逐条引用决定，列出缺失的负责人或日期。"
+miniagent skill validate .agents/skills/review-notes
+miniagent skill install ./shared/another-skill
+miniagent skill install ./shared/another-skill --update
+miniagent skill install https://github.com/openai/skills/tree/main/skills/.curated/pdf
+```
+
+- 创建和安装默认写入当前工作区。命令末尾可加 `-C 项目目录` 或 `--global` 指定个人目录。validate 接收 Skill 目录，检查名称、描述、YAML、调用策略和非空 UTF-8 正文。校验通过不代表脚本可信或依赖已安装。
+- 只安装可信来源。GitHub 支持公开的 `https://github.com/OWNER/REPO/tree/REF/PATH`，REF 使用不含斜杠的分支、标签或提交号，固定版本建议用提交号。仓库压缩包上限 32 MiB，单个 Skill 最多 512 个文件、合计 16 MiB。安装器只复制所选目录，拒绝链接和隐藏资源，忽略本地 Git 元数据、Python 缓存及旧来源记录，不执行附带脚本。
+- 同名安装默认失败。显式 `--update` 要求现有 `.miniagent-source` 匹配原本地目录的绝对路径摘要或原 GitHub 仓库及子目录，可更换 REF。来源匹配不验证作者身份。更新替换整个目录，旧版保存在同级 `.backup-*/名称`，命令会打印位置。手工创建的 Skill 直接编辑并重新校验。
+- `skill-creator`、`skill-installer` 两个短名称优先使用内置版本，可用 `$system:skill-creator` 指定。工作区和个人已有同名项仍可用完整来源名称访问。
+
+### 手动编写与调用
+
+把可信的 Skill 目录放在工作区的 `.agents/skills/` 或个人的 `~/.agents/skills/`。启动和交互任务完成后扫描两处的直接子目录。外部修改后可输入 `/skills` 刷新，无需重启。个人目录可能与其他 Agent 共享。示例文件 `.agents/skills/review-notes/SKILL.md` 如下。
 
 ```markdown
 ---
@@ -86,7 +110,7 @@ description: 检查会议纪要中每项决定的负责人和截止日期。
 逐项列出缺少负责人或日期的决定，并引用对应段落。
 ```
 
-名称须与目录名一致，使用小写英文字母、数字和分段连字符。运行 `miniagent --list-skills` 无需密钥。交互中输入 `/skills` 查看来源。任务开头可以连续指定多个名称，默认工作区同名项优先。也可用 `$global:review-notes` 或 `$workspace:review-notes` 指定来源。
+名称须与目录名一致，使用小写英文字母、数字和分段连字符。运行 `miniagent --list-skills` 无需密钥。交互中输入 `/skills` 查看来源。任务开头可以连续指定多个名称，除内置名称外，默认工作区同名项优先。也可用 `$global:review-notes` 或 `$workspace:review-notes` 指定来源。
 
 ```bash
 miniagent -C . --read-only -p '$review-notes 检查 notes.md'

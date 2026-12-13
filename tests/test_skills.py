@@ -1,4 +1,7 @@
 import json
+import os
+import shlex
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -60,7 +63,7 @@ class SkillTests(unittest.TestCase):
         self.skill("demo", implicit=False)
         self.skill("demo", base=self.home, body="global version")
         tools = self.registry()
-        self.assertNotIn("read_skill", str(tools.schemas))
+        self.assertNotIn("demo", tools.skill_catalog())
         self.assertFalse(tools.execute("read_skill", {"name": "demo"})["ok"])
         client = ScriptedClient([completion(), completion()])
         agent = Agent(client, self.session, tools, [], self.ui)
@@ -68,8 +71,35 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(self.session.data["active_turn"]["skills"], ["workspace:demo", "global:demo"])
         self.assertEqual(tools.execute("read_skill", {"name": "global:demo"})["content"], "global version")
         self.assertTrue(agent.run("explain demo"))
-        self.assertNotIn("read_skill", str(client.requests[-1]["tools"]))
+        self.assertNotIn("demo", tools.skill_catalog())
         self.assertFalse(tools.execute("read_skill", {"name": "demo"})["ok"])
+
+    def test_system_installer_uses_normal_shell_approval(self):
+        source = self.skill("demo", base=self.root / "catalog")
+        approve = Mock(side_effect=[False, True])
+        manager = ProcessManager(self.root, approve, Redactor())
+        self.addCleanup(manager.close)
+        library = SkillLibrary(self.root, auto=False)
+        tools = ToolRegistry(self.root, manager, approve, Redactor(), skills=library)
+        read = call("read", '{"name":"system:skill-installer"}', "read_skill")
+        client = ScriptedClient([completion(None, [read]), completion()])
+        agent = Agent(client, self.session, tools, [], self.ui)
+        self.assertTrue(agent.run("$skill-installer install demo"))
+        result = json.loads(client.requests[-1]["messages"][-1]["content"])
+        args = [*result["skill_command"], "install", str(source)]
+        if os.name != "nt":
+            command = shlex.join(args)
+        elif Path(manager.shell).stem.lower() in {"pwsh", "powershell"}:
+            command = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+        else:
+            command = subprocess.list2cmdline(args)
+        target = self.root / ".agents/skills/demo/SKILL.md"
+        self.assertFalse(tools.execute("run_command", {"command": command})["ok"])
+        self.assertFalse(target.exists())
+        self.assertTrue(tools.execute("run_command", {"command": command})["ok"])
+        self.assertEqual(approve.call_count, 2)
+        library.refresh()
+        self.assertEqual(library.read(["workspace:demo"], "demo", "SKILL.md", 0)["content"], "Private instructions")
 
     def test_paused_task_retains_explicit_selection(self):
         self.skill("review")

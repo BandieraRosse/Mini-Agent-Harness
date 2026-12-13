@@ -32,7 +32,7 @@ COMMANDS = (
     Command("status", "查看模型、权限和会话状态"),
     Command("model", "查看或切换模型", "[名称]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
-    Command("skills", "列出可用 Skill 和来源"),
+    Command("skills", "刷新并列出可用 Skill 和来源"),
     Command("stats", "查看会话工具用量和失败次数", "[工具名]"),
     Command("continue", "恢复等待结果、中断或达到轮次上限的任务"),
     Command("cancel", "停止指定的后台任务", "JOB_ID"),
@@ -81,7 +81,7 @@ class SlashCompleter(Completer):
     def _complete_skill(self, token):
         if self.skill_choices is None or any(char.isspace() for char in token):
             return
-        labels = {"global": "全局", "workspace": "工作区"}
+        labels = {"global": "全局", "workspace": "工作区", "system": "内置"}
         scope, separator, prefix = token.partition(":")
         if not separator:
             scope, prefix = None, token

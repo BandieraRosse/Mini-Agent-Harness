@@ -9,7 +9,7 @@ python -m pip install -e .
 python agent.py
 ```
 
-输入 `/skills` 列出 [Agent Skills](usage.md#agent-skills)。增强终端在任务开头输入 `$`、`$global:` 或 `$workspace:` 后可按 Tab 补全。
+输入 `/skills` 刷新并列出 [Agent Skills](usage.md#agent-skills)。增强终端在任务开头输入 `$`、`$system:`、`$global:` 或 `$workspace:` 后可按 Tab 补全。
 
 ## 回复样式与工具记录
 

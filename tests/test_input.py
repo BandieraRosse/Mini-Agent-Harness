@@ -98,6 +98,8 @@ class EnhancedInputTests(unittest.TestCase):
         def choices(text):
             return self.choices(text, skill_choices=library.list)
 
+        builtin, = choices("$system:skill-c")
+        self.assertEqual(builtin.text, "system:skill-creator")
         bare, = choices("$doc")
         self.assertEqual(bare.text, "document-review")
         self.assertIn("工作区", bare.display_meta_text)

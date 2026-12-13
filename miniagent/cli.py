@@ -31,7 +31,8 @@ def positive_int(value):
 
 
 def parser():
-    result = argparse.ArgumentParser(description="MiniAgent: lightweight terminal coding assistant")
+    result = argparse.ArgumentParser(description="MiniAgent: lightweight terminal coding assistant",
+                                     epilog="Manage local Skills: miniagent skill --help")
     result.add_argument("task", nargs="?", help="Run one task and exit")
     result.add_argument("-p", "--prompt", help="Run one task and exit (alternative to positional task)")
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
@@ -65,6 +66,9 @@ def main(argv=None):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="replace")
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments[:1] == ["skill"] and len(arguments) > 1:
+        from .skill_admin import main as skill_main
+        return skill_main(arguments[1:])
     if arguments and arguments[0] in {"login", "logout", "login-status"}:
         parser().error("ChatGPT login has been removed; use --provider openai --base-url URL and configure an API key")
     argparser = parser()
@@ -86,7 +90,7 @@ def main(argv=None):
         skills = SkillLibrary(workspace, auto=not args.no_auto_skills)
 
         def show_skills():
-            for scope in ("workspace", "global"):
+            for scope in ("system", "workspace", "global"):
                 for name, description, implicit, source in skills.list(scope):
                     flag = "" if implicit and skills.auto else " [仅显式]"
                     ui.print(f"${source}:{name}{flag}  {description}")
@@ -218,6 +222,9 @@ def main(argv=None):
                     parts = prompt.split(maxsplit=1)
                     command, argument = parts[0], parts[1].strip() if len(parts) == 2 else ""
                     if command == "/skills":
+                        skills.refresh()
+                        for entry in skills.errors:
+                            ui.notice(f"跳过无法读取或格式无效的 Skill {entry}")
                         show_skills()
                         continue
                     if command in {"/exit", "/quit"}:
@@ -232,6 +239,7 @@ def main(argv=None):
                         connect()
                         ui.run_action(lambda: agent.run(interactive=ui.tty), client=client,
                                       processes=processes, allow_input=True)
+                        skills.refresh()
                         continue
                     if command == "/cancel":
                         if not argument or len(argument.split()) != 1:
@@ -370,6 +378,7 @@ def main(argv=None):
                 connect()
                 ui.run_action(lambda: agent.run(prompt, interactive=ui.tty), client=client,
                               processes=processes, allow_input=True)
+                skills.refresh()
             except KeyboardInterrupt:
                 ui.end_stream()
                 processes.cancel_all()

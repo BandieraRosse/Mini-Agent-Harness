@@ -1,5 +1,9 @@
 # 版本记录
 
+## 未发布
+
+- 内置 `skill-creator` 和 `skill-installer`。用 `miniagent skill` 子命令创建、校验、安装和更新 Skill，支持本地目录和公开 GitHub 子目录。交互任务结束后刷新列表，也可输入 `/skills` 刷新。
+
 ## 0.3.17
 
 - 支持从项目和用户目录发现本地 Agent Skills，通过 `/skills` 查看、`$` 指定或由模型按需读取。
