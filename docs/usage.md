@@ -168,6 +168,8 @@ Ctrl+C 中断当前模型生成或命令执行，回到可继续输入的状态�
 默认 token 模式的手动和自动压缩会在工作区 `.miniagent/logs/compact.log` 留下诊断。每行一个 JSON 对象，最新在前，所有会话共用最近 200 条。可直接让 MiniAgent “读取 .miniagent/logs/compact.log 前 5 行，分析最近的压缩回退和估算偏差”。读取结果会作为工具输出发送给模型。使用 `--no-save` 时不写日志，旧字符模式不记录。日志写入失败或锁被占用时跳过该次记录。
 
 - `status` 的 `success`、`fallback`、`aborted` 分别代表压缩成功、使用本地策略和未正常完成。排查时结合会话 ID、模型、耗时、`reason` 或 `error` 查看。
+- `summary_chars` 为初次摘要长度，超过 4,000 字符会记录提醒。超过 6,000 字符时只精简摘要一次，另记 `retry_usage`、`retry_chars`。可用 `keep_requested`、`keep_invalid`、`keep_retained` 查看请求、无效和最终留在上下文的 ID 数。
+- `estimate_ratio` 是服务端输入量除以原始估算量，`guard_estimate` 是窗口检查采用的估算量。
 - `before` 和 `after` 是常规请求的估算量。比较压缩请求本身时，用 `request_estimate` 对照同条记录中服务端返回的 `usage.prompt`。未收到用量时无法计算偏差。`user_tokens` 只估算可见用户正文。
 - 日志不记录用户原文、摘要正文、工具参数、请求头或服务端错误正文。完整会话文件仍受文件工具保护。
 
@@ -193,7 +195,7 @@ miniagent -C /path/to/project --resume SESSION_ID --no-save
 
 达到 40 轮限制后可继续输入，或启动时设置 `--max-rounds`。上下文窗口默认 256,000 token，可用 `--context-tokens` 设置，最少 16,384。旧 `--context-chars` 是显式字符预算覆盖，仅用于兼容。
 
-每次模型请求前按统一窗口检查固定指令、活跃消息和工具定义，预留输出额度与 4,096 token 余量。采用估算值，并非具体模型的精确分词；`/model` 不会自动改变窗口。默认在窗口用满前预留 20k，使用一次模型请求提交摘要和保留策略；也可用 `/compact` 手动触发。详细机制见 [架构](architecture.md#压缩)。
+每次模型请求前按统一窗口检查固定指令、活跃消息和工具定义，预留输出额度与 4,096 token 余量。采用估算值，并非具体模型的精确分词；`/model` 不会自动改变窗口。默认在窗口用满前预留 20k，通常用一次模型请求提交摘要和保留策略；也可用 `/compact` 手动触发。详细机制见 [架构](architecture.md#压缩)。
 
 修改失败时，错误会显示并交回模型。文本或补丁上下文不匹配时需要重读文件；重复匹配需要提供唯一上下文。长命令日志默认在运行中展示最新输出，结束后展示首尾。模型可按需分页读取保留的日志。工具细节见 [tools.md](tools.md)。
 

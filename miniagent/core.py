@@ -7,14 +7,15 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from . import images
-from .compaction import Budgets, TOOL, CompactionError, check_view, excerpt, failure_details, failure_message
-from .compaction import history_index, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, tool_receipt, validated
+from .compaction import Budgets, compact_tool, CompactionError, check_view, excerpt, failure_details, failure_message
+from .compaction import history_index, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, validated
+from .compaction import compact_observation, shorten_memory, timed_request
 from .compact_display import CompactRecord
 from .api import APIError
 from .tool_errors import tool_failure
 from .messages import classify, unapplied_marker
 from .reply import ReplyDisplay, discard_reply
-from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result, request_size, tool_statistics, usage_counts
+from .budget import CONTEXT_TOKENS, PromptCalibration, estimate_tokens, model_observation, preview_result, request_size, tool_statistics, usage_counts
 from .prompts import instruction
 
 
@@ -31,6 +32,7 @@ class Agent:
         self.client, self.session, self.tools = client, session, tools
         self.fixed, self.ui = fixed, ui
         self.max_rounds, self.context_chars = max_rounds, context_chars
+        self.calibration = PromptCalibration()
         self.compaction_budgets = Budgets()
         self.context_tokens = context_tokens
         self.phase_diagnostics = phase_diagnostics
@@ -48,8 +50,7 @@ class Agent:
         return len(json.dumps(value, ensure_ascii=False)) if self.context_chars is not None else estimate_tokens(value)
 
     def context_usage(self):
-        size = request_size(self.request_messages(fit=False), self.tools.schemas, self.client.config)
-        return size + images.reserve(self.session), self.context_tokens
+        return self._request_size(self.request_messages(fit=False), tokens=True), self.context_tokens
 
     def compaction_threshold(self):
         b = self.compaction_budgets
@@ -75,8 +76,10 @@ class Agent:
                     cap = old_limit if cap is None else min(cap, old_limit)
                 yield preview_result(projected, cap) if cap is not None else projected
 
-    def _request_size(self, messages):
-        size = request_size(messages, self.tools.schemas, self.client.config, chars=self.context_chars is not None)
+    def _request_size(self, messages, *, tokens=False):
+        size = request_size(messages, self.tools.schemas, self.client.config, chars=not tokens and self.context_chars is not None)
+        if self.context_chars is None and not images.reserve(self.session):
+            size = self.calibration.adjust(size, messages, self.client.config)
         return size + images.reserve(self.session)
 
     def _preview_count(self, until, start):
@@ -150,56 +153,45 @@ class Agent:
         request = [*prefix, {"role": "user", "content": compact_prompt(b) + index}]
         self.ui.compaction(report, index=session.redact.value(rows), index_tokens=estimate_tokens(index),
                            details={i: session.redact(text) for i, text in (details or {}).items()})
-        estimate = request_size(request, [TOOL], self.client.config)
+        tool = compact_tool(b)
+        estimate = request_size(request, [tool], self.client.config)
         report.diagnostics.update(request_estimate=estimate, index_tokens=estimate_tokens(index))
-        if estimate + b.output + b.margin > self.context_tokens:
+        guarded = self.calibration.adjust(estimate, prefix, self.client.config)
+        report.diagnostics["guard_estimate"] = guarded
+        if guarded + b.output + b.margin > self.context_tokens:
             raise CompactionError("压缩请求超过窗口")
-        finished = threading.Event()
-
-        def report_wait():
-            while not finished.wait(1):
-                self.ui.compaction(report, elapsed=time.monotonic() - started)
-
-        timer = threading.Thread(target=report_wait, daemon=True)
-        timer.start()
-        try:
-            response = self.client.complete(request, tools=[TOOL], stream=False, compaction_limit=b.output)
-        finally:
-            finished.set()
-            timer.join()
+        response = timed_request(self.ui, report, started, lambda: self.client.complete(
+            request, tools=[tool], stream=False, compaction_limit=b.output))
         usage = response.get("usage") or {}
+        if actual := usage_counts(usage)["prompt"]:
+            report.diagnostics["estimate_ratio"] = round(actual / estimate, 4)
         report.diagnostics["usage"] = usage_counts(usage)
         self.session.record_usage(usage, compact=True, manual=report.manual)
         self.ui.compaction(report, usage=usage)
         return response
 
-    def _compact_strategy(self, report, response, refs, sizes, discarded):
+    def _compact_strategy(self, report, memory, users, keep, sizes):
         b = self.compaction_budgets
         session = self.session
         raw = session.messages
-        memory, user_items, keep_items = parse_strategy(response, b)
-        report.diagnostics["summary_chars"] = len(memory)
-        users = validated(user_items, raw, refs, True, b.user_review, discarded)
-        keep = validated(keep_items, raw, refs, False, b.user_review, discarded)
+        log = report.diagnostics
+        log.update(summary_chars=len(memory), retry_count=0, summary_over_soft_limit=len(memory) > b.summary_chars)
+        if len(memory) > b.summary_chars:
+            log.setdefault("warnings", []).append("summary_over_soft_limit")
+        if len(memory) > b.summary_hard_chars:
+            self.ui.check_cancelled()
+            memory = shorten_memory(self.client, session, report, memory, b)
+            log["retry_chars"] = len(memory)
+        if not memory:
+            raise CompactionError("压缩摘要缺失、为空或类型错误")
+        if len(memory) > b.summary_hard_chars:
+            raise CompactionError(f"精简后摘要仍超限（{len(memory)} 字符 > {b.summary_hard_chars} 字符）")
+        log["summary_estimate"] = estimate_tokens(memory)
         summary = session.redact(f"[Working memory through archive ID {len(raw)}. The handoff is complete. "
                                  "Continue the original user task.]\n" + memory)
         selections = [(i, ranges, sizes[i]) for i, ranges in {**users, **keep}.items()]
         self.ui.compaction(report, memory=session.redact(memory), selections=selections)
-        return users, keep, summary
-
-    def _compact_observation(self, sizes, recent_limit):
-        session = self.session
-        raw = session.messages
-        observation = session.data.get("context_observation", "") if len(raw) == session.data["context_start"] else ""
-        if raw and raw[-1]["role"] == "tool" and len(raw) in sizes:
-            start = len(raw) - 1
-            while start > 0 and raw[start]["role"] == "tool":
-                start -= 1
-            entries = list(range(start + 1, len(raw) + 1))
-            if all(i in sizes for i in entries) and sum(sizes[i] for i in entries) > recent_limit:
-                observation = tool_receipt(raw, start)
-
-        return observation
+        return summary
 
     def _compact_tokens(self, report, started, prefix):
         b = self.compaction_budgets
@@ -214,8 +206,13 @@ class Agent:
         response = {}
         try:
             response = self._compact_request(report, started, prefix, refs, sizes)
-            users, keep, summary = self._compact_strategy(report, response, refs, sizes, discarded)
+            memory, user_items, keep_items = parse_strategy(response, report.diagnostics)
+            keep = validated(keep_items, raw, refs, False, b.user_review, discarded)
+            report.diagnostics.update(keep_requested=len(keep_items), keep_invalid=len(keep_items)-len(keep))
+            users = validated(user_items, raw, refs, True, b.user_review, discarded)
+            summary = self._compact_strategy(report, memory, users, keep, sizes)
         except (APIError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
+            users = {}  # No user text may be dropped without a replacement summary.
             failure = failure_details(error, report.before, response)
             report.diagnostics["reason"] = failure["reason"]
             self.ui.compaction(report, fallback=session.redact(str(error) or type(error).__name__))
@@ -223,7 +220,7 @@ class Agent:
 
         failed = failure is not None
         recent_limit = b.fallback if failed else b.recent
-        observation = self._compact_observation(sizes, recent_limit)
+        observation = compact_observation(session, sizes, recent_limit)
 
         def size(view):
             messages = [excerpt(raw[i-1], view[i]) for i in sorted(view)]
@@ -235,15 +232,15 @@ class Agent:
                 messages.insert(0, session.memory_message(summary))
             return self._request_size(self.request_messages(messages, fit=False))
 
-        view, sources = rebuild(raw, refs, keep, users, recent_limit, b,
+        view, sources = rebuild(raw, refs, keep, users, failed, b,
                                 lambda v: size(v) <= min(b.target, self.input_budget), discarded)
+        report.diagnostics["keep_retained"] = len(keep.keys() & view.keys())
         after = size(view)
         if after > min(b.emergency, self.input_budget):
             raise ValueError(f"受保护上下文 {after} tokens 超过可用预算；已暂停并保留旧上下文")
         check_view(raw, list(view.items()), len(raw))
         self._save_context(context_refs=list(view.items()), context_tool_lines=True, context_failure=failed,
-                           compaction_failure=failure,
-                           context_observation=observation, summary=summary,
+                           compaction_failure=failure, context_observation=observation, summary=summary,
                            context_start=len(raw), context_preview_until=len(raw))
         report.diagnostics.update(status="fallback" if failed else "success", after=after, archived=len(refs)-len(view))
         retained_sizes = history_sizes(raw, view)
@@ -551,6 +548,8 @@ class Agent:
             raise ValueError("图片超过当前任务预算，请减少图片数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
         response = self.client.complete(request, self.tools.schemas, **callbacks)
+        if request is messages:
+            self.calibration.observe(messages, self.tools.schemas, self.client.config, response.get("usage"))
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
         message, calls, final, ids = self._validate_reply(response["choices"][0])

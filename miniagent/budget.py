@@ -229,3 +229,45 @@ def tool_statistics(messages):
                 call["repeat"] = key in seen
                 seen.add(key)
     return calls
+
+
+class PromptCalibration:
+    """Adjust only an unchanged text prefix measured by this client's last request."""
+    def __init__(self):
+        self.samples = 0
+
+    @staticmethod
+    def _key(config):
+        return tuple(getattr(config, k, None) for k in ("provider", "base_url", "model", "uses_responses"))
+
+    @staticmethod
+    def _digest(messages):
+        import hashlib
+        return hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode()).digest()
+
+    def observe(self, messages, schemas, config, usage):
+        actual = usage_counts(usage)["prompt"]
+        if not actual:
+            return
+        total = request_size(messages, schemas, config)
+        if total < 4096:
+            return
+        ratio = actual / total
+        if self.samples and self.key == self._key(config):
+            self.ema = 0.8 * self.ema + 0.2 * ratio
+        else:
+            self.samples, self.ema = 0, ratio
+        self.samples += 1
+        self.key = self._key(config)
+        self.count, self.digest = len(messages), self._digest(messages)
+        self.prefix = request_size(messages, [], config)
+        # Charge the entire previous prompt (including tools) against the prefix.
+        self.measured = max(actual, math.ceil(total * self.ema))
+
+    def adjust(self, size, messages, config):
+        if self.samples < 3 or self.key != self._key(config) or len(messages) < self.count:
+            return size
+        if self.digest != self._digest(messages[:self.count]):
+            return size
+        # Keep 15% headroom and never discount more than half the prefix.
+        return size - self.prefix + max(self.prefix // 2, math.ceil(self.measured * 1.15))

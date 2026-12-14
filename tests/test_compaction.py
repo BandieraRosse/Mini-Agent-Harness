@@ -14,6 +14,56 @@ from miniagent.budget import estimate_tokens
 
 
 class CompressionTests(unittest.TestCase):
+    def test_retry_only_sends_summary_and_keeps_first_selections(self):
+        from dataclasses import replace
+        self.agent.compaction_budgets = replace(self.agent.compaction_budgets, recent=0)
+        self.raw.extend([dict(role="user", content="private original"), dict(role="assistant", content="decision")])
+        self.reply(summary="中"*6001, keep=[dict(id=2)])
+        first = self.client.complete.return_value
+        self.reply(summary="short")
+        self.client.complete.side_effect = [first, self.client.complete.return_value]
+        self.agent.compact(True)
+        self.assertEqual(self.client.complete.call_count, 2)
+        self.assertNotIn("private original", str(self.client.complete.call_args))
+        self.assertTrue(self.session.data["summary"].endswith("short"))
+        self.assertEqual(self.session.active_refs(), {1: None, 2: None})
+
+    def test_fallback_skips_large_group_and_keeps_user(self):
+        self.raw.extend([dict(role="user", content="字"*1200), dict(role="assistant", content="decision")])
+        self.command("x"*30000)
+        self.reply(summary="", users=[dict(id=1, ranges=[])])
+        self.agent.compact(True)
+        self.assertTrue(self.session.data["context_failure"])
+        self.assertEqual(self.session.active_refs(), {1: None, 2: None})
+        self.assertIn("already ran", self.session.data["context_observation"])
+
+    def test_soft_limit_log_and_independent_selections(self):
+        self.raw.append(dict(role="user", content="字"*1200))
+        self.reply(summary="中"*4634, keep=[dict(id=99)], users="bad")
+        self.agent.compact(True)
+        self.client.complete.assert_called_once()
+        log = json.loads((self.session.workspace / ".miniagent/logs/compact.log").read_text(encoding="utf-8"))
+        self.assertEqual(log["status"], "success")
+        self.assertEqual(log["keep_invalid"], 1)
+        self.assertTrue(log["summary_over_soft_limit"])
+        self.assertIn("invalid_compress_users", log["warnings"])
+        self.assertEqual(self.session.active_refs(), {1: None})
+
+    def test_calibration_only_discounts_measured_prefix(self):
+        c = self.agent.calibration
+        config = self.client.config
+        messages = [dict(role="user", content="中"*10000)]
+        for _ in range(2):
+            c.observe(messages, [], config, {"prompt_tokens": 4400})
+        self.assertEqual(c.adjust(12000, messages, config), 12000)
+        c.observe(messages, [], config, {"prompt_tokens": 4400})
+        adjusted = c.adjust(12000, messages, config)
+        self.assertTrue(7000 < adjusted < 8000)
+        self.assertEqual(c.adjust(13000, messages + [{}], config), adjusted+1000)
+        self.assertEqual(c.adjust(12000, [{}], config), 12000)
+        config.model = "other"
+        self.assertEqual(c.adjust(12000, messages, config), 12000)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -154,7 +204,7 @@ class CompressionTests(unittest.TestCase):
 
     def test_compact_log_records_attempts_without_payloads(self):
         from miniagent.budget import request_size
-        from miniagent.compaction import TOOL
+        from miniagent.compaction import compact_tool
         path = self.session.workspace / ".miniagent/logs/compact.log"
         self.raw.append(dict(role="user", content="private user data"))
         self.reply(summary="private summary")
@@ -170,7 +220,7 @@ class CompressionTests(unittest.TestCase):
         self.assertEqual(failed["reason"], "TimeoutError")
         self.assertEqual(success["status"], "success")
         self.assertEqual(success["usage"]["prompt"], 1234)
-        self.assertEqual(success["request_estimate"], request_size(request, [TOOL], self.client.config))
+        self.assertEqual(success["request_estimate"], request_size(request, [compact_tool(self.agent.compaction_budgets)], self.client.config))
         self.assertEqual(success["summary_chars"], 15)
         self.session.enabled = False
         self.agent.compact(True)
@@ -196,7 +246,8 @@ class CompressionTests(unittest.TestCase):
     def test_summary_characters_and_empty_selections(self):
         self.raw.append(dict(role="user", content="保留原文"))
         for length, extra in ((2667, {}), (3000, {"keep": None, "compress_users": {}}),
-                              (4000, {"keep": [], "compress_users": None})):
+                              (4000, {"keep": [], "compress_users": None}), (4001, {}),
+                              (4634, {"keep": "bad", "compress_users": 7}), (6000, {})):
             memory = "中" * length
             self.reply()
             function = self.client.complete.return_value["choices"][0]["message"]["tool_calls"][0]["function"]
@@ -205,18 +256,18 @@ class CompressionTests(unittest.TestCase):
             self.assertFalse(self.session.data["context_failure"])
             self.assertTrue(self.session.data["summary"].endswith(memory))
             self.assertEqual(self.session.active_messages()[-1], self.raw[0])
-        self.assertIn("最多 4000 字符", self.client.complete.call_args.args[0][-1]["content"])
+        self.assertIn("建议不超过 4000 字符", self.client.complete.call_args.args[0][-1]["content"])
 
     def test_failure_checkpoint_only_records_current_usage_and_safe_reason(self):
         self.raw.append(dict(role="user", content="keep me"))
         for _ in range(2):
-            self.reply(summary="密" * 4001)
+            self.reply(summary="密" * 6001)
             self.client.complete.return_value["usage"] = {"output_tokens": 3198}
             self.agent.compact(True)
         restored = Session(self.session.workspace, "deepseek", "test", save=False).load(self.session.data["id"])
         self.addCleanup(restored.close)
         failure = restored.data["compaction_failure"]
-        self.assertIn("4001 字符", failure["reason"])
+        self.assertIn("6001 字符", failure["reason"])
         self.assertEqual(failure["usage"]["completion"], 3198)
         self.assertNotIn("密", str(restored.data))
         self.client.complete.side_effect = TimeoutError("private response")
@@ -242,7 +293,7 @@ class CompressionTests(unittest.TestCase):
         self.reply(summary="x"*4000)
         self.agent.compact(True)
         self.assertFalse(self.session.data["context_failure"])
-        self.reply(summary="x"*4001)
+        self.reply(summary="x"*6001)
         self.agent.compact(True)
         self.assertTrue(self.session.data["context_failure"])
         self.raw.append(dict(role="user",content="x"*80000))
@@ -276,8 +327,7 @@ class CompressionTests(unittest.TestCase):
         self.reply()
         self.agent.compact(True)
         previous = self.session.data["summary"]
-        for bad in ({"content":"no call"},{"tool_calls":[]},{"tool_calls":[{"function":{
-                "name":"compact_context","arguments":'{"summary":"invalid keep","keep":{"id":1}}'}}]}):
+        for bad in ({"content":"no call"},{"tool_calls":[]}):
             self.client.complete.return_value = {"choices":[{"message":bad}]}
             self.agent.compact(True)
             self.assertTrue(self.session.data["context_failure"])
@@ -313,12 +363,12 @@ class CompressionTests(unittest.TestCase):
         raw = [{"role": "assistant", "content": "x" * n} for n in (9600, 9000, 100, 300, 300)]
         refs = dict.fromkeys(range(1, 6))
         dropped = []
-        view, _ = rebuild(raw, refs, dict.fromkeys([1, 2, 3]), {}, 0,
-                       self.agent.compaction_budgets, lambda _: True, dropped)
+        view, _ = rebuild(raw, refs, dict.fromkeys([1, 2, 3]), {}, False,
+                       replace(self.agent.compaction_budgets, recent=0), lambda _: True, dropped)
         self.assertEqual(list(view), [1])
         # With only one recent slot available in the total, remove the oldest first.
-        view, _ = rebuild(raw, refs, {1: None}, {}, 260,
-                       replace(self.agent.compaction_budgets, keep=6000),
+        view, _ = rebuild(raw, refs, {1: None}, {}, False,
+                       replace(self.agent.compaction_budgets, recent=260, keep=6000),
                        lambda entries: len(entries) <= 1, [])
         self.assertEqual(list(view), [5])
 
