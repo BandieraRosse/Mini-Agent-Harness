@@ -2,6 +2,9 @@
 
 import json
 import math
+import re
+
+_HAN = re.compile(r"[\u4e00-\u9fff]+")
 
 CONTEXT_TOKENS = 256_000
 EDIT_TOOLS = {"create_file", "replace_text", "apply_patch"}
@@ -97,9 +100,14 @@ def model_observation(message, name):
 
 def estimate_tokens(value) -> int:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-    ascii_bytes = len(text.encode("ascii", errors="ignore"))
-    other_bytes = len(text.encode("utf-8")) - ascii_bytes
-    return math.ceil(ascii_bytes / 3 + other_bytes / 2)
+    if text.isascii():
+        return math.ceil(len(text) / 3)
+    # Basic CJK ideographs cost one estimated token instead of 1.5.
+    rest = _HAN.sub("", text)
+    han = len(text) - len(rest)
+    ascii_bytes = len(rest.encode("ascii", errors="ignore"))
+    other_bytes = len(rest.encode("utf-8")) - ascii_bytes
+    return han + math.ceil(ascii_bytes / 3 + other_bytes / 2)
 
 
 def history_tokens(message, name=None):

@@ -9,11 +9,23 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .config import write_private
 from .images import validate_refs
 from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .security import Redactor
 from .tool_errors import tool_failure
+
+
+COMPACT_LOG = Path(".miniagent/logs/compact.log")
+
+
+def safe_compact_log(workspace, path):
+    if path != workspace / COMPACT_LOG or path.resolve() != path:
+        return False
+    if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink():
+        return False
+    return not path.exists() or (path.is_file() and path.stat().st_nlink == 1)
 
 
 def now():
@@ -229,6 +241,27 @@ class Session:
         finally:
             if os.path.exists(name):
                 os.unlink(name)
+
+    def log_compaction(self, report, elapsed):
+        """Keep recent diagnostics separate from conversations and journals."""
+        if not self.enabled:
+            return
+        path = self.workspace / COMPACT_LOG
+        try:
+            with acquire_lock(self.workspace, "compact-log.lock"):
+                if not safe_compact_log(self.workspace, path):
+                    return
+                event = dict(time=now(), session=self.data["id"], model=self.data["model"],
+                             manual=report.manual, before=report.before, seconds=round(elapsed, 3),
+                             **report.diagnostics)
+                line = json.dumps(self.redact.value(event), ensure_ascii=False)
+                previous = []
+                if path.exists() and path.stat().st_size <= 512 * 1024:
+                    previous = path.read_text(encoding="utf-8").splitlines()[:199]
+                write_private(path, "\n".join([line, *previous]) + "\n")
+        except (OSError, ValueError, RuntimeError):
+            # A busy or unavailable diagnostic log must not disrupt a checkpoint.
+            pass
 
     def append(self, message):
         self._ensure_writer()

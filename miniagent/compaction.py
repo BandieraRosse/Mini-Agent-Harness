@@ -5,7 +5,7 @@ from collections import Counter
 
 from .history_preview import description, line_source, message_kind
 from .prompts import instruction
-from .budget import estimate_tokens, history_tokens, model_observation
+from .budget import estimate_tokens, history_tokens, model_observation, usage_counts
 
 
 @dataclass(frozen=True)
@@ -16,8 +16,8 @@ class Budgets:
     user_review: int = 1000
     index: int = 4000
     preview: int = 32
-    summary_target: int = 3000
-    summary: int = 4000
+    summary_target_chars: int = 2400
+    summary_chars: int = 4000
     keep: int = 6000
     item_soft: int = 2000
     recent: int = 4000
@@ -46,6 +46,42 @@ TOOL = {"type": "function", "function": {"name": "compact_context",
 
 def prompt(b):
     return instruction("compact").format(b=b) + "\n"
+
+
+class CompactionError(ValueError):
+    """Local diagnostic safe to persist without model or provider text."""
+
+
+def failure_details(error, before, response):
+    return {
+        "reason": str(error) if isinstance(error, CompactionError) else type(error).__name__,
+        "before": before,
+        "usage": usage_counts(response.get("usage")),
+    }
+
+
+def parse_strategy(response, b):
+    calls = response["choices"][0]["message"].get("tool_calls")
+    if not isinstance(calls, list) or len(calls) != 1 or calls[0]["function"]["name"] != "compact_context":
+        raise CompactionError("需要一次 compact_context 调用")
+    result = json.loads(calls[0]["function"]["arguments"])
+    if not isinstance(result, dict):
+        raise CompactionError("压缩参数应为 JSON 对象")
+    memory = result.get("summary")
+    if not isinstance(memory, str) or not memory.strip():
+        raise CompactionError("压缩摘要缺失、为空或类型错误")
+    if len(memory) > b.summary_chars:
+        raise CompactionError(f"压缩摘要超出上限（{len(memory)} 字符 > {b.summary_chars} 字符）")
+
+    def selection(key):
+        value = result.get(key)
+        if value is None or value == {}:
+            return []
+        if not isinstance(value, list):
+            raise CompactionError(f"压缩参数 {key} 必须为数组")
+        return value
+
+    return memory, selection("compress_users"), selection("keep")
 
 
 def excerpt(message, ranges):
@@ -79,6 +115,18 @@ def history_sizes(raw, refs):
     names = {c["id"]: c["function"]["name"] for i in refs for c in raw[i-1].get("tool_calls", ())}
     return {i: history_tokens(excerpt(raw[i-1], r), names.get(raw[i-1].get("tool_call_id")))
             for i, r in refs.items()}
+
+
+def history_stats(raw, sizes, user_review):
+    stats = {}
+    review = []
+    for i, size in sizes.items():
+        role = raw[i-1]["role"]
+        count, tokens = stats.get(role, (0, 0))
+        stats[role] = count + 1, tokens + size
+        if role == "user" and size > user_review:
+            review.append(i)
+    return stats, review
 
 
 def _message_detail(message, name):
@@ -122,7 +170,11 @@ def history_index(raw, refs, b, *, display=None, sizes=None, details=None):
                          *(base + preview(p, cap) for base, p in rows)])
         if estimate_tokens(index) <= b.index:
             return index
-    raise ValueError("索引元数据超过预算")
+    # Drop padding before giving up on long histories of short messages.
+    index = "\n".join(["ID|TYPE|TOKENS|LINES", *(base.replace(" ", "").rstrip("|") for base, _ in rows)])
+    if estimate_tokens(index) <= b.index:
+        return index
+    raise CompactionError(f"索引元数据超过预算（{len(rows)} 条，预算 {b.index} tokens）")
 
 
 def validated(items, raw, refs, user, review, discarded):
@@ -137,7 +189,7 @@ def validated(items, raw, refs, user, review, discarded):
             continue
         msg = raw[i-1]
         body = line_source(msg)[2]
-        if (msg["role"] == "user") != user or (user and estimate_tokens(body) <= review):
+        if (msg["role"] == "user") != user or (user and history_tokens(excerpt(msg, refs[i])) <= review):
             discarded.append(f"role/threshold {i}")
             continue
         if not user and "ranges" not in item:

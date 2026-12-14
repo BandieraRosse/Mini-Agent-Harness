@@ -438,6 +438,25 @@ class ToolTests(unittest.TestCase):
         self.assertEqual([(row["line"], row["text"]) for row in result["matches"]],
                          [(2, "needle"), (3, "needle")])
 
+    def test_compact_log_explicit_read_and_search_only(self):
+        name = ".miniagent/logs/compact.log"
+        path = self.write(name, "fallback SECRET")
+        self.assertIn("fallback [redacted]", self.call("read_file", path=name)["content"])
+        result = self.call("search_text", path=name, query="fallback")
+        self.assertEqual(result["matches"][0]["text"], "fallback [redacted]")
+        self.assertEqual(self.call("search_text", query="fallback")["matches"], [])
+        edit = self.call("replace_text", path=name, old_text="fallback", new_text="changed")
+        self.assertEqual(edit["error_code"], "PATH_DENIED")
+        self.assertEqual(self.call("read_file", path=name + ".bak")["error_code"], "PATH_DENIED")
+        path.unlink()
+        secret = self.write(".miniagent/sessions/session.json", "private")
+        try:
+            path.symlink_to(secret)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        self.assertEqual(self.call("read_file", path=name)["error_code"], "PATH_DENIED")
+        self.assertEqual(self.call("search_text", path=name, query="private")["error_code"], "PATH_DENIED")
+
     def test_search_rejects_oversized_files_before_opening_them(self):
         with (self.root / "large.log").open("wb") as handle:
             handle.truncate(MAX_FILE_BYTES + 1)

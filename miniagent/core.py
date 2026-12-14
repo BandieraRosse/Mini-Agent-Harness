@@ -7,13 +7,14 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from . import images
-from .compaction import Budgets, TOOL, check_view, excerpt, failure_message, history_index, history_sizes, prompt as compact_prompt, rebuild, tool_receipt, validated
+from .compaction import Budgets, TOOL, CompactionError, check_view, excerpt, failure_details, failure_message
+from .compaction import history_index, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, tool_receipt, validated
 from .compact_display import CompactRecord
 from .api import APIError
 from .tool_errors import tool_failure
 from .messages import classify, unapplied_marker
 from .reply import ReplyDisplay, discard_reply
-from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result, request_size, tool_statistics
+from .budget import CONTEXT_TOKENS, estimate_tokens, model_observation, preview_result, request_size, tool_statistics, usage_counts
 from .prompts import instruction
 
 
@@ -130,30 +131,29 @@ class Agent:
         try:
             return self._compact_tokens(report, started, prefix)
         except BaseException as error:
+            report.diagnostics.update(status="aborted", error=type(error).__name__)
             self.ui.compaction(report, error=self.session.redact(str(error) or "已中断"),
                                elapsed=time.monotonic() - started)
             raise
+        finally:
+            self.session.log_compaction(report, time.monotonic() - started)
 
     def _compact_request(self, report, started, prefix, refs, sizes):
         b = self.compaction_budgets
         session = self.session
         raw = session.messages
-        stats = {}
-        review = []
-        for i, size in sizes.items():
-            role = raw[i-1]["role"]
-            count, tokens = stats.get(role, (0, 0))
-            stats[role] = count + 1, tokens + size
-            if role == "user" and estimate_tokens(raw[i-1]["content"]) > b.user_review:
-                review.append(i)
+        stats, review = history_stats(raw, sizes, b.user_review)
+        report.diagnostics.update(messages=len(refs), user_tokens=stats.get("user", (0, 0))[1])
         self.ui.compaction(report, stats=stats, review=review)
         rows, details = [], {} if self.ui.editor is not None else None
         index = history_index(raw, refs, b, display=rows, sizes=sizes, details=details)
         request = [*prefix, {"role": "user", "content": compact_prompt(b) + index}]
         self.ui.compaction(report, index=session.redact.value(rows), index_tokens=estimate_tokens(index),
                            details={i: session.redact(text) for i, text in (details or {}).items()})
-        if request_size(request, [TOOL], self.client.config) + b.output + b.margin > self.context_tokens:
-            raise ValueError("压缩请求超过窗口")
+        estimate = request_size(request, [TOOL], self.client.config)
+        report.diagnostics.update(request_estimate=estimate, index_tokens=estimate_tokens(index))
+        if estimate + b.output + b.margin > self.context_tokens:
+            raise CompactionError("压缩请求超过窗口")
         finished = threading.Event()
 
         def report_wait():
@@ -168,6 +168,7 @@ class Agent:
             finished.set()
             timer.join()
         usage = response.get("usage") or {}
+        report.diagnostics["usage"] = usage_counts(usage)
         self.session.record_usage(usage, compact=True, manual=report.manual)
         self.ui.compaction(report, usage=usage)
         return response
@@ -176,16 +177,10 @@ class Agent:
         b = self.compaction_budgets
         session = self.session
         raw = session.messages
-        call, = response["choices"][0]["message"]["tool_calls"]
-        if call["function"]["name"] != "compact_context":
-            raise ValueError("缺少 compact_context")
-        result = json.loads(call["function"]["arguments"])
-        memory = result["summary"]
-        if (not isinstance(memory, str) or not memory.strip() or estimate_tokens(memory) > b.summary
-                or not all(isinstance(result[k], list) for k in ("keep", "compress_users"))):
-            raise ValueError("压缩参数或摘要无效")
-        users = validated(result["compress_users"], raw, refs, True, b.user_review, discarded)
-        keep = validated(result["keep"], raw, refs, False, b.user_review, discarded)
+        memory, user_items, keep_items = parse_strategy(response, b)
+        report.diagnostics["summary_chars"] = len(memory)
+        users = validated(user_items, raw, refs, True, b.user_review, discarded)
+        keep = validated(keep_items, raw, refs, False, b.user_review, discarded)
         summary = session.redact(f"[Working memory through archive ID {len(raw)}. The handoff is complete. "
                                  "Continue the original user task.]\n" + memory)
         selections = [(i, ranges, sizes[i]) for i, ranges in {**users, **keep}.items()]
@@ -215,15 +210,18 @@ class Agent:
         summary = session.data["summary"]
         discarded = []
         users, keep = {}, {}
-        failed = False
+        failure = None
+        response = {}
         try:
             response = self._compact_request(report, started, prefix, refs, sizes)
             users, keep, summary = self._compact_strategy(report, response, refs, sizes, discarded)
         except (APIError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
-            failed = True
+            failure = failure_details(error, report.before, response)
+            report.diagnostics["reason"] = failure["reason"]
             self.ui.compaction(report, fallback=session.redact(str(error) or type(error).__name__))
         self.ui.check_cancelled()
 
+        failed = failure is not None
         recent_limit = b.fallback if failed else b.recent
         observation = self._compact_observation(sizes, recent_limit)
 
@@ -244,8 +242,10 @@ class Agent:
             raise ValueError(f"受保护上下文 {after} tokens 超过可用预算；已暂停并保留旧上下文")
         check_view(raw, list(view.items()), len(raw))
         self._save_context(context_refs=list(view.items()), context_tool_lines=True, context_failure=failed,
+                           compaction_failure=failure,
                            context_observation=observation, summary=summary,
                            context_start=len(raw), context_preview_until=len(raw))
+        report.diagnostics.update(status="fallback" if failed else "success", after=after, archived=len(refs)-len(view))
         retained_sizes = history_sizes(raw, view)
         saved = sum(sizes[i] - retained_sizes.get(i, 0) for i in users)
         self.ui.compaction(report, after=after, sources=sources, recent=recent_limit, retained_ranges=view,

@@ -69,6 +69,7 @@ class CompactRecord:
     recent: int = 0
     keep: int = 0
     sources: dict = field(default_factory=dict)
+    diagnostics: dict = field(default_factory=dict)
     sections: dict = field(default_factory=lambda: {
         key: CompactSection() for key in ('choices', 'index', 'budget')})
     stats: dict = field(default_factory=dict)

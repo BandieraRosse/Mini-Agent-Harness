@@ -67,7 +67,7 @@ SCHEMAS = [
              "files_only": {"type": "boolean", "description": "Return unique files, not line matches; offset counts files"},
              "offset": {"type": "integer", "minimum": 0},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
-    _schema("read_file", "Read line-numbered UTF-8 text. Continue with next_offset/next_column when truncated.",
+    _schema("read_file", "Read line-numbered UTF-8 text, including .miniagent/logs/compact.log for compression diagnostics. Continue with next_offset/next_column when truncated.",
             {"path": _string("Workspace-relative file"),
              "offset": {"type": "integer", "minimum": 1, "description": "First line, default 1"},
              "limit": {"type": "integer", "minimum": 1, "maximum": 1000},

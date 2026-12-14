@@ -10,6 +10,7 @@ import stat
 import tempfile
 
 from ..locks import acquire_lock
+from ..sessions import safe_compact_log
 from ..tool_errors import ToolError, tool_failure
 
 
@@ -86,7 +87,8 @@ class FileTools:
         except (ValueError, RuntimeError) as exc:
             raise ToolError("Path is outside the workspace or traverses an invalid symlink.", "PATH_DENIED") from exc
         if _protected(lexical.parts) or _protected(relative.parts):
-            raise ToolError("Protected secret, Git metadata, or session path is unavailable.", "PATH_DENIED")
+            if not (read_only and candidate == resolved and safe_compact_log(self.workspace, candidate)):
+                raise ToolError("Protected secret, Git metadata, or session path is unavailable.", "PATH_DENIED")
         _check_profile(candidate, resolved, read_only)
         # Windows NTFS alternate streams must not bypass the filename checks.
         if any(":" in part for part in lexical.parts):
