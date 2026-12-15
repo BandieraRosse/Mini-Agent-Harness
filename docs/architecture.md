@@ -29,6 +29,7 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 | `miniagent/sessions.py` | JSONL 增量日志、原子 JSON 检查点、会话列表与恢复 |
 | `miniagent/tools/registry.py` | 工具 schema、参数验证、分派及历史读取 |
 | `tools/files.py`、`search.py`、`patch.py`、`shell.py` | 文件读写、搜索、内存补丁和命令适配 |
+| `tools/web.py` | [联网工具](tools.md#联网工具)串行执行。注册与执行共用联网开关检查，独立于本地只读工具的并行白名单。仅固定的 Exa 搜索接口使用搜索密钥 |
 | `miniagent/tool_errors.py` | 工具失败的稳定错误码、重试语义与恢复建议 |
 | `miniagent/processes.py` | Shell 子进程、后台任务、超时与取消 |
 | `miniagent/security.py` | 已知密钥脱敏与流式分片处理 |

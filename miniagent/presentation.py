@@ -128,17 +128,36 @@ def _heading(record, width):
     name = record.name
     if record.streaming and not args:
         return _short(name), "", ""
+    if name in {"web_search", "web_fetch"}:
+        return _web_heading(name, args, result)
     if name == "read_file":
-        title = ""
-        if record.result is not None and result.get("ok"):
-            lines = str(result.get("content", "")).splitlines()
-            start = result.get("offset", args.get("offset", 1))
-            title += f" · lines {start}–{start + len(lines) - 1}" if lines else " · empty"
-            if "total_lines" in result:
-                title += f" / {result['total_lines']}"
-        return "Read", _short(path), title
+        return _read_heading(args, result, path)
     if name in {"search_text", "find_files", "list_directory"}:
         return _search_heading(name, args, result, path)
+    return _action_heading(record, width, path)
+
+
+def _web_heading(name, args, result):
+    if name == "web_search":
+        count = len(result.get("results", []))
+        return "Web search", _short(args.get("query", "")), f" · {count} 条结果" if result.get("ok") else ""
+    count = len(result.get("content", ""))
+    return "Fetch", _short(result.get("url", args.get("url", ""))), f" · {count} chars" if result.get("ok") else ""
+
+
+def _read_heading(args, result, path):
+    title = ""
+    if result.get("ok"):
+        lines = str(result.get("content", "")).splitlines()
+        start = result.get("offset", args.get("offset", 1))
+        title += f" · lines {start}–{start + len(lines) - 1}" if lines else " · empty"
+        if "total_lines" in result:
+            title += f" / {result['total_lines']}"
+    return "Read", _short(path), title
+
+
+def _action_heading(record, width, path):
+    name, args, result = record.name, record.args, record.result or {}
     if name == "list_symbols":
         suffix = f" · {len(result.get('symbols', []))} returned" if result.get("ok") else ""
         return "Symbols", _short(path), suffix
@@ -190,6 +209,18 @@ def _block(title, text, *, diff=False, style=""):
     for line in str(text).removesuffix("\n").split("\n"):
         fragments.append((_diff_style(line) if diff else style, "    " + line + "\n"))
     return fragments
+
+
+def _tool_details(record, result):
+    name, args = record.name, record.args
+    if name in ("web_search", "web_fetch"):
+        yield from _block("联网请求", record.review or args.get("query") or args.get("url", ""))
+        for row in result.get("results", []):
+            yield from _block(row["title"], row["url"] + "\n" + row["snippet"])
+        if result.get("content"):
+            yield from _block(result.get("title") or "网页内容", result["content"])
+        return
+    yield from _details(record, result)
 
 
 def _details(record, result):
@@ -360,7 +391,7 @@ def _tool_body(record, result, detailed, failed, width, interactive):
     if detailed and record.preview_arguments:
         fragments.extend(_block("已接收参数", record.preview_arguments))
     if detailed and not record.streaming:
-        fragments.extend(_details(record, result))
+        fragments.extend(_tool_details(record, result))
     elif not detailed:
         fragments.extend(_file_preview(record, result, width, interactive))
         fragments.extend(_output_preview(result, failed, generic_exit, width, interactive))

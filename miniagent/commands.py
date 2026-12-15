@@ -1,7 +1,7 @@
 """Interactive slash commands. Application owns session transitions."""
 from . import images
 from .capture import capture
-from .config import key_path
+from .config import _clean_key, key_path, user_directory, write_private
 from .settings import select_source
 from .ui import HELP
 
@@ -42,6 +42,15 @@ def permissions(ui, argument):
     ui.notice(f"权限模式: {argument}")
 
 
+def search(app, argument):
+    if argument not in ("", "on", "off"):
+        raise ValueError("用法：/search [on|off]")
+    if argument:
+        app.args.search = app.agent.tools.search_enabled = argument == "on"
+    mode = "Exa 搜索和网页读取" if app.exa_key else "Bing 搜索和网页读取"
+    app.ui.notice(f"联网已开启 · {mode}" if app.args.search else "联网工具已关闭，/search on 开启。")
+
+
 def settings(app, command, argument):
     ui, preferences, config = app.ui, app.preferences, app.config
     action = "provider" if command == "/provider" else ui.choose(
@@ -49,6 +58,7 @@ def settings(app, command, argument):
             ("provider", "切换 API 来源 / 编辑网关地址"),
             ("model", "切换模型"), ("credentials", "设置 API key（临时使用 / 长期保存）"),
             ("location", "查看配置和密钥文件位置"),
+            ("exa", "设置 Exa 搜索密钥"),
         ])
     if action == "model":
         app.change_model("")
@@ -61,6 +71,14 @@ def settings(app, command, argument):
         app.connect(edit=True)
         preferences.save(config)
         ui.notice("凭据已就绪。")
+    elif action == "exa":
+        key = _clean_key(ui.ask("Exa API key (hidden)", secret=True))
+        app.redact.add(key)
+        app.agent.fixed = app.redact.value(app.fixed)
+        app.exa_key = app.agent.tools.exa_key = key
+        if ui.choose("保存 Exa API key", [("memory", "仅本次使用"), ("save", "保存到用户目录")]) == "save":
+            write_private(user_directory() / "keys" / "exa.key", key + "\n")
+        search(app, "")
     elif action == "location":
         ui.print(f"用户配置: {preferences.path}\n当前 API key: {key_path(config)}")
 
@@ -131,6 +149,8 @@ def inspect_session(app, command, argument):
             show_turn_statistics(ui, session)
         else:
             show_tool_statistics(ui, app.agent, argument)
+    elif command == "/search":
+        search(app, argument)
     elif command == "/skills":
         app.skills.refresh()
         skill_errors(ui, app.skills)
@@ -179,7 +199,7 @@ def dispatch(app, prompt):
         resume(app, argument)
     elif command in {"/continue", "/cancel", "/compact"}:
         work(app, command, argument)
-    elif command in {"/sessions", "/logs", "/save", "/status", "/stats", "/skills"}:
+    elif command in {"/sessions", "/logs", "/save", "/status", "/stats", "/skills", "/search"}:
         inspect_session(app, command, argument)
     elif command in {"/permissions", "/approval"}:
         permissions(ui, argument)

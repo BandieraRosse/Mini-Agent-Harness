@@ -214,6 +214,15 @@ def _clean_key(value: str) -> str:
     return key
 
 
+def load_exa_key():
+    if value := os.environ.get("EXA_API_KEY"):
+        return _clean_key(value)
+    try:
+        return _clean_key((user_directory() / "keys" / "exa.key").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
 def load_saved_api_key(config: Config, workspace: Path, *, import_legacy=True) -> str | None:
     """User keys first; import legacy default-provider files once, never overwrite."""
     filename = PROVIDERS[config.provider][2]

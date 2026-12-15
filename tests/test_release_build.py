@@ -81,6 +81,8 @@ class ReleaseBuildTests(unittest.TestCase):
             for name in ("miniagent/system_skills/skill-creator/SKILL.md",
                          "miniagent/system_skills/skill-installer/SKILL.md", "miniagent/skill_admin.py",
                          "miniagent/tools/regex_worker.py",
+                         "miniagent/tools/bing.py",
+                         "miniagent/tools/web.py",
                          "miniagent/web_assets/index.html", "miniagent/web_assets/style.css", "miniagent/web_assets/app.js",
                          "agent.py", "miniagent/prompts/instructions.md", "miniagent/_installer.py", "prompt_toolkit/__init__.py",
                          "ruamel/yaml/__init__.py", "wcwidth/__init__.py", "wcwidth-0.9.1.dist-info/licenses/LICENSE"):

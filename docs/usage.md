@@ -2,6 +2,22 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
+## 联网搜索与网页读取
+
+默认关闭。终端输入 `/search on` 开启，`/search` 查看状态，`/search off` 关闭。开关只影响本次运行，切换模型或新建会话时保留。也可在启动时使用 `--search` 或 `--no-search`。浏览器模式只能在启动时设置。
+
+```bash
+miniagent --search "阅读 https://docs.python.org/3/library/asyncio.html 并概括用途"
+miniagent --search --ask
+miniagent web --search
+```
+
+网页读取和默认的 Bing 搜索无需搜索密钥。搜索会把查询词和域名条件发送给 cn.bing.com，优先使用 RSS。请求失败或格式异常时尝试一次 HTML，正常零结果、拒绝审批、HTTP 429 或识别到验证码时停止。两个请求分别审批，结果受网络和页面格式影响。
+
+如需改用 Exa，在终端 `/settings` 选择「设置 Exa 搜索密钥」，可仅本次使用或保存到用户配置目录的 `keys/exa.key`。启动时优先使用环境变量 `EXA_API_KEY`。配置密钥不会自动开启联网。配置后搜索只向 Exa 发送查询词和域名过滤条件，可能产生费用。读取网页会直接访问目标地址。查询、URL 和返回内容会进入模型上下文及已启用的会话归档，避免输入机密信息或带令牌的网址。
+
+开启后，`ask` 模式逐次审批查询和网页请求（包括重定向），`trust` 和显式开启联网的 `read-only` 模式自动执行。若只想分析本地代码，可用 `--read-only --no-search`。关闭联网工具不限制 Shell 或模型接口的网络访问。详见[工具参考](tools.md#联网工具)。
+
 ## 启动与模型
 
 只有系统 Python 的远程服务器，可以从自建分发服务下载安装；无需 pip 或 Git，见 [分发与安装](distribution.md)。
@@ -163,6 +179,7 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 | `/settings` | API 来源、URL、模型、密钥保存和存储位置 |
 | `/provider` | 选择来源；也支持 `/provider deepseek|openai`，保存选择并开始新会话 |
 | `/permissions` | 选择 ask/trust/read-only；`rules` 查看本会话记住的命令，`reset` 清除 |
+| `/search [on\|off]` | 查看或切换联网工具 |
 | `/status` | 模型、目录、权限、消息数和状态 |
 | `/stats [工具名]` | 本地查看当前会话的工具调用次数、失败次数及参数和结果的估算 token。指定工具名可查看逐次明细。`poll_command` 分列模型发起和运行时自动轮询次数。 |
 | `/stats turns` | 按任务查看已收到的模型回复次数、输入、缓存命中、输出和推理 token。自动压缩计入对应任务，手动压缩仅计入会话总量。 |

@@ -22,6 +22,15 @@
 | `UNKNOWN_JOB` / `OUTCOME_UNKNOWN` | 检查实际状态，禁止自动重放。 |
 | `PARTIAL_WRITE` / `IO_ERROR` / `EXECUTION_FAILED` / `OUTPUT_CAPTURE_FAILED` | 检查真实状态、权限和部分结果后再决定后续动作。 |
 
+## 联网工具
+
+[显式开启联网](usage.md#联网搜索与网页读取)后，两种模型协议都通过普通函数调用访问以下工具。结果标记为 `untrusted`，来源内容仅供查证。模型应在回答中给出来源链接。若已有归档，可用 `read_tool_result` 读取原结果。
+
+- `web_search(query, max_results=5, domains=None)` 默认使用 Bing RSS，响应异常时尝试 Bing HTML，配置密钥后改用 Exa。Bing 的域名限制使用 site 查询并在本地核对结果主机名，可能少于请求条数。查询长 1–512 字符，可选限定 1–10 个域名。`max_results` 范围为 1–10，结果总预算约 6000 字符，无匹配时为空。每条包含标题、网址、最多 500 字符的摘录和可用的发布日期。
+- `web_fetch(url, offset=0, limit=8000)` 直连公开 HTTP/HTTPS 标准端口，检查解析地址，最多跟随 3 次重定向。套接字超时 15 秒，正文上限 2 MiB。按 UTF-8 读取 HTML、文本、Markdown、JSON 或 XML，不执行 JavaScript。返回最终 URL、标题和正文。每页 1–24000 字符，`truncated` 时用 `next_offset` 续读。每次翻页会重新请求，页面变化可能影响偏移。
+
+`WEB_DENIED` 表示未启用或请求受限，不得绕过。`WEB_ERROR` 表示请求失败、内容超限或响应格式不支持。
+
 ## 文件读取与查找
 
 | 工具及参数 | 行为与继续读取方式 |

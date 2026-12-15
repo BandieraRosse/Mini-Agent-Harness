@@ -113,6 +113,7 @@ API 网络读取在等待 socket 就绪时每 100 毫秒检查取消，避免 Wi
 | `/settings` | 配置 API 来源、URL、模型和密钥；查看用户配置目录 |
 | `/provider [来源]` | 切换来源并新建会话；停止旧后台任务，清除会话审批规则 |
 | `/permissions [ask\|trust\|read-only\|rules\|reset]` | 切换权限，或查看/清除记住的命令 |
+| `/search [on\|off]` | [查看或切换联网搜索和网页读取](usage.md#联网搜索与网页读取)，Ctrl+T 查看来源与摘录 |
 | `/compact` | 压缩较早上下文，完整记录仍保存在会话中 |
 | `/help` | 显示命令 |
 | `/quit` | 保存并退出 |

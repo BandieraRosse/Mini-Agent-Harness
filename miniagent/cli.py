@@ -10,7 +10,7 @@ from . import __version__
 from .api import APIError, ChatClient
 from .config import (CLIPROXY_OPUS_MODEL, GEMINI_MODELS, GPT_62_MODELS, GPT_MODELS,
                      LEGACY_GEMINI_MODELS, LEGACY_MODELS, PROVIDERS, Preferences,
-                     load_api_key, load_saved_api_key)
+                     load_api_key, load_exa_key, load_saved_api_key)
 from .settings import select_source, credentials, DisconnectedClient
 from .context import fixed_messages
 from .core import Agent
@@ -52,6 +52,8 @@ def parser(*, web=False):
     else:
         result.set_defaults(task=None, prompt=None)
     result.add_argument("--vision", choices=("auto", "on", "off"), default="auto", help="Media input (audio/video require on and compatible Chat API)")
+    result.add_argument("--search", action=argparse.BooleanOptionalAction, default=False,
+                        help="Enable public web reads and search (Bing by default, Exa with key)")
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
     result.add_argument("--provider", choices=["deepseek", "openai"])
     result.add_argument("--model", help="Override the provider's model")
@@ -212,7 +214,14 @@ class Application:
     def initialize(self, interactive, *, saved_only=False):
         ui, args = self.ui, self.args
         self.fixed = fixed_messages(self.workspace)
-        self.redact = ui.redact = self.session.redact = Redactor()
+        try:
+            self.exa_key = load_exa_key()
+        except (ValueError, OSError):
+            self.exa_key = None
+            ui.notice("无法读取 Exa 密钥，请检查 EXA_API_KEY 或在 /settings 重新设置。")
+        self.redact = ui.redact = self.session.redact = Redactor(self.exa_key)
+        if args.search and not self.exa_key:
+            ui.notice("已启用 Bing 搜索和公开网页读取。")
         if saved_only:
             self.key = load_saved_api_key(self.config, self.workspace, import_legacy=False)
             self.connected = self.key is not None
@@ -235,9 +244,10 @@ class Application:
         if self.processes is not None:
             self.processes.close()
             ui.approval_rules.clear()
-        self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key,))
+        self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key, self.exa_key))
         tools = ToolRegistry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
                              skills=self.skills)
+        tools.search_enabled, tools.exa_key = args.search, self.exa_key
         self.pending_images.clear()
         self.agent = Agent(self.make_client(self.config), self.session, tools, self.redact.value(self.fixed),
                            ui, args.max_rounds, args.context_chars, args.context_tokens,

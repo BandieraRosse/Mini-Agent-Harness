@@ -2,6 +2,8 @@
 
 
 NEXT_ACTIONS = {
+    "WEB_DENIED": "Respect web restrictions. Do not bypass them with another tool.",
+    "WEB_ERROR": "Check the source, service status or search configuration.",
     "PERMISSION_DENIED": "Respect read-only mode; ask the user to change permissions if the task requires writes or commands.",
     "INVALID_ARGUMENT": "Correct the arguments before calling again.",
     "INVALID_REGEX": "Correct the Python regular expression before retrying.",

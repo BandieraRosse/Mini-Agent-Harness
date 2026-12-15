@@ -8,6 +8,8 @@
 
 浏览器模式运行 `miniagent web -C ./project`，打开终端打印的本机链接。支持会话恢复、流式回复、工具详情、逐次审批和附件预览。见[浏览器与集中存储](docs/usage.md#本地浏览器)。音视频发送需兼容 Chat 网关和 `--vision on`。
 
+[联网搜索与网页读取](docs/usage.md#联网搜索与网页读取)默认关闭。用 `miniagent --search` 免密钥使用 Bing 搜索和读取公开网页，也可配置 Exa。终端输入 `/search on` 或 `/search off` 随时切换。
+
 ## 快速开始
 
 Linux/macOS 下可直接运行 `make` 或 `make run`：首次启动自动创建 `.venv` 并安装增强终端依赖，随后运行当前源码。复用 `dist/wheels/` 的校验缓存；缓存缺失或损坏时从官方 PyPI 下载，不依赖 pip 配置的镜像，也不需要安装项目构建依赖。需要 Python 3.10+（含 `venv`、`pip`）和 Make，在交互终端中运行。

@@ -16,6 +16,7 @@ from ..tool_errors import ToolError, tool_failure
 from .files import MAX_FILE_BYTES, FileTools, _bounded_text, _protected
 from .search import SearchTools
 from .shell import ShellTools
+from .web import WebTools
 
 
 def _schema(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -35,6 +36,15 @@ OUTPUT_BUDGET = {"type": "integer", "minimum": 256, "maximum": 65536,
 
 
 SCHEMAS = [
+    _schema("web_search", "Search public sources. Use short public queries, never secrets or private code.",
+            {"query": _string("Search terms, up to 512 characters"),
+             "max_results": {"type": "integer", "minimum": 1, "maximum": 10},
+             "domains": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10}},
+            ["query"]),
+    _schema("web_fetch", "Read public HTTP(S) text. Use next_offset while truncated. Each page makes a new request.",
+            {"url": _string("Public URL without credentials, standard ports only"),
+             "offset": {"type": "integer", "minimum": 0},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 24000}}, ["url"]),
     _schema("read_skill", "Read the requested SKILL.md body or a referenced UTF-8 resource. Continue with next_offset while truncated.",
             {"name": _string("Skill name from the catalog, including scope"),
              "path": _string("SKILL.md (default) or relative path under references/, scripts/ or assets/"),
@@ -106,7 +116,7 @@ SCHEMAS = [
 ]
 
 
-class ToolRegistry(FileTools, SearchTools, ShellTools):
+class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools):
     parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "list_symbols", "read_tool_result", "read_history", "read_skill"})
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
@@ -121,10 +131,14 @@ class ToolRegistry(FileTools, SearchTools, ShellTools):
         self._specs = {schema["function"]["name"]: schema["function"]["parameters"] for schema in SCHEMAS}
         self.session = None
 
+    def _allowed(self, name):
+        if name in ("web_search", "web_fetch"):
+            return self.search_enabled
+        return self.permission_mode() != "read-only" or name in self.parallel_safe | {"poll_command"}
+
     @property
     def schemas(self):
-        allowed = self.parallel_safe | {"poll_command"} if self.permission_mode() == "read-only" else self._specs
-        return [item for item in SCHEMAS if item["function"]["name"] in allowed
+        return [item for item in SCHEMAS if self._allowed(item["function"]["name"])
                 and (item["function"]["name"] != "read_skill" or self.skill_catalog())]
 
     def _selected_skills(self):
@@ -170,7 +184,9 @@ class ToolRegistry(FileTools, SearchTools, ShellTools):
         try:
             if not isinstance(name, str) or name not in self._specs:
                 raise ToolError("Unknown tool name.", "UNKNOWN_TOOL")
-            if self.permission_mode() == 'read-only' and name not in self.parallel_safe | {'poll_command'}:
+            if not self._allowed(name):
+                if name in ("web_search", "web_fetch"):
+                    raise ToolError("Web tool disabled.", "WEB_DENIED")
                 raise ToolError("This operation is unavailable in read-only mode.", "PERMISSION_DENIED")
             self._validate(name, arguments)
             self._check_cancelled()
