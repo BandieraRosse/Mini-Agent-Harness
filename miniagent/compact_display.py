@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import re
 
 from .budget import usage_counts
+from .user_history import LABELS
 from .presentation import _clip
 from .tables import plain_table, table_rows
 
@@ -11,7 +12,7 @@ from .tables import plain_table, table_rows
 ROLES = {'U': '用户', 'A': '模型', 'T': '工具', 'S': '系统'}
 REASONS = {
     'invalid/duplicate ID': '编号无效或重复',
-    'role/threshold': '角色或长度不符合审查条件',
+    'role/threshold': '角色或保护范围不符合审查条件',
     'invalid ranges': '行号范围无效',
     'oversized keep': '较大原文超出保留预算',
     'keep budget': '指定原文超过保留预算',
@@ -73,6 +74,7 @@ class CompactRecord:
     sections: dict = field(default_factory=lambda: {
         key: CompactSection() for key in ('choices', 'index', 'budget')})
     stats: dict = field(default_factory=dict)
+    states: dict = field(default_factory=dict)
     review: list = field(default_factory=list)
     index: list = field(default_factory=list)
     details: dict = field(default_factory=dict)
@@ -120,6 +122,10 @@ class CompactRecord:
             rows.append((ROLES.get(role[0].upper(), role), count, f'{tokens:,}'))
         if self.stats:
             yield from plain_table(rows, width)
+        if "user_pressure" in self.diagnostics:
+            d = self.diagnostics
+            yield '', (f'用户原文目标 {d["user_target"]:,} · {d["user_pressure"]} · 大型消息 {d["user_large"]} 条'
+                       f' · 最近 {d["user_recent"]} 条 ≈{d["user_recent_tokens"]:,} tokens\n')
         if self.review:
             yield '', '用户消息审查范围  ' + '、'.join(f'#{i}' for i in self.review) + '\n'
         if self.after is not None:
@@ -141,6 +147,8 @@ class CompactRecord:
             if interactive and i in self.details:
                 message = self.messages.setdefault(i, CompactMessage())
                 text = ('▾ ' if message.expanded else '▸ ') + text
+            if i in self.states:
+                kind += "·" + LABELS[self.states[i]]
             row = [i, kind, f'{size:,}', _clip(text, limit)]
             if self.after is None:
                 rows.append(row)
@@ -196,6 +204,11 @@ class CompactRecord:
             partial = len(self.retained_ranges) - full
             yield 'class:heading', (f'上下文已就绪 · 全文保留 {full} 条 · 节选 {partial} 条'
                                     f' · 仅归档 {self.archived} 条 · 保留原文 ≈{self.retained:,} tokens\n')
+            d = self.diagnostics
+            if "user_tokens_after" in d:
+                yield '', (f'累计成功 {d["compact_round"]} 次 · 用户原文 ≈{d["user_tokens_before"]:,} → '
+                           f'{d["user_tokens_after"]:,} tokens · 节选 {d["user_excerpted"]} 条'
+                           f' · 归档 {d["user_archived"]} 条\n')
             if self.sources:
                 yield '', ' · '.join(f'{k} {v} 条' for k, v in Counter(self.sources.values()).items()) + '\n'
         if self.fallback:

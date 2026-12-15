@@ -14,14 +14,15 @@ from .images import validate_refs
 from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .security import Redactor
+from .storage import checked, workspace_root
 from .tool_errors import tool_failure
 
 
-COMPACT_LOG = Path(".miniagent/logs/compact.log")
+COMPACT_LOG = Path("logs/compact.log")
 
 
 def safe_compact_log(workspace, path):
-    if path != workspace / COMPACT_LOG or path.resolve() != path:
+    if path != workspace_root(workspace) / COMPACT_LOG or path.resolve() != path:
         return False
     if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink():
         return False
@@ -187,12 +188,7 @@ class Session:
 
     @property
     def directory(self):
-        root = self.workspace / ".miniagent"
-        directory = root / "sessions"
-        for path in (root, directory):
-            if path.is_symlink() or path.resolve().is_relative_to(self.workspace) is False:
-                raise ValueError("Session directory must be inside the project, without symlinks")
-        return directory
+        return checked(workspace_root(self.workspace) / "sessions")
 
     @property
     def path(self):
@@ -246,8 +242,8 @@ class Session:
         """Keep recent diagnostics separate from conversations and journals."""
         if not self.enabled:
             return
-        path = self.workspace / COMPACT_LOG
         try:
+            path = workspace_root(self.workspace) / COMPACT_LOG
             with acquire_lock(self.workspace, "compact-log.lock"):
                 if not safe_compact_log(self.workspace, path):
                     return
@@ -337,6 +333,14 @@ class Session:
         self.data["status"] = status
         self.save()
 
+    def recent_logs(self, limit=10):
+        path = workspace_root(self.workspace) / COMPACT_LOG
+        if not path.exists():
+            return []
+        if not safe_compact_log(self.workspace, path) or path.stat().st_size > 512 * 1024:
+            raise ValueError("诊断日志路径或大小无效")
+        return [self.redact(line) for line in path.read_text(encoding="utf-8").splitlines()[:limit]]
+
     def list_saved(self):
         if not self.directory.exists():
             return []
@@ -346,6 +350,8 @@ class Session:
                 continue
             try:
                 data = read_checkpoint(path)
+                if not isinstance(data.get("workspace"), str) or Path(data["workspace"]) != self.workspace:
+                    continue
                 title = next((m.get("content", "") for m in data["messages"]
                               if isinstance(m, dict) and m.get("role") == "user"), "")
                 if not isinstance(title, str) or not isinstance(data.get("updated_at", ""), str):
@@ -353,7 +359,7 @@ class Session:
                 items.append({"id": path.stem, "updated_at": data.get("updated_at", ""), "title": self.redact(title)[:90]})
             except (ValueError, OSError, AttributeError):
                 continue
-        return items
+        return sorted(items, key=lambda row: row["updated_at"], reverse=True)
 
     def _resolve_id(self, identifier):
         if identifier == "latest":

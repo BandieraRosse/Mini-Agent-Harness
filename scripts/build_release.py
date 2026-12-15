@@ -147,6 +147,8 @@ def _source_files():
     for name in ("instructions", "compact", "legacy_compact", "continue", "native_continue", "phase_conflict"):
         paths.append(ROOT / "miniagent" / "prompts" / f"{name}.md")
     paths.extend(sorted((ROOT / "miniagent").glob("*.py")))
+    for name in ("index.html", "style.css", "app.js"):
+        paths.append(ROOT / "miniagent" / "web_assets" / name)
     paths.extend(sorted((ROOT / "miniagent" / "tools").glob("*.py")))
     for name in ("skill-creator", "skill-installer"):
         paths.append(ROOT / "miniagent" / "system_skills" / name / "SKILL.md")

@@ -31,14 +31,27 @@ def positive_int(value):
     return number
 
 
-def parser():
-    result = argparse.ArgumentParser(description="MiniAgent: lightweight terminal coding assistant",
-                                     epilog="Manage local Skills: miniagent skill --help")
+def _terminal_options(result):
     result.add_argument("task", nargs="?", help="Run one task and exit")
     result.add_argument("-p", "--prompt", help="Run one task and exit (alternative to positional task)")
-    result.add_argument("-i", "--image", action="append", default=[], metavar="PATH",
-                        help="Attach a workspace PNG, JPEG or WebP to the next task (repeat up to four times)")
-    result.add_argument("--vision", choices=("auto", "on", "off"), default="auto", help="Image input capability")
+    result.add_argument("-i", "--image", "--media", action="append", default=[], metavar="PATH",
+                        help="Attach a workspace image, audio or video file to the next task (repeat up to four times)")
+    result.add_argument("--list-skills", action="store_true", help="List available Skills and exit")
+    result.add_argument("--list-workspaces", action="store_true", help="List stored workspace paths and session counts")
+    result.add_argument("--list-sessions", action="store_true")
+    result.add_argument("--plain", action="store_true", help="Disable colors and enhanced input")
+    result.add_argument("--no-update-check", action="store_true", help="Skip the startup update check")
+    result.add_argument("--verbose", action="store_true", help="Show complete tool arguments and results")
+
+
+def parser(*, web=False):
+    result = argparse.ArgumentParser(description="MiniAgent: lightweight terminal coding assistant",
+                                     epilog="Local browser: miniagent web --help | Skills: miniagent skill --help")
+    if not web:
+        _terminal_options(result)
+    else:
+        result.set_defaults(task=None, prompt=None)
+    result.add_argument("--vision", choices=("auto", "on", "off"), default="auto", help="Media input (audio/video require on and compatible Chat API)")
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
     result.add_argument("--provider", choices=["deepseek", "openai"])
     result.add_argument("--model", help="Override the provider's model")
@@ -49,16 +62,11 @@ def parser():
     result.add_argument("--context-chars", type=positive_int, default=None, help="Legacy character-budget override; prefer --context-tokens")
     permissions = result.add_mutually_exclusive_group()
     permissions.add_argument("--trust", action="store_true", help="Approve commands and edits for this invocation")
-    permissions.add_argument("--ask", action="store_true", help="Ask before each command and file edit (default: trust)")
+    permissions.add_argument("--ask", action="store_true", help="Ask before each command and file edit (CLI defaults to trust, web to ask)")
     permissions.add_argument("--read-only", action="store_true", help="Allow inspection tools only; disable edits and shell commands")
     result.add_argument("--no-auto-skills", action="store_true", help="Only offer Skills explicitly named with $")
-    result.add_argument("--list-skills", action="store_true", help="List available Skills and exit")
     result.add_argument("--no-save", action="store_true", help="Keep this session only in memory")
     result.add_argument("--resume", nargs="?", const="latest", metavar="ID")
-    result.add_argument("--list-sessions", action="store_true")
-    result.add_argument("--plain", action="store_true", help="Disable colors and enhanced input")
-    result.add_argument("--no-update-check", action="store_true", help="Skip the startup update check")
-    result.add_argument("--verbose", action="store_true", help="Show complete tool arguments and results")
     result.add_argument("--phase-diagnostics", action="store_true", help="Show diagnostics for replies without phase signals")
     result.add_argument("--version", action="version", version=f"MiniAgent {__version__}")
     return result
@@ -75,6 +83,9 @@ def main(argv=None):
         return skill_main(arguments[1:])
     if arguments and arguments[0] in {"login", "logout", "login-status"}:
         parser().error("ChatGPT login has been removed; use --provider openai --base-url URL and configure an API key")
+    if arguments[:1] == ["web"]:
+        from .web import main as web_main
+        return web_main(arguments[1:])
     args = parse_options(arguments)
     ui = Terminal(Redactor(), approval="read-only" if args.read_only else "ask" if args.ask else "trust", plain=args.plain)
     ui.detailed = args.verbose
@@ -92,8 +103,8 @@ def main(argv=None):
         app.close()
 
 
-def parse_options(arguments):
-    argparser = parser()
+def parse_options(arguments, argparser=None):
+    argparser = argparser or parser()
     args = argparser.parse_args(arguments)
     if args.task and args.prompt:
         argparser.error("use either a positional task or --prompt")
@@ -128,18 +139,29 @@ class Application:
 
     def start(self):
         args, ui = self.args, self.ui
+        if args.list_workspaces:
+            commands.show_workspaces(ui)
+            return 0
         self.skills = SkillLibrary(self.workspace, auto=not args.no_auto_skills)
         commands.skill_errors(ui, self.skills)
         if args.list_skills:
             commands.show_skills(ui, self.skills)
             return 0
+        self.configure()
+        if args.list_sessions:
+            commands.show_sessions(ui, self.session)
+            return 0
+        return self.start_terminal()
+
+    def configure(self):
+        args = self.args
         self.preferences = Preferences()
         self.config = self.preferences.config(provider=args.provider, model=args.model,
                                               base_url=args.base_url, timeout=args.timeout)
         self.session = Session(self.workspace, self.config.provider, self.config.model, save=not args.no_save)
-        if args.list_sessions:
-            commands.show_sessions(ui, self.session)
-            return 0
+
+    def start_terminal(self):
+        args, ui = self.args, self.ui
         self.update_header()
         ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · / 查看命令")
         task = args.prompt or args.task
@@ -166,11 +188,11 @@ class Application:
             self.add_images([images.read_image(self.agent.tools._path(path))])
 
     def add_images(self, batch):
-        images.require_images(self.config, self.args.vision)
+        images.require_media(self.config, self.args.vision, batch)
         if len(self.pending_images) + len(batch) > images.MAX_IMAGES:
-            raise ValueError("每次最多附加 4 张图片。")
+            raise ValueError("每次最多附加 4 个附件。")
         self.pending_images.extend(batch)
-        self.ui.notice(f"待发送 {len(self.pending_images)} 张图片，下条新任务发送。/image clear 可移除。")
+        self.ui.notice(f"待发送 {len(self.pending_images)} 个附件，下条新任务发送。/image clear 可移除。")
 
     def initial_source(self):
         args = self.args
@@ -187,11 +209,14 @@ class Application:
     def update_header(self):
         self.ui.set_header(self.workspace, self.config.provider, self.config.model, save=not self.args.no_save)
 
-    def initialize(self, interactive):
+    def initialize(self, interactive, *, saved_only=False):
         ui, args = self.ui, self.args
         self.fixed = fixed_messages(self.workspace)
         self.redact = ui.redact = self.session.redact = Redactor()
-        if not interactive:
+        if saved_only:
+            self.key = load_saved_api_key(self.config, self.workspace, import_legacy=False)
+            self.connected = self.key is not None
+        elif not interactive:
             self.key = load_api_key(self.config, self.workspace,
                                     prompt=(lambda label: ui.ask(label, secret=True)) if ui.editor else None)
             self.connected = True

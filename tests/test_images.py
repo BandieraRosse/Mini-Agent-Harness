@@ -3,7 +3,7 @@ import base64
 import json
 import struct
 import tempfile
-import unittest
+from tests.storage_case import StorageCase
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,8 +29,9 @@ def png():
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-class ImageTests(unittest.TestCase):
+class ImageTests(StorageCase):
     def setUp(self):
+        super().setUp()
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -71,7 +72,7 @@ class ImageTests(unittest.TestCase):
         self.assertNotIn("base64", json.dumps(third))
         self.assertNotIn("base64", self.session.path.read_text())
         self.assertNotIn("base64", str(self.ui.mock_calls))
-        self.assertEqual(len(list(self.root.rglob("*.images/*"))), 1)
+        self.assertEqual(len(list(self.session.directory.rglob("*.media/*"))), 1)
 
     def test_resume_interrupted_task_and_compression(self):
         agent = self.agent(APIError("interrupted"))
@@ -94,7 +95,7 @@ class ImageTests(unittest.TestCase):
             agent.run("look", attachments=[png()])
         with self.assertRaises(ValueError):
             images.archived(self.session, 1, Config(base_url="https://other.test"))
-        path = next(self.root.rglob("*.images/*"))
+        path = next(self.session.directory.rglob("*.media/*"))
         path.write_bytes(b"bad")
         with self.assertRaises(ValueError):
             agent.run()
@@ -171,7 +172,7 @@ class ImageTests(unittest.TestCase):
         self.session.directory.mkdir(parents=True)
         target = self.root / "outside"
         target.mkdir()
-        link = self.session.directory / (self.session.data["id"] + ".images")
+        link = self.session.directory / (self.session.data["id"] + ".media")
         try:
             link.symlink_to(target, target_is_directory=True)
         except OSError:

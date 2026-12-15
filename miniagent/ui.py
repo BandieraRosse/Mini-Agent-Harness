@@ -350,11 +350,15 @@ class Terminal(Transcript):
             if self.detailed:
                 self._write([self._body_count(record)])
 
+    @property
+    def preview(self):
+        return self.editor is not None
+
     def tool_stream(self, update):
         """Show a display-only tool call while its arguments are still arriving."""
         # Plain output cannot update a printed record in place. It keeps the
         # existing behavior of showing the call only after validation.
-        if self.editor is None or not isinstance(update, dict):
+        if not self.preview or not isinstance(update, dict):
             return
         index, name, arguments = update.get('index'), update.get('name'), update.get('arguments')
         if type(index) is not int or not isinstance(name, str) or not isinstance(arguments, str):
@@ -584,8 +588,11 @@ class Terminal(Transcript):
                 self.approval_rules.add(rule)
                 return True
             return answer in {'y', 'yes'}
+        return self.request_approval(details, rule if rememberable else None)
+
+    def request_approval(self, details, rule=None):
         request = {'details': details, 'event': threading.Event(), 'allowed': False,
-                   'rule': rule if rememberable else None}
+                   'rule': rule}
         with self._lock:
             self.check_cancelled()
             self._approval = request
@@ -624,6 +631,10 @@ class Terminal(Transcript):
         if self.editor is None:
             return action()
         from .terminal_app import ensure_app
+        return self.interactive_action(action, client, processes, allow_input,
+                                       lambda: ensure_app(self, STYLES if self.color else {}))
+
+    def interactive_action(self, action, client, processes, allow_input, start_ui):
         event = threading.Event()
         self._cancel_event, self._stopping = event, False
         if client is not None:
@@ -650,7 +661,7 @@ class Terminal(Transcript):
         self._busy, self._cancel = True, cancel
         self._accept_followups = allow_input
         try:
-            ensure_app(self, STYLES if self.color else {})
+            start_ui()
             self._changed()
             result = action()
             self.check_cancelled()

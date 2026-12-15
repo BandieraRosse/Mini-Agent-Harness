@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from tests.storage_case import StorageCase
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from miniagent.cli import main
 from miniagent.security import Redactor
 from miniagent.ui import Terminal
 from miniagent.sessions import Session
+from miniagent.storage import workspace_root
 
 
 def completion(content="done", calls=None):
@@ -20,8 +22,9 @@ def completion(content="done", calls=None):
     return {"choices": [{"message": message, "finish_reason": "tool_calls" if calls else "stop"}], "usage": {}}
 
 
-class CLITests(unittest.TestCase):
+class CLITests(StorageCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.workspace = Path(self.temp.name)
@@ -56,7 +59,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("finished [REDACTED]", output)
         self.assertNotIn("test-secret-key", output)
-        files = list((self.workspace / ".miniagent" / "sessions").glob("*.json"))
+        files = list((workspace_root(self.workspace) / "sessions").glob("*.json"))
         self.assertEqual(len(files), 1)
         self.assertNotIn("test-secret-key", files[0].read_text(encoding="utf-8"))
         self.assertNotIn("test-secret-key", json.dumps(requests))
@@ -85,7 +88,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(len(requests), 1)
         self.assertIn('"transport": "chat/sse"', output)
         self.assertNotIn('phase_diagnostic', json.dumps(requests))
-        saved, = (self.workspace / '.miniagent' / 'sessions').glob('*.json')
+        saved, = (workspace_root(self.workspace) / "sessions").glob('*.json')
         self.assertNotIn('phase_diagnostic', saved.read_text(encoding='utf-8'))
         history = json.loads(saved.read_text(encoding='utf-8'))['messages']
         self.assertEqual(len(history), 2)

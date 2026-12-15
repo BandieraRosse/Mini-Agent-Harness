@@ -7,6 +7,7 @@ import stat
 import tempfile
 import threading
 import unittest
+from tests.storage_case import StorageCase
 from unittest import mock
 
 from miniagent.tools import MAX_FILE_BYTES, MAX_OUTPUT_CHARS, ToolRegistry
@@ -26,7 +27,7 @@ class FakeProcesses:
         pass
 
 
-class ToolTests(unittest.TestCase):
+class ToolTests(StorageCase):
     def test_context_patch_locates_unique_text_and_rejects_ambiguity(self):
         target = self.write("a.txt", b"unrelated\r\nfirst\r\nold\r\nlast\r\n")
         patch_text = "*** Begin Patch\n*** Update File: a.txt\n@@\n first\n-old\n+new\n last\n*** End Patch\n"
@@ -51,6 +52,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"user changed\n")
 
     def setUp(self):
+        super().setUp()
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
@@ -440,7 +442,10 @@ class ToolTests(unittest.TestCase):
 
     def test_compact_log_explicit_read_and_search_only(self):
         name = ".miniagent/logs/compact.log"
-        path = self.write(name, "fallback SECRET")
+        from miniagent.storage import ensure_workspace
+        path = ensure_workspace(self.root) / "logs/compact.log"
+        path.parent.mkdir()
+        path.write_text("fallback SECRET", encoding="utf-8")
         self.assertIn("fallback [redacted]", self.call("read_file", path=name)["content"])
         result = self.call("search_text", path=name, query="fallback")
         self.assertEqual(result["matches"][0]["text"], "fallback [redacted]")

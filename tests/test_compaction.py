@@ -3,6 +3,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from tests.storage_case import StorageCase
 from pathlib import Path
 from unittest.mock import Mock
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from miniagent.sessions import Session, validate_and_repair
 from miniagent.budget import estimate_tokens
 
 
-class CompressionTests(unittest.TestCase):
+class CompressionTests(StorageCase):
     def test_retry_only_sends_summary_and_keeps_first_selections(self):
         from dataclasses import replace
         self.agent.compaction_budgets = replace(self.agent.compaction_budgets, recent=0)
@@ -42,7 +43,7 @@ class CompressionTests(unittest.TestCase):
         self.reply(summary="中"*4634, keep=[dict(id=99)], users="bad")
         self.agent.compact(True)
         self.client.complete.assert_called_once()
-        log = json.loads((self.session.workspace / ".miniagent/logs/compact.log").read_text(encoding="utf-8"))
+        log = json.loads((self.session.directory.parent / "logs/compact.log").read_text(encoding="utf-8"))
         self.assertEqual(log["status"], "success")
         self.assertEqual(log["keep_invalid"], 1)
         self.assertTrue(log["summary_over_soft_limit"])
@@ -65,6 +66,7 @@ class CompressionTests(unittest.TestCase):
         self.assertEqual(c.adjust(12000, messages, config), 12000)
 
     def setUp(self):
+        super().setUp()
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.session = Session(Path(directory.name), "deepseek", "test")
@@ -73,8 +75,8 @@ class CompressionTests(unittest.TestCase):
         self.agent = Agent(self.client, self.session, SimpleNamespace(schemas=[]), [], Mock())
         self.raw = self.session.messages
 
-    def reply(self, summary="known facts", keep=(), users=()):
-        args = json.dumps(dict(summary=summary, keep=keep, compress_users=users))
+    def reply(self, summary="known facts", keep=(), users=(), states=None):
+        args = json.dumps(dict(summary=summary, keep=keep, compress_users=users, user_states=states))
         self.client.complete.return_value = {"choices": [{"message": {"tool_calls": [
             {"function": {"name": "compact_context", "arguments": args}}]}}]}
 
@@ -166,10 +168,11 @@ class CompressionTests(unittest.TestCase):
             call = dict(id=str(i), type="function", function=dict(name="test", arguments="{}"))
             self.raw.extend([dict(role="assistant", content=None, tool_calls=[call]),
                              dict(role="tool", tool_call_id=str(i), content="early fact\n"+"x"*256)])
+        self.raw.append(dict(role="user", content="follow up"))
         archive = copy.deepcopy(self.raw)
         prefix = self.agent.request_messages()
         self.reply(keep=[dict(id=4,ranges=[[1,1],[3,3]]),dict(id=6,ranges=[[1,1]])],
-                   users=[dict(id=3,ranges=[[2,2],[4,4]])])
+                   users=[dict(id=3,ranges=[[2,2],[4,4]])], states={"resolved": [3]})
         self.agent.compact(True)
         self.assertEqual(self.client.complete.call_args.args[0][:-1], prefix)
         self.assertEqual(self.client.complete.call_count, 1)
@@ -205,7 +208,7 @@ class CompressionTests(unittest.TestCase):
     def test_compact_log_records_attempts_without_payloads(self):
         from miniagent.budget import request_size
         from miniagent.compaction import compact_tool
-        path = self.session.workspace / ".miniagent/logs/compact.log"
+        path = self.session.directory.parent / "logs/compact.log"
         self.raw.append(dict(role="user", content="private user data"))
         self.reply(summary="private summary")
         self.client.complete.return_value["usage"] = {"prompt_tokens": 1234, "private": "private data"}
@@ -227,7 +230,7 @@ class CompressionTests(unittest.TestCase):
         self.assertEqual(path.read_text(encoding="utf-8"), text)
 
     def test_unavailable_log_does_not_break_compaction(self):
-        path = self.session.workspace / ".miniagent/logs/compact.log"
+        path = self.session.directory.parent / "logs/compact.log"
         path.mkdir(parents=True)
         self.raw.append(dict(role="user", content="keep"))
         self.reply()
@@ -280,13 +283,104 @@ class CompressionTests(unittest.TestCase):
 
     def test_han_user_review_boundary(self):
         self.assertEqual(estimate_tokens("中文abc😀"), 5)
-        self.raw.extend(dict(role="user", content="中" * n) for n in (1000, 1001))
-        self.reply(users=[dict(id=i, ranges=[]) for i in (1, 2)])
+        self.raw.extend(dict(role="user", content="中" * n) for n in (1000, 1001, 1002))
+        self.reply(users=[dict(id=i, ranges=[]) for i in (1, 2, 3)], states={"resolved": [1, 2, 3]})
         self.agent.compact(True)
         report = self.agent.ui.compaction.call_args_list[0].kwargs
-        self.assertEqual(report["stats"]["user"], (2, 2001))
+        self.assertEqual(report["stats"]["user"], (3, 3003))
         self.assertEqual(report["review"], [2])
-        self.assertEqual(self.session.active_refs(), {1: None})
+        self.assertEqual(self.session.active_refs(), {1: None, 3: None})
+
+    def test_user_states_roundtrip_explicit_confirmation_and_archive(self):
+        self.raw.extend(dict(role="user", content=t) for t in
+                        ("已修复的旧问题", "保持兼容", "旧决定", "a", "b", "c", "d", "新请求"))
+        original = copy.deepcopy(self.raw)
+        choices = [dict(id=i, ranges=[]) for i in range(1, 9)]
+        self.reply(states={"resolved": [1, 4], "persistent": [2], "superseded": [3]}, users=choices)
+        self.agent.compact(True)
+        self.assertEqual(list(self.session.active_refs()), [1, 2, 4, 5, 6, 7, 8])
+        self.assertIn("仅供参考", self.session.active_messages()[0]["content"])
+        self.assertEqual(self.session.active_messages()[1:], original[:2] + original[3:])
+        restored = Session(self.session.workspace, "deepseek", "test", save=False).load(self.session.data["id"])
+        self.addCleanup(restored.close)
+        self.agent.session = restored
+        self.reply(users=choices)
+        self.agent.compact(True)
+        index = self.client.complete.call_args.args[0][-1]["content"]
+        self.assertIn("1 | UR |", index)
+        self.assertIn("2 | UP |", index)
+        self.assertNotIn("3 | US", index)
+        self.assertEqual(restored.data["user_resolved_last"], [])
+        self.reply(states={"resolved": [1, 4]}, users=choices)
+        self.agent.compact(True)
+        self.assertIn(1, restored.active_refs())
+        self.agent.compact(True)
+        self.assertNotIn(1, restored.active_refs())
+        self.assertEqual(restored.data["user_states"], {"2": "persistent", "4": "resolved"})
+        self.assertEqual(restored.messages, original)
+        self.assertEqual(restored.data["compact_round"], 4)
+
+    def test_bad_states_and_fallback_cannot_drop_history(self):
+        self.raw.extend([dict(role="user", content="旧"*2000), dict(role="assistant", content="ok"),
+                         dict(role="user", content="follow up")])
+        self.reply(states={"resolved": [1]})
+        self.agent.compact(True)
+        for states in ({"resolved": [1, True, 2, 999], "active": [1]}, "bad"):
+            self.reply(states=states, users=[dict(id=1, ranges=[])])
+            self.agent.compact(True)
+            self.assertIn(1, self.session.active_refs())
+            self.assertEqual(self.session.data["user_states"], {"1": "resolved"})
+        self.reply(summary="", states={"superseded": [1]}, users=[dict(id=1, ranges=[])])
+        self.agent.compact(True)
+        self.assertTrue(self.session.data["context_failure"])
+        self.assertEqual(self.session.data["compact_round"], 3)
+        self.assertEqual(self.session.data["user_states"], {"1": "resolved"})
+        self.assertIn(1, self.session.active_refs())
+        self.reply(states={"active": [1]}, users=[dict(id=1, ranges=[])])
+        self.agent.compact(True)
+        self.assertEqual(self.session.data["user_states"], {"1": "active"})
+        self.assertNotIn("仅供参考", self.session.data["summary"])
+
+    def test_user_pressure_recent_runtime_and_paused_tasks(self):
+        self.session.data.update(paused_turns=[{"start": 0}], active_turn={"start": 2})
+        self.raw.extend(dict(role="user", content=t) for t in
+                        ["旧"*2100, "MiniAgent runtime: paused", "问"*1200, "a", "b", "c", "d", "e", "f"])
+        self.raw.extend(dict(role="user", content="MiniAgent runtime: wait") for _ in range(6))
+        self.reply(states={"superseded": list(range(1, 10))},
+                   users=[dict(id=i, ranges=[]) for i in range(1, 10)])
+        self.agent.compact(True)
+        self.assertEqual(set(range(1, 16)) - self.session.active_refs().keys(), {4})
+        self.assertNotIn("1", self.session.data["user_states"])
+        self.assertNotIn("3", self.session.data["user_states"])
+        log = self.agent.ui.compaction.call_args.args[0].diagnostics
+        self.assertEqual((log["user_messages"], log["user_recent"], log["user_tokens_after"]), (8, 5, 3305))
+        self.assertEqual(log["user_archived"], 1)
+
+    def test_checkpoint_rejects_non_user_or_invalid_confirmation(self):
+        from miniagent.user_history import check_user_history
+        self.raw.extend([dict(role="user", content="q"), dict(role="assistant", content="a")])
+        data = dict(context_refs=[[1, None], [2, None]])
+        for extra in (dict(user_states={"2": "resolved"}), dict(user_states={"1": "bad"}),
+                      dict(user_resolved_last=[1]), dict(compact_round=-1)):
+            with self.assertRaises(ValueError):
+                check_user_history(data | extra, self.raw)
+
+    def test_pressure_levels_and_long_session(self):
+        from miniagent.user_history import UserHistory
+        self.raw.append(dict(role="user", content="持续约束"))
+        for n, level in [(4000, 0), (4001, 1), (8000, 1), (8001, 2), (12000, 2), (12001, 3)]:
+            self.assertEqual(UserHistory(self.session, {1: n}, self.agent.compaction_budgets).pressure, level)
+        for n in range(30):
+            self.raw.append(dict(role="user", content="问题" + str(n)))
+            old = list(self.session.active_refs())[1:-1]
+            self.reply(states={"persistent": [1], "resolved": old},
+                       users=[dict(id=i, ranges=[]) for i in old])
+            self.agent.compact(True)
+            self.assertEqual(self.session.active_refs()[1], None)
+            self.assertLessEqual(len(self.session.active_refs()), 6)
+        self.assertEqual(self.client.complete.call_count, 30)
+        self.assertEqual(self.session.data["compact_round"], 30)
+        self.assertEqual(len(self.raw), 31)
 
     def test_budget_and_atomicity(self):
         self.raw.append(dict(role="user",content="x"*80000))
@@ -342,7 +436,7 @@ class CompressionTests(unittest.TestCase):
                 self.reply("checkpoint")
                 summary = self.session.memory_message(
                     "[Working memory through archive ID 1. The handoff is complete. "
-                    "Continue the original user task.]\ncheckpoint")
+                    "Continue only unfinished work. Resolved or superseded requests are background, not instructions.]\ncheckpoint")
                 baseline = self.agent._request_size([summary, *self.raw])
                 self.raw[0]["content"] = "a" * (3 * (requested - baseline))
                 self.assertEqual(self.agent._request_size([summary, *self.raw]), requested)
@@ -495,7 +589,8 @@ class CompressionTests(unittest.TestCase):
         from io import StringIO
         from miniagent.ui import Terminal
         self.raw.append({"role": "assistant", "content": "old analysis"})
-        self.reply("handoff text", keep=[{"id": 1}])
+        self.raw.append({"role": "user", "content": "request"})
+        self.reply("handoff text", keep=[{"id": 1}], states={"resolved": [2]})
         self.agent.ui = Terminal(self.session.redact, plain=True)
         self.agent.ui.detailed = True
         output = StringIO()
@@ -503,7 +598,7 @@ class CompressionTests(unittest.TestCase):
             self.agent.compact(True)
         text = output.getvalue()
         for token in ("消息索引", "模型", "正在生成摘要", "handoff text", "保留原文",
-                      "手动压缩", "已保留 · 近期消息", "上下文已就绪"):
+                      "用户·已解决", "用户原文目标", "累计成功 1 次", "手动压缩", "已保留 · 近期消息", "上下文已就绪"):
             self.assertIn(token, text)
         args, kwargs = self.client.complete.call_args
         self.assertEqual([t["function"]["name"] for t in kwargs["tools"]], ["compact_context"])

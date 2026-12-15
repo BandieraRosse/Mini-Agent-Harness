@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from tests.storage_case import StorageCase
 from unittest.mock import Mock, patch
 
 from miniagent.api import APIError
@@ -18,8 +19,9 @@ from tests.test_core import ScriptedClient, call, completion
 from tests.test_processes import python_command
 
 
-class TurnLifecycleTests(unittest.TestCase):
+class TurnLifecycleTests(StorageCase):
     def setUp(self):
+        super().setUp()
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

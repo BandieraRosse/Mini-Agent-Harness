@@ -2,6 +2,7 @@ import copy
 import json
 import tempfile
 import unittest
+from tests.storage_case import StorageCase
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -45,8 +46,9 @@ class ScriptedClient:
         return copy.deepcopy(result)
 
 
-class AgentTests(unittest.TestCase):
+class AgentTests(StorageCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.workspace = Path(self.temp.name)

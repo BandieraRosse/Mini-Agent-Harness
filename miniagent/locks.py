@@ -5,6 +5,8 @@ import os
 import stat
 import time
 
+from .storage import ensure_workspace, prepare_workspace
+
 if os.name == "nt":
     import msvcrt
 else:
@@ -17,7 +19,8 @@ class LockBusyError(BlockingIOError):
 
 def acquire_lock(workspace, name, *, check_cancelled=None):
     """Return an open lock handle. Closing it (including process exit) releases it."""
-    directory = workspace / ".miniagent" / "locks"
+    root = prepare_workspace(workspace) if name == "workspace.lock" else ensure_workspace(workspace)
+    directory = root / "locks"
     path = directory / name
     if path.resolve() != path or path.is_symlink():
         raise OSError(f"Unsafe MiniAgent lock path: {path}")

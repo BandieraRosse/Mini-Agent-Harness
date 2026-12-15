@@ -5,12 +5,14 @@ import io
 import json
 import tempfile
 import unittest
+from tests.storage_case import StorageCase
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from miniagent.cli import main
 from miniagent.sessions import Session
+from miniagent.storage import workspace_root
 from tests.test_cli import completion
 
 
@@ -22,8 +24,9 @@ def create_call(identifier, path):
     }])
 
 
-class CLIInteractionTests(unittest.TestCase):
+class CLIInteractionTests(StorageCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.workspace = Path(self.temp.name)
@@ -69,7 +72,7 @@ class CLIInteractionTests(unittest.TestCase):
         self.assertEqual([item["content"] for item in requests[1]["messages"] if item["role"] != "system"],
                          ["first task", "first answer", "second task"])
         self.assertEqual(discovered, [])
-        files = list((self.workspace / ".miniagent" / "sessions").glob("*.json"))
+        files = list((workspace_root(self.workspace) / "sessions").glob("*.json"))
         self.assertEqual(len(files), 1)
         self.assertEqual(json.loads(files[0].read_text(encoding="utf-8"))["model"], "model-after")
         self.assertIn("对话上下文保留", output)
@@ -187,7 +190,7 @@ class CLIInteractionTests(unittest.TestCase):
         self.assertIn("/continue（不接受参数）", output)
         self.assertIn("已中断；输入 /continue", output)
         self.assertIn("resumed answer", output)
-        path, = (self.workspace / ".miniagent" / "sessions").glob("*.json")
+        path, = (workspace_root(self.workspace) / "sessions").glob("*.json")
         saved = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(saved["status"], "complete")
         self.assertEqual([item["content"] for item in saved["messages"]], ["first task", "resumed answer"])

@@ -2,7 +2,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import tempfile
-import unittest
+from tests.storage_case import StorageCase
 from unittest.mock import patch
 
 from miniagent.locks import acquire_lock
@@ -33,8 +33,9 @@ def update_file(workspace, send, release):
     send.send(result)
 
 
-class WriterLockTests(unittest.TestCase):
+class WriterLockTests(StorageCase):
     def setUp(self):
+        super().setUp()
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.workspace = (Path(temp.name) / "并行 工作区").resolve()

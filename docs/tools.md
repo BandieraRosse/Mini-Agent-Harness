@@ -98,7 +98,7 @@
 
 多文件修改不构成文件系统事务：若操作系统在已替换部分文件后报错，结果明确包含 `partial_write`、`applied_files`，不会自动回滚用户文件。此时应重新读取相关文件再决定后续动作。
 
-开发排查时可用 `read_file` 或 `search_text` 显式指定 `.miniagent/logs/compact.log`，见[压缩诊断日志](usage.md#恢复排错与日志)。该文件仅可读，不参与默认搜索，指向其他文件的链接不可用。
+开发排查时可用 `read_file` 或 `search_text` 显式指定虚拟路径 `.miniagent/logs/compact.log`，由宿主映射到当前工作目录分区的诊断文件，见[压缩诊断日志](usage.md#恢复排错与日志)。该文件仅可读，不参与默认搜索，指向其他文件的链接不可用。
 
 所有文件路径必须解析到工作区内部。除上述只读例外，`..`、越界符号链接、NTFS 备用数据流、`.git`、`.miniagent`、`.deepseek_api_key`、`.openai_api_key`、`.api_key`、`.env` 和实际的 `.env.*` 文件都不可通过文件工具访问；`.env.example` 可作为普通示例文件使用。
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mini-agent-harness"
-version = "0.4.8"
+version = "0.4.9"
 description = "A lightweight, inspectable terminal coding agent"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,7 +21,7 @@ miniagent = "miniagent.cli:main"
 packages = ["miniagent", "miniagent.tools"]
 
 [tool.setuptools.package-data]
-miniagent = ["prompts/*.md", "system_skills/*/SKILL.md"]
+miniagent = ["web_assets/*", "prompts/*.md", "system_skills/*/SKILL.md"]
 
 [tool.coverage.run]
 source = ["miniagent"]

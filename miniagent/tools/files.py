@@ -10,7 +10,8 @@ import stat
 import tempfile
 
 from ..locks import acquire_lock
-from ..sessions import safe_compact_log
+from ..storage import home, workspace_root
+from ..sessions import COMPACT_LOG, safe_compact_log
 from ..tool_errors import ToolError, tool_failure
 
 
@@ -29,8 +30,10 @@ def _protected(parts: tuple[str, ...]) -> bool:
                for part in parts)
 
 
-def _source_visible(path: Path, profile: Path, directory: bool) -> bool:
+def _source_visible(path: Path, profile: Path, directory: bool, private: Path) -> bool:
     """Expose only the installed entry point and package within a shared profile."""
+    if path == private:
+        return False
     if not path.is_relative_to(profile):
         return True
     if path == profile:
@@ -50,9 +53,12 @@ def _source_visible(path: Path, profile: Path, directory: bool) -> bool:
 def _check_profile(candidate: Path, resolved: Path, read_only: bool):
     from ..config import user_directory
     profile = user_directory().resolve()
+    storage = home() / "workspaces"
+    if resolved.is_relative_to(storage) or candidate.is_relative_to(storage):
+        raise ToolError("Protected MiniAgent storage.", "PATH_DENIED")
     if not (resolved.is_relative_to(profile) or candidate.is_relative_to(profile)):
         return
-    if read_only and candidate == resolved and _source_visible(resolved, profile, resolved.is_dir()):
+    if read_only and candidate == resolved and _source_visible(resolved, profile, resolved.is_dir(), storage):
         return
     raise ToolError("MiniAgent user configuration and credentials are protected.", "PATH_DENIED")
 
@@ -80,6 +86,10 @@ class FileTools:
         if ".." in raw.parts:
             raise ToolError("Parent traversal ('..') is not allowed.", "PATH_DENIED")
         candidate = raw if raw.is_absolute() else self.workspace / raw
+        if read_only and candidate == self.workspace / ".miniagent" / COMPACT_LOG:
+            log = workspace_root(self.workspace) / COMPACT_LOG
+            if safe_compact_log(self.workspace, log):
+                return log
         try:
             lexical = candidate.relative_to(self.workspace)
             resolved = candidate.resolve(strict=False)
@@ -87,8 +97,7 @@ class FileTools:
         except (ValueError, RuntimeError) as exc:
             raise ToolError("Path is outside the workspace or traverses an invalid symlink.", "PATH_DENIED") from exc
         if _protected(lexical.parts) or _protected(relative.parts):
-            if not (read_only and candidate == resolved and safe_compact_log(self.workspace, candidate)):
-                raise ToolError("Protected secret, Git metadata, or session path is unavailable.", "PATH_DENIED")
+            raise ToolError("Protected secret, Git metadata, or session path is unavailable.", "PATH_DENIED")
         _check_profile(candidate, resolved, read_only)
         # Windows NTFS alternate streams must not bypass the filename checks.
         if any(":" in part for part in lexical.parts):
@@ -98,6 +107,8 @@ class FileTools:
         return resolved
 
     def _relative(self, path: Path) -> str:
+        if path.name == "compact.log" and path == workspace_root(self.workspace) / COMPACT_LOG:
+            return ".miniagent/logs/compact.log"
         return path.relative_to(self.workspace).as_posix()
 
     def _read(self, path: Path) -> tuple[bytes, str]:

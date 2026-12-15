@@ -2,6 +2,7 @@ import copy
 import json
 import tempfile
 import unittest
+from tests.storage_case import StorageCase
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,8 +16,9 @@ def tool_message(*ids):
         for call_id in ids]}
 
 
-class SessionTests(unittest.TestCase):
+class SessionTests(StorageCase):
     def setUp(self):
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.workspace = Path(self.temp.name)

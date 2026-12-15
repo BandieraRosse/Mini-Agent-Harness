@@ -43,7 +43,7 @@ wget -qO- http://SERVER:8765/install.sh | sh -s -- http://SERVER:8765 --add-to-p
 | --- | --- |
 | 程序及依赖 | `~/.local/share/miniagent/releases/<版本>-<摘要>/` |
 | 启动命令 | `~/.local/bin/miniagent` |
-| 项目会话 | 目标项目的 `.miniagent/sessions/` |
+| 项目会话 | [用户状态目录](usage.md#集中存储)下的 `workspaces/<目录名-摘要>/sessions/` |
 
 `--add-to-path` 向 `~/.profile` 以及当前 Bash/Zsh 的配置文件追加一条 PATH 设置，重复执行不重复添加。新终端会自动生效；当前终端执行：
 

@@ -24,24 +24,43 @@ def supported(config, mode):
 
 def require_images(config, mode):
     if not supported(config, mode):
-        raise ValueError("当前模型未启用图片输入。请切换模型，或确认接口支持后用 --vision on 启动。")
+        raise ValueError("当前模型未启用媒体输入。请切换模型，或确认接口支持后用 --vision on 启动。")
 
 
 def mime(data):
     if not 0 < len(data) <= MAX_BYTES:
-        raise ValueError("图片为空或超过 4 MiB。")
+        raise ValueError("媒体为空或超过 4 MiB。")
     if data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR" and data[-8:-4] == b"IEND":
         return "image/png"
     if data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"):
         return "image/jpeg"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and data[12:16] in (b"VP8 ", b"VP8L", b"VP8X"):
         return "image/webp"
-    raise ValueError("请使用 PNG、JPEG 或 WebP 图片。")
+    return _av_mime(data)
+
+
+def _av_mime(data):
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "audio/wav"
+    if len(data) >= 10 and (data.startswith(b"ID3") or (data[0] == 255 and data[1] & 230 == 226)):
+        return "audio/mpeg"
+    if len(data) >= 16 and data[4:8] == b"ftyp" and data[8:12] in (b"isom", b"mp41", b"mp42", b"iso2", b"avc1"):
+        return "video/mp4"
+    if data.startswith(bytes.fromhex("1a45dfa3")) and b"webm" in data[:128]:
+        return "video/webm"
+    raise ValueError("请使用 PNG、JPEG、WebP、WAV、MP3、MP4 或 WebM。")
+
+
+def require_media(config, mode, batch):
+    require_images(config, mode)
+    if any(not mime(data).startswith("image/") for data in batch):
+        if mode != "on" or config.provider != "openai" or config.uses_responses:
+            raise ValueError("音视频需要支持该格式的 OpenAI 兼容 Chat 接口，并显式指定 --vision on。")
 
 
 def read_image(path):
     if not path.is_file() or path.is_symlink():
-        raise ValueError("图片必须是普通文件。")
+        raise ValueError("媒体必须是普通文件。")
     with path.open("rb") as stream:
         data = stream.read(MAX_BYTES + 1)
     mime(data)
@@ -53,10 +72,10 @@ def _destination(config):
 
 
 def _path(session, digest):
-    root = session.directory / (session.data["id"] + ".images")
+    root = session.directory / (session.data["id"] + ".media")
     path = root / digest
     if root.is_symlink() or path.is_symlink() or path.resolve() != path:
-        raise ValueError("图片归档路径无效。")
+        raise ValueError("媒体归档路径无效。")
     return path
 
 
@@ -75,15 +94,16 @@ def _save(path, data):
 
 def snapshot(session, config, images):
     if not 1 <= len(images) <= MAX_IMAGES:
-        raise ValueError("每次最多附加 4 张图片。")
+        raise ValueError("每次最多附加 4 个附件。")
     for data in images:
         mime(data)
         if any(secret.encode() in data for secret in session.redact.secrets if len(secret) >= 8):
-            raise ValueError("图片包含已知密钥，请先移除。")
+            raise ValueError("媒体包含已知密钥，请先移除。")
     refs = []
     for data in images:
         digest = hashlib.sha256(data).hexdigest()
         if session.enabled:
+            session._ensure_writer()
             _save(_path(session, digest), data)
         else:
             session.image_memory[digest] = data
@@ -93,29 +113,29 @@ def snapshot(session, config, images):
 
 def validate_refs(refs):
     if not isinstance(refs, dict) or set(refs) != {"hashes", "destination"}:
-        raise ValueError("图片记录无效。")
+        raise ValueError("媒体记录无效。")
     hashes = refs["hashes"]
     if not isinstance(hashes, list) or not 1 <= len(hashes) <= MAX_IMAGES:
-        raise ValueError("图片数量无效。")
+        raise ValueError("媒体数量无效。")
     for digest in [*hashes, refs["destination"]]:
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
-            raise ValueError("图片摘要无效。")
+            raise ValueError("媒体摘要无效。")
 
 
 def archived(session, index, config=None):
     if type(index) is not int or not 1 <= index <= len(session.messages):
-        raise ValueError("图片消息编号无效。")
+        raise ValueError("媒体消息编号无效。")
     refs = session.messages[index - 1].get("images")
     validate_refs(refs)
     if config and refs["destination"] != _destination(config):
-        raise ValueError("图片所属接口已变化，请在新任务中明确重新附加。")
+        raise ValueError("媒体所属接口已变化，请在新任务中明确重新附加。")
     result = []
     for digest in refs["hashes"]:
         data = session.image_memory.get(digest)
         if data is None:
             data = read_image(_path(session, digest))
         if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError("图片归档已损坏，请重新附加。")
+            raise ValueError("媒体归档已损坏，请重新附加。")
         result.append(data)
     return result
 
@@ -131,7 +151,7 @@ def reserve(session):
     if index is None:
         return 0
     if type(index) is not int or not 1 <= index <= len(session.messages):
-        raise ValueError("图片消息编号无效。")
+        raise ValueError("媒体消息编号无效。")
     refs = session.messages[index - 1].get("images")
     validate_refs(refs)
     return len(refs["hashes"]) * TOKENS_PER_IMAGE
@@ -141,9 +161,10 @@ def attach(messages, session, config, mode):
     index = active_id(session)
     if index is None:
         return messages
-    require_images(config, mode)
+    batch = archived(session, index, config)
+    require_media(config, mode, batch)
     urls = [f"data:{mime(data)};base64," + base64.b64encode(data).decode("ascii")
-            for data in archived(session, index, config)]
+            for data in batch]
     original = session.messages[index - 1]["content"]
     for position, item in enumerate(messages):
         if item["role"] == "user" and item.get("content") == original:
@@ -151,12 +172,22 @@ def attach(messages, session, config, mode):
             result[position] = {**item, "input_images": urls}
             return result
     # Keep tool-result groups intact even when compaction archived the original turn.
-    return [*messages, {"role": "user", "content": f"Images for user message #{index}.", "input_images": urls}]
+    return [*messages, {"role": "user", "content": f"Media for user message #{index}.", "input_images": urls}]
 
 
 def parts(text, urls, *, responses):
     if responses:
+        if any(not url.startswith("data:image/") for url in urls):
+            raise ValueError("Responses 仅支持图片附件。")
         return [{"type": "input_text", "text": text},
                 *({"type": "input_image", "image_url": url} for url in urls)]
     return [{"type": "text", "text": text},
-            *({"type": "image_url", "image_url": {"url": url}} for url in urls)]
+            *(_chat_part(url) for url in urls)]
+
+
+def _chat_part(url):
+    if url.startswith("data:audio/"):
+        fmt = "wav" if url.startswith("data:audio/wav;") else "mp3"
+        return {"type": "input_audio", "input_audio": {"format": fmt, "data": url.split(",", 1)[1]}}
+    field = "video_url" if url.startswith("data:video/") else "image_url"
+    return {"type": field, field: {"url": url}}

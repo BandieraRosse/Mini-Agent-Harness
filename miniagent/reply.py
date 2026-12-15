@@ -3,12 +3,16 @@
 from .messages import MessageDisplay
 
 
+def _preview_enabled(ui):
+    return ui.editor is not None or getattr(ui, "preview", False) is True
+
+
 class ReplyDisplay:
     def __init__(self, ui, config, pending_jobs):
         self.ui = ui
         self.native = getattr(config, "uses_responses", False)
         self.deepseek = getattr(config, "deepseek_thinking", False) is True
-        self.preview = self.native and ui.editor is not None and not pending_jobs
+        self.preview = self.native and _preview_enabled(ui) and not pending_jobs
         self.display = MessageDisplay(ui.stream, stream_final=not pending_jobs)
 
     def callbacks(self):
@@ -52,7 +56,7 @@ def discard_reply(ui, config, interrupted):
         ui.finish_summary(interrupted=True)
         ui.end_request()
     ui.discard_tool_stream(interrupted=True)
-    if getattr(config, "uses_responses", False) and ui.editor is not None:
+    if getattr(config, "uses_responses", False) and _preview_enabled(ui):
         ui.reconcile_preview(None)
     else:
         ui.end_stream()

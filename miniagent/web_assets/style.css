@@ -1,0 +1,91 @@
+:root{color-scheme:dark;--bg:#101318;--panel:#171b22;--line:#2a303a;--dim:#9aa6b6;--ink:#e4ebf2;--mint:#75e1c0;font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg)}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:grid;grid-template-columns:264px minmax(0,1fr)}
+button,textarea{font:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer;padding:7px 11px;border-radius:8px;text-align:left}
+button:hover:not(:disabled),button:focus-visible{background:#ffffff0d;color:var(--mint)}
+button:disabled{opacity:.5;cursor:default}
+[hidden]{display:none!important}
+aside,main{display:flex;flex-direction:column;min-height:0}
+aside{background:#15191f;border-right:1px solid var(--line);padding:0 16px}
+.brand,header,.bar,footer,.sidefoot{display:flex;align-items:center;gap:12px}
+.brand,header{height:66px;flex-shrink:0}
+.brand{font-size:18px;font-weight:640;letter-spacing:-.4px;padding:0 6px}
+.mark{display:grid;place-content:center;background:var(--mint);border-radius:8px;width:29px;height:29px;color:#10241e;font:bold 20px monospace;padding-bottom:4px}
+.new{margin:12px 0 5px;border:1px solid #37554e;color:var(--mint);background:#192f2b;padding:10px 14px}
+h3{color:var(--dim);font-size:12px;font-weight:500;margin:26px 9px 9px}
+#folder{margin:0 9px;font-weight:600;overflow-wrap:anywhere}
+#path{margin:2px 9px;color:var(--dim);overflow-wrap:anywhere;max-height:85px;overflow:auto}
+#count{float:right;font:12px monospace}
+nav,#feed,pre{overflow:auto;scrollbar-width:thin;scrollbar-color:#343c46 transparent}
+nav{flex:1}
+nav button{display:block;width:100%;margin-bottom:4px;padding:10px 9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+nav small{display:block;font-size:11px;color:var(--dim);margin-top:4px}
+nav .selected{background:#233431;color:var(--mint)}
+.sidefoot{border-top:1px solid var(--line);padding:12px 0;color:var(--dim)}
+header{padding:0 30px;border-bottom:1px solid var(--line)}
+#title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
+#status{white-space:nowrap;color:var(--mint);font-size:12px}
+#status:before{content:"●";font-size:9px;margin-right:6px}
+#info,#budget,#resume,#close{margin-left:auto;white-space:nowrap}
+#info,#model,footer,.bar,#welcome p{color:var(--dim);font-size:13px}
+.column{width:min(830px,92%);margin:0 auto}
+#feed{flex:1;padding:26px 0;overflow-anchor:none}
+#welcome{padding:clamp(30px,15vh,170px) 0 28px;text-align:center}
+#welcome .mark{width:50px;height:50px;margin:auto;border-radius:14px;font-size:32px}
+h1{font-size:clamp(22px,3vw,30px);margin:20px 0 0;font-weight:600;letter-spacing:.5px}
+.choices{display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin-top:26px}
+.choices button,#details button[data-task],#deny{border:1px solid var(--line);padding:11px 16px}
+code{font:13px monospace;color:var(--mint);margin-left:10px}
+article{margin:14px 0;overflow-wrap:anywhere;white-space:pre-wrap;font-size:15px;line-height:1.85}
+.user{background:#212832;border-radius:14px 14px 3px 14px;padding:12px 18px;margin:10px 0 24px auto;max-width:88%;width:fit-content}
+.assistant{margin-bottom:24px}
+.assistant:before{content:"›_   MiniAgent";display:block;color:var(--mint);font:600 14px monospace;margin-bottom:10px}
+.usage,.notice,.summary,.info{font-size:13px;color:var(--dim)}
+.tool,.summary,pre,.info{font:13px/1.7 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+details{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:10px 15px}
+summary{cursor:pointer;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:#b2c7df}
+summary:before{content:"▸  ";color:var(--dim)}
+details[open] summary:before{content:"▾  "}
+pre{max-height:46vh}
+.bottom{padding:12px 0}
+form,#approval,dialog{border:1px solid #394451;background:var(--panel);border-radius:16px;padding:14px;position:relative}
+form:focus-within{border-color:#51786e}
+textarea{width:100%;outline:none;resize:none;font-size:15px;max-height:24vh;padding:2px 5px}
+.bar{gap:4px;margin-top:7px}
+#model{margin-left:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#send{font-size:22px;line-height:22px;border-radius:10px;width:37px;text-align:center;flex-shrink:0}
+#resume[hidden]+#send{margin-left:auto}
+.primary,.primary:hover:not(:disabled){background:var(--mint);color:#10241e}
+#add{font-size:19px;line-height:20px}
+footer{font-size:12px;padding:4px;gap:14px}
+#budget{padding-right:0}
+#actions{position:absolute;bottom:calc(100% + 6px);left:0;width:260px;max-height:35vh;overflow:auto;border-radius:10px;border:1px solid var(--line);padding:6px;background:#1f2630}
+#actions button{width:100%}
+#approval{border-color:#ac884e;margin-bottom:10px}
+#approval strong{color:#f3c987}
+#approval pre{max-height:26vh}
+#approval button{margin-right:10px;padding:7px 14px}
+#error,.error{color:#ffaea6;overflow-wrap:anywhere;margin:8px 0}
+#queue,.attachments{display:flex;gap:6px;flex-wrap:wrap}
+#queue button,.attachments button{max-width:100%;overflow-wrap:anywhere;color:var(--mint);font-size:13px;background:#ffffff08;margin:4px}
+dialog{width:min(560px,94%);padding:24px;color:inherit}
+dialog::backdrop{background:#0009}
+.x{float:right;font-size:20px}
+progress{width:100%;accent-color:var(--mint);margin-bottom:18px}
+#preview{width:fit-content;max-width:94%}
+#preview :is(video,img,audio){max-height:75vh;max-width:80vw;display:block}
+#menu,#close{display:none}
+@media(max-width:760px){
+ body{display:block}main{height:100%}aside{display:none;position:fixed;inset:0 auto 0 0;width:min(320px,90%);z-index:3;box-shadow:0 0 0 100vw #0008}
+ .open aside{display:flex}#menu,#close{display:block}header{padding:0 8px;height:55px;gap:5px}
+ #info{font-size:12px;padding:4px}#welcome{padding:5vh 0}.choices{gap:6px}.choices button{padding:7px}
+ .bottom{padding-bottom:4px}#saving{display:none}footer{gap:3px;font-size:11px}form{padding:9px}
+}
+.add{color:#86deb8}
+.remove{color:#ffaba5}
+.hunk{color:#99bdff}
+nav button.selected:disabled{opacity:1}
+.literal{color:#a1dfce;font:14px/1.7 ui-monospace,Consolas,monospace;background:#1c262b}
+.strong{font-weight:700;color:#fff}
+.link{color:#a6caf9;text-decoration:underline}

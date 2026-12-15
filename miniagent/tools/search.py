@@ -6,7 +6,7 @@ import fnmatch
 import os
 from pathlib import Path
 
-from .. import config
+from .. import config, storage
 from ..tool_errors import ToolError
 
 
@@ -90,6 +90,7 @@ class SearchTools:
     def _walk(self, base: Path, scan: _ScanState, directory_prefix: tuple[str, ...] = ()):
         """Discover files in name order within each directory."""
         protected_dir = config.user_directory().resolve()
+        private = storage.home() / "workspaces"
         workspace_depth = len(self.workspace.parts) if directory_prefix else 0
         pending = [base]
         scanned = found = 0
@@ -120,7 +121,7 @@ class SearchTools:
                     if item.is_symlink():
                         continue
                     entry = Path(item.path)
-                    if not _source_visible(entry, protected_dir, item.is_dir(follow_symlinks=False)):
+                    if not _source_visible(entry, protected_dir, item.is_dir(follow_symlinks=False), private):
                         continue
                     # Windows directory enumeration also supplies the reparse tag.
                     # Name surrogates (including junctions) can redirect traversal.
@@ -153,6 +154,7 @@ class SearchTools:
     def _list_directory(self, path: str = ".", offset: int = 0, limit: int = 100) -> dict:
         base = self._path(path, directory=True, read_only=True)
         profile = config.user_directory().resolve()
+        private = storage.home() / "workspaces"
         entries = []
         scan_truncated = False
         with os.scandir(base) as iterator:
@@ -162,7 +164,7 @@ class SearchTools:
                     scan_truncated = True
                     break
                 entry = Path(item.path)
-                if self._safe_entry(entry) and _source_visible(entry, profile, item.is_dir(follow_symlinks=False)):
+                if self._safe_entry(entry) and _source_visible(entry, profile, item.is_dir(follow_symlinks=False), private):
                     entries.append(entry)
         entries.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
         result = []

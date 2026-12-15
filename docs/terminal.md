@@ -35,6 +35,8 @@ API 网络读取在等待 socket 就绪时每 100 毫秒检查取消，避免 Wi
 
 默认 Token 模式下，每次手动或自动压缩各占一条记录。压缩期间默认展开，显示历史消息统计、需审查的用户消息、预算、消息索引和等待时间。完成后自动收起，保留压缩前后估算、变化百分比、耗时和请求用量。降级、应急预算和失败在标题提示。
 
+展开后，用户消息类型旁标注任务状态，原文去向单独显示。已解决的提问仍可能全文保留。摘要区显示累计成功压缩次数、用户正文压缩前后用量及节选和归档条数。预算区显示用户目标、压力、长消息条数及最近用户消息的开销。
+
 点击压缩标题一次即可展开摘要、保留条数和所有可用分区。各分区可单独收起，再次打开整条压缩记录时各分区全部展开。Ctrl+T 或普通模式的 `--verbose` 也会显示全部分区。
 
 - **模型建议**列出通过校验的范围及实际处理结果。近期消息可能已覆盖模型建议的范围，一条消息只计一次。
@@ -139,6 +141,10 @@ API 网络读取在等待 socket 就绪时每 100 毫秒检查取消，避免 Wi
 | [bottom_pane/textarea.rs](https://github.com/openai/codex/blob/6326163b9abd7802c0e57be4e326e5f898bbba75/codex-rs/tui/src/bottom_pane/textarea.rs) | 字符边界与显示列分离、移动与删除保持一致 |
 
 统一终端改动参考本机 Codex `afb436df8b70bb5bc57b86d9a3e829968988cd21` 的 [tui.rs](https://github.com/openai/codex/blob/afb436df8b70bb5bc57b86d9a3e829968988cd21/codex-rs/tui/src/tui.rs) 与 [transcript_view.rs](https://github.com/openai/codex/blob/afb436df8b70bb5bc57b86d9a3e829968988cd21/codex-rs/tui/src/transcript_view.rs)：终端由程序统一绘制，记录视口与输入光标分开管理。MiniAgent 使用专用终端线程处理渲染和按键，主线程串行运行 Agent；审批与取消通过 Event 传递。范围限于常用终端交互与运行中追加输入，未引入多 Agent、PTY stdin、插件或语音。
+
+## 工作目录与媒体
+
+`/workspaces` 查看集中管理的工作目录和会话数，`/sessions` 只列出当前目录的会话，`/logs` 查看最近压缩记录。`/media 路径` 添加附件，音视频需要显式开启支持。见[媒体输入](usage.md#图片输入)和[浏览器页面](usage.md#本地浏览器)。
 
 ## 添加图片
 

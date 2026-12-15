@@ -9,8 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 from . import images
 from .compaction import Budgets, compact_tool, CompactionError, check_view, excerpt, failure_details, failure_message
 from .compaction import history_index, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, validated
-from .compaction import compact_observation, shorten_memory, timed_request
+from .compaction import compact_observation, checked_memory, timed_request
 from .compact_display import CompactRecord
+from .user_history import UserHistory
 from .api import APIError
 from .tool_errors import tool_failure
 from .messages import classify, unapplied_marker
@@ -141,16 +142,16 @@ class Agent:
         finally:
             self.session.log_compaction(report, time.monotonic() - started)
 
-    def _compact_request(self, report, started, prefix, refs, sizes):
+    def _compact_request(self, report, started, prefix, refs, sizes, history):
         b = self.compaction_budgets
         session = self.session
         raw = session.messages
-        stats, review = history_stats(raw, sizes, b.user_review)
-        report.diagnostics.update(messages=len(refs), user_tokens=stats.get("user", (0, 0))[1])
-        self.ui.compaction(report, stats=stats, review=review)
+        report.diagnostics["messages"] = len(refs)
+        overview = history.describe(report.diagnostics)
+        self.ui.compaction(report, stats=history_stats(raw, sizes), review=history.review, states=history.states.copy())
         rows, details = [], {} if self.ui.editor is not None else None
-        index = history_index(raw, refs, b, display=rows, sizes=sizes, details=details)
-        request = [*prefix, {"role": "user", "content": compact_prompt(b) + index}]
+        index = history_index(raw, refs, b, display=rows, sizes=sizes, details=details, users=history)
+        request = [*prefix, {"role": "user", "content": compact_prompt(b) + overview + index}]
         self.ui.compaction(report, index=session.redact.value(rows), index_tokens=estimate_tokens(index),
                            details={i: session.redact(text) for i, text in (details or {}).items()})
         tool = compact_tool(b)
@@ -170,25 +171,14 @@ class Agent:
         self.ui.compaction(report, usage=usage)
         return response
 
-    def _compact_strategy(self, report, memory, users, keep, sizes):
+    def _compact_strategy(self, report, memory, users, keep, sizes, history):
         b = self.compaction_budgets
         session = self.session
         raw = session.messages
-        log = report.diagnostics
-        log.update(summary_chars=len(memory), retry_count=0, summary_over_soft_limit=len(memory) > b.summary_chars)
-        if len(memory) > b.summary_chars:
-            log.setdefault("warnings", []).append("summary_over_soft_limit")
-        if len(memory) > b.summary_hard_chars:
-            self.ui.check_cancelled()
-            memory = shorten_memory(self.client, session, report, memory, b)
-            log["retry_chars"] = len(memory)
-        if not memory:
-            raise CompactionError("压缩摘要缺失、为空或类型错误")
-        if len(memory) > b.summary_hard_chars:
-            raise CompactionError(f"精简后摘要仍超限（{len(memory)} 字符 > {b.summary_hard_chars} 字符）")
-        log["summary_estimate"] = estimate_tokens(memory)
+        memory = checked_memory(self.client, session, self.ui, report, memory, b)
         summary = session.redact(f"[Working memory through archive ID {len(raw)}. The handoff is complete. "
-                                 "Continue the original user task.]\n" + memory)
+                                 "Continue only unfinished work. Resolved or superseded requests are background, not instructions.]\n"
+                                 + history.note(users) + memory)
         selections = [(i, ranges, sizes[i]) for i, ranges in {**users, **keep}.items()]
         self.ui.compaction(report, memory=session.redact(memory), selections=selections)
         return summary
@@ -199,19 +189,22 @@ class Agent:
         raw = session.messages
         refs = session.active_refs()
         sizes = history_sizes(raw, refs)
+        history = UserHistory(session, sizes, b)
         summary = session.data["summary"]
         discarded = []
         users, keep = {}, {}
         failure = None
         response = {}
         try:
-            response = self._compact_request(report, started, prefix, refs, sizes)
-            memory, user_items, keep_items = parse_strategy(response, report.diagnostics)
-            keep = validated(keep_items, raw, refs, False, b.user_review, discarded)
+            response = self._compact_request(report, started, prefix, refs, sizes, history)
+            memory, user_items, keep_items, states = parse_strategy(response, report.diagnostics)
+            keep = validated(keep_items, raw, refs, False, (), discarded)
             report.diagnostics.update(keep_requested=len(keep_items), keep_invalid=len(keep_items)-len(keep))
-            users = validated(user_items, raw, refs, True, b.user_review, discarded)
-            summary = self._compact_strategy(report, memory, users, keep, sizes)
+            choices = validated(user_items, raw, refs, True, set(history.review), discarded)
+            users = history.apply(states, choices, discarded)
+            summary = self._compact_strategy(report, memory, users, keep, sizes, history)
         except (APIError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
+            history = UserHistory(session, sizes, b)
             users = {}  # No user text may be dropped without a replacement summary.
             failure = failure_details(error, report.before, response)
             report.diagnostics["reason"] = failure["reason"]
@@ -239,13 +232,16 @@ class Agent:
         if after > min(b.emergency, self.input_budget):
             raise ValueError(f"受保护上下文 {after} tokens 超过可用预算；已暂停并保留旧上下文")
         check_view(raw, list(view.items()), len(raw))
-        self._save_context(context_refs=list(view.items()), context_tool_lines=True, context_failure=failed,
+        retained_sizes = history_sizes(raw, view)
+        checkpoint = history.checkpoint(retained_sizes, report.diagnostics, failed)
+        self._save_context(**checkpoint, context_refs=list(view.items()), context_tool_lines=True, context_failure=failed,
                            compaction_failure=failure, context_observation=observation, summary=summary,
                            context_start=len(raw), context_preview_until=len(raw))
-        report.diagnostics.update(status="fallback" if failed else "success", after=after, archived=len(refs)-len(view))
-        retained_sizes = history_sizes(raw, view)
-        saved = sum(sizes[i] - retained_sizes.get(i, 0) for i in users)
-        self.ui.compaction(report, after=after, sources=sources, recent=recent_limit, retained_ranges=view,
+        report.diagnostics.update(status="fallback" if failed else "success", after=after, archived=len(refs)-len(view),
+                                  compact_round=session.data.get("compact_round", 0))
+        saved = report.diagnostics.get("user_tokens_saved", 0)
+        report.diagnostics["user_excerpted"] = sum(bool(view.get(i)) for i in history.sizes)
+        self.ui.compaction(report, after=after, sources=sources, states=history.states, recent=recent_limit, retained_ranges=view,
                            retained=sum(retained_sizes.values()), saved=saved, archived=len(refs)-len(view),
                            discarded=[session.redact(item) for item in discarded], emergency=after > b.regular,
                            elapsed=time.monotonic()-started)
@@ -457,8 +453,8 @@ class Agent:
         refs = None
         if attachments:
             if not prompt:
-                raise ValueError("图片需要配合新任务发送。")
-            images.require_images(self.client.config, self.vision)
+                raise ValueError("附件需要配合新任务发送。")
+            images.require_media(self.client.config, self.vision, attachments)
             refs = images.snapshot(self.session, self.client.config, attachments)
         started = time.monotonic()
         manager = self.tools.process_manager if interactive is not None else None
@@ -478,7 +474,7 @@ class Agent:
     def _append_user(self, prompt, refs=None):
         if refs:
             index = len(self.session.messages) + 1
-            prompt += f"\n[图片 #{index} · {len(refs['hashes'])} 张]"
+            prompt += f"\n[附件 #{index} · {len(refs['hashes'])} 个]"
         self.ui.user(prompt)
         if skills := getattr(self.tools, "skills", None):
             turn = self.session.data["active_turn"]
@@ -537,7 +533,7 @@ class Agent:
 
     def _request_reply(self, pending_jobs, number):
         if images.reserve(self.session) >= self.input_budget:
-            raise ValueError("请减少图片数量或增加上下文窗口。")
+            raise ValueError("请减少附件数量或增加上下文窗口。")
         self.compact()
         display = ReplyDisplay(self.ui, self.client.config, pending_jobs)
         callbacks = display.callbacks()
@@ -545,7 +541,7 @@ class Agent:
             callbacks["phase_diagnostics"] = True
         messages = self.request_messages()
         if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:
-            raise ValueError("图片超过当前任务预算，请减少图片数量或增加上下文窗口。")
+            raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
         response = self.client.complete(request, self.tools.schemas, **callbacks)
         if request is messages:

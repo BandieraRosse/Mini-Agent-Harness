@@ -119,6 +119,8 @@ def inspect_session(app, command, argument):
     ui, session = app.ui, app.session
     if command == "/sessions":
         show_sessions(ui, session)
+    elif command == "/logs":
+        ui.print("\n".join(session.recent_logs()) or "当前工作目录暂无压缩诊断记录。")
     elif command == "/save":
         session.save()
         ui.notice(f"已保存 {session.path}" if session.enabled else "当前为 --no-save 模式，会话仅保存在内存。")
@@ -135,12 +137,20 @@ def inspect_session(app, command, argument):
         show_skills(ui, app.skills)
 
 
+def show_workspaces(ui):
+    from .storage import home, workspaces
+    ui.notice(f"存储目录 {home()}")
+    for row in workspaces():
+        missing = "" if row["exists"] else "（目录已移除）"
+        ui.print(f"{row['count']:4}  {row['path']}{missing}")
+
+
 def image_command(app, argument):
     if not argument or argument == "clear":
         if argument:
             app.pending_images.clear()
         enabled = "可用" if images.supported(app.config, app.args.vision) else "未启用"
-        app.ui.notice(f"图片输入{enabled}，待发送 {len(app.pending_images)} 张。")
+        app.ui.notice(f"媒体输入{enabled}，待发送 {len(app.pending_images)} 个附件。")
         return
     images.require_images(app.config, app.args.vision)
     if argument in ("paste", "screenshot"):
@@ -161,13 +171,15 @@ def dispatch(app, prompt):
         return True
     if command in {"/new", "/clear"}:
         app.new_session(clear=command == "/clear")
-    elif command == "/image":
+    elif command == "/workspaces":
+        show_workspaces(ui)
+    elif command in ("/media", "/image"):
         image_command(app, argument)
     elif command == "/resume":
         resume(app, argument)
     elif command in {"/continue", "/cancel", "/compact"}:
         work(app, command, argument)
-    elif command in {"/sessions", "/save", "/status", "/stats", "/skills"}:
+    elif command in {"/sessions", "/logs", "/save", "/status", "/stats", "/skills"}:
         inspect_session(app, command, argument)
     elif command in {"/permissions", "/approval"}:
         permissions(ui, argument)

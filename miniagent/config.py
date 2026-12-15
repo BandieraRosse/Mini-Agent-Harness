@@ -214,15 +214,15 @@ def _clean_key(value: str) -> str:
     return key
 
 
-def load_saved_api_key(config: Config, workspace: Path) -> str | None:
+def load_saved_api_key(config: Config, workspace: Path, *, import_legacy=True) -> str | None:
     """User keys first; import legacy default-provider files once, never overwrite."""
     filename = PROVIDERS[config.provider][2]
     target = key_path(config)
     paths = [target]
-    if config.provider == "openai":
+    if import_legacy and config.provider == "openai":
         # Old custom keys remain bound to precisely the same endpoint.
         paths.append(target.with_name(target.name.replace("openai-", "custom-", 1)))
-    if config.base_url == LEGACY_KEY_BASE_URLS[config.provider]:
+    if import_legacy and config.base_url == LEGACY_KEY_BASE_URLS[config.provider]:
         paths.extend(directory / filename for directory in
                      dict.fromkeys((Path(workspace).resolve(), INSTALL_ROOT.resolve())))
     for path in paths:

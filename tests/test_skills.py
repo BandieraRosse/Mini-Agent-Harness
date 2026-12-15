@@ -3,7 +3,7 @@ import os
 import shlex
 import subprocess
 import tempfile
-import unittest
+from tests.storage_case import StorageCase
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -16,8 +16,9 @@ from miniagent.tools import ToolRegistry
 from tests.test_core import ScriptedClient, call, completion
 
 
-class SkillTests(unittest.TestCase):
+class SkillTests(StorageCase):
     def setUp(self):
+        super().setUp()
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

@@ -6,6 +6,8 @@
 
 支持[本地图片和截图](docs/usage.md#图片输入)。可用 `miniagent --provider deepseek --model deepseek-flash -i error.png "解释这张截图"`，也可在交互模式输入 `/image paste` 后提交问题。图片原件会发送到所选模型接口。
 
+浏览器模式运行 `miniagent web -C ./project`，打开终端打印的本机链接。支持会话恢复、流式回复、工具详情、逐次审批和附件预览。见[浏览器与集中存储](docs/usage.md#本地浏览器)。音视频发送需兼容 Chat 网关和 `--vision on`。
+
 ## 快速开始
 
 Linux/macOS 下可直接运行 `make` 或 `make run`：首次启动自动创建 `.venv` 并安装增强终端依赖，随后运行当前源码。复用 `dist/wheels/` 的校验缓存；缓存缺失或损坏时从官方 PyPI 下载，不依赖 pip 配置的镜像，也不需要安装项目构建依赖。需要 Python 3.10+（含 `venv`、`pip`）和 Make，在交互终端中运行。
@@ -116,4 +118,4 @@ curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh
 python -m unittest discover -s tests -q
 ```
 
-源码集中于 `miniagent/`；`agent.py` 保留兼容入口。会话保存在目标项目的 `.miniagent/sessions/`，由 JSON 检查点和 JSONL 增量组成。
+源码集中于 `miniagent/`；`agent.py` 保留兼容入口。会话按工作目录隔离，集中保存在用户状态目录下的 `workspaces/<目录名-摘要>/sessions/`，由 JSON 检查点和 JSONL 增量组成。

@@ -61,11 +61,39 @@ Windows、Linux 和 Termux 使用同一发布包和同一内置默认地址。�
 
 在 `/provider openai` 选择 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Claude Opus 5.5。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。离线候选包含 Gemini 4 的 `neon`、`hydrogen`、`argon`、`carbon`，以及 3.8、3.5 和旧版 3.1、3 系列；新模型排在前面，旧型号排在后面。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。Google AI Pro 的付费正式订阅支持 Claude Opus 5.5，具体可用性以网关和账号为准。MiniAgent 使用文本 Chat Completions 及模型提供的工具调用。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
 
+## 本地浏览器
+
+```bash
+miniagent web -C ./project
+miniagent web --port 0 --read-only -C ./project
+miniagent web --resume latest -C ./project
+```
+
+从源码运行可用 `python -m miniagent web`。默认仅监听 `127.0.0.1:8765`，用 `--port 0` 自动选择空闲端口。打开终端打印的完整链接，链接中的随机令牌相当于本次访问凭据，请勿分享。远程可用 `ssh -L 8765:127.0.0.1:8765 用户@主机` 转发同一端口，再打开原链接。不要公开代理该服务。
+
+每个服务固定一个工作目录和一个活动会话，多个标签页共享状态。侧栏新建或恢复会话，点击工具行查看详情和差异，点击上下文用量查看统计。输入 `/` 查看常用命令，Enter 发送，Shift+Enter 换行。可选择、拖入媒体或粘贴截图，点击附件预览。浏览器选择的本机附件在提交新任务时上传，随后发送到模型。会话恢复后，点附件按钮才从归档读取原件。播放能力取决于浏览器解码器。
+
+默认每条命令和文件修改都需确认，启动参数 `--read-only` 禁用命令和写入，`--trust` 自动允许操作。Shell 拥有服务进程的系统权限。页面不能更改权限、接口或密钥。浏览器只使用用户配置目录内该接口的现有密钥。首次使用请在终端 `/settings` 保存密钥再启动服务。没有密钥也可查看历史和本地统计。模型、接口、保存开关和上下文窗口等沿用启动参数。每次执行一个任务，执行中可中断，关闭标签页不停止服务，终端 Ctrl+C 关闭服务。
+
+## 集中存储
+
+Linux/macOS 默认使用 `~/.miniagent`，Windows 使用 `%LOCALAPPDATA%\MiniAgent`。可通过绝对路径 `MINIAGENT_HOME` 覆盖状态目录。配置与密钥仍使用下节的路径。所有操作同一工作目录的进程应使用相同的状态目录，以共享写锁。
+
+```text
+workspaces/<目录名-路径摘要>/
+  workspace.json       工作目录绝对路径
+  sessions/            JSON 检查点、JSONL 增量、<ID>.media/ 附件
+  logs/compact.log     最近 200 条压缩诊断
+  locks/               会话、日志和项目编辑锁
+```
+
+运行 `miniagent --list-workspaces` 或 `/workspaces` 查看目录及会话数。使用 `-C 路径 --list-sessions` 按项目查看，`/logs` 输出当前目录最近 10 条压缩诊断。路径以解析符号链接后的实际目录为准，同名目录和不同子目录分别管理。移动项目后会使用新记录。旧项目内的 `.miniagent/` 不读取、不迁移、不删除。状态目录含对话和媒体原件，请妥善保护。命令输出仍在内存中管理，作为工具结果进入会话的内容随会话保存。
+
 ## 用户配置与密钥
 
 交互启动依次选择来源、确认 OpenAI 兼容 API 地址、配置 API key 和选择模型。`--provider`、`--model` 或 `--base-url` 显式指定时跳过启动菜单。非交互输入不弹菜单。`/settings` 可以修改来源、URL、模型、API key 及查看存储位置。增强终端用方向键和 Enter，Esc 取消；普通交互终端输入编号，留空取消。
 
-用户目录为 Windows `%LOCALAPPDATA%\MiniAgent`，Linux/macOS `${XDG_CONFIG_HOME:-~/.config}/miniagent`。`config.json` 保存当前来源、各来源模型与地址；`keys/<来源>-<地址摘要>.key` 独立保存 API key。配置不跟随安装版本或项目目录，正常升级不会覆盖。项目指令 `AGENTS.md` 和 `.miniagent/sessions/` 会话仍属于项目。
+用户目录为 Windows `%LOCALAPPDATA%\MiniAgent`，Linux/macOS `${XDG_CONFIG_HOME:-~/.config}/miniagent`。`config.json` 保存当前来源、各来源模型与地址；`keys/<来源>-<地址摘要>.key` 独立保存 API key。配置不跟随安装版本或项目目录，正常升级不会覆盖。项目指令 `AGENTS.md` 仍从项目读取，会话使用集中存储。
 
 优先级为本次命令行参数、已保存配置、内置默认值。命令行覆盖本身不写回；交互切换会保存。`--trust` 等权限仅本次运行有效。切换来源会保存旧会话、停止后台任务并开始新会话；同一来源切换模型保留上下文。
 
@@ -165,12 +193,13 @@ Ctrl+C 中断当前模型生成或命令执行，回到可继续输入的状态�
 
 ## 恢复、排错与日志
 
-默认 token 模式的手动和自动压缩会在工作区 `.miniagent/logs/compact.log` 留下诊断。每行一个 JSON 对象，最新在前，所有会话共用最近 200 条。可直接让 MiniAgent “读取 .miniagent/logs/compact.log 前 5 行，分析最近的压缩回退和估算偏差”。读取结果会作为工具输出发送给模型。使用 `--no-save` 时不写日志，旧字符模式不记录。日志写入失败或锁被占用时跳过该次记录。
+默认 token 模式的手动和自动压缩会在集中存储的当前工作目录分区 `logs/compact.log` 留下诊断。文件工具提供只读虚拟路径 `.miniagent/logs/compact.log`。每行一个 JSON 对象，最新在前，所有会话共用最近 200 条。可直接让 MiniAgent “读取 .miniagent/logs/compact.log 前 5 行，分析最近的压缩回退和估算偏差”。读取结果会作为工具输出发送给模型。使用 `--no-save` 时不写日志，旧字符模式不记录。日志写入失败或锁被占用时跳过该次记录。
 
 - `status` 的 `success`、`fallback`、`aborted` 分别代表压缩成功、使用本地策略和未正常完成。排查时结合会话 ID、模型、耗时、`reason` 或 `error` 查看。
 - `summary_chars` 为初次摘要长度，超过 4,000 字符会记录提醒。超过 6,000 字符时只精简摘要一次，另记 `retry_usage`、`retry_chars`。可用 `keep_requested`、`keep_invalid`、`keep_retained` 查看请求、无效和最终留在上下文的 ID 数。
 - `estimate_ratio` 是服务端输入量除以原始估算量，`guard_estimate` 是窗口检查采用的估算量。
 - `before` 和 `after` 是常规请求的估算量。比较压缩请求本身时，用 `request_estimate` 对照同条记录中服务端返回的 `usage.prompt`。未收到用量时无法计算偏差。`user_tokens` 只估算可见用户正文。
+- `compact_round` 为当前会话自启用计数以来的成功压缩次数。`user_tokens_before`、`user_tokens_after` 和 `user_tokens_saved` 只统计用户可见原文，排除运行提示。`user_pressure` 显示审查力度，`user_states` 汇总本轮各状态条数，`user_excerpted` 和 `user_archived` 分别统计保留节选和退出活跃视图的用户消息数。
 - 日志不记录用户原文、摘要正文、工具参数、请求头或服务端错误正文。完整会话文件仍受文件工具保护。
 
 模型列表和推理连接错误会区分 TLS 意外断开（SSL EOF）、证书验证、DNS、连接拒绝和超时，不输出底层异常中的代理密码或凭据。SSL EOF 表示 TLS 连接被对端或网络中间环节提前关闭，不能据此判断 key 失效或模型无权限；先检查接口服务及网络连接，再重试。自建服务证书必须受系统信任且匹配访问地址；证书失败时需修正服务证书或配置受信任 CA。MiniAgent 的模型请求和模型列表查询默认直连，不读取环境或系统 HTTP/HTTPS 代理配置，包括 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 及其小写形式；无需设置 `NO_PROXY`。此设置不修改进程环境，Shell 子进程仍沿用自身的代理配置。证书校验始终开启。
@@ -189,7 +218,7 @@ miniagent -C /path/to/project --resume SESSION_ID --no-save
 
 `--no-save` 恢复只在内存中继续，不占用原会话的写锁。内置工具写项目文件时仍使用工作目录写锁；只需分析时可再加 `--read-only`。
 
-会话保存 assistant/tool 的完整对应关系。`.miniagent/sessions/SESSION_ID.json` 是完整检查点，旁边同名 `.jsonl` 是其后的增量；恢复时自动合并，显式保存或正常收尾时更新完整检查点。恢复后等待新指令；输入“检查当前状态后继续”即可。历史中的后台 job ID 不可在新进程使用，需要检查实际文件或重新运行必要的验证。强制关机后的未知结果不代表命令未执行。
+会话保存 assistant/tool 的完整对应关系。`workspaces/<目录名-摘要>/sessions/SESSION_ID.json` 是完整检查点，旁边同名 `.jsonl` 是其后的增量；恢复时自动合并，显式保存或正常收尾时更新完整检查点。恢复后等待新指令；输入“检查当前状态后继续”即可。历史中的后台 job ID 不可在新进程使用，需要检查实际文件或重新运行必要的验证。强制关机后的未知结果不代表命令未执行。
 
 遇到连接/空闲读取超时可提高 `--timeout`（默认 120 秒）。尚未收到生成内容时，部分网络错误与 429/5xx 默认最多重试两次。模型请求遇到 HTTP 429 或 503 时，等待时间取本地退避和有效 `Retry-After`（秒数或 HTTP 日期）中的较大值。服务端要求等待超过 30 秒时停止自动重试，可稍后用 `/continue` 继续。收到内容后不自动重试，不执行不完整工具调用。
 
@@ -212,6 +241,13 @@ miniagent -C /path/to/project --resume SESSION_ID --no-save
 
 ## 图片输入
 
+`--media`、`--image` 和 `-i` 共用附件队列，交互命令 `/media` 与 `/image` 相同。可混合添加最多 4 个附件，每个最多 4 MiB。图片之外支持按文件头识别 WAV、MP3、MP4 和 WebM。音视频只在显式指定 `--vision on`、来源为 `openai` 且使用 Chat Completions 时发送。请先确认模型和网关接受 `input_audio` 或 `video_url`。Responses 下会拒绝音视频。程序不转码、不提取帧、不做语音识别，理解能力由模型提供。
+
+```bash
+miniagent --provider openai --model my-audio-model --vision on --media sample.wav "整理这段录音"
+```
+
+
 工作区图片可通过 `-i` 或 `--image` 添加多次。路径相对于 `-C` 指定的目录，沿用文件工具的路径保护。每条任务最多 4 张，每张最多 4 MiB。程序按文件标记识别 PNG、JPEG、WebP，不解码或转码。
 
 ```bash
@@ -228,10 +264,10 @@ miniagent --provider openai --model my-vision-model --vision on --no-save -i err
 | `/image paste` | 获取本机剪贴板中的图片 |
 | `/image screenshot` | 在本机桌面选择截图区域 |
 | `/image clear` | 清空待发送列表 |
-| `/image #1` | 再次附加当前会话中标记为「图片 #1」的整组图片 |
+| `/image #1` | 再次附加当前会话中标记为「附件 #1」的整组媒体 |
 
 待发送列表供下一条新任务使用，`/continue` 沿用原任务的图片。新建、清空、切换来源或恢复会话会清空待发送列表。任务结束后再次提问如需原图，请按编号重新附加。
 
 `--vision auto` 按模型名称选择。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini、Opus 候选及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
 
-**注意隐私。** 提交任务后，图片原件及元数据会发送到所选模型接口，同一任务中的后续工作请求也会携带图片。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在 `.miniagent/sessions/<会话编号>.images/`，不加密。清理会话时一并删除对应目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。
+**注意隐私。** 提交任务后，媒体原件及元数据会发送到所选模型接口，同一任务中的后续工作请求也会携带附件。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在 当前存储分区的 `sessions/<会话编号>.media/`，不加密。手动清理会话时请一并删除对应附件目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。
