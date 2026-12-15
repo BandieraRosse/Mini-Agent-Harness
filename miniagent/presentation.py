@@ -108,6 +108,20 @@ def _edit_paths(record):
     return ", ".join(paths) or str(result.get("path", record.args.get("path", "files")))
 
 
+def _search_heading(name, args, result, path):
+    field, label, noun = {
+        "search_text": ("matches", "Regex" if args.get("regex") else "Search", "matches"),
+        "find_files": ("files", "Find", "files"),
+        "list_directory": ("entries", "List", "entries"),
+    }[name]
+    if name == "search_text" and args.get("files_only"):
+        field, noun = "files", "files"
+    query = " | ".join(map(str, args["queries"])) if isinstance(args.get("queries"), list) else args.get("query", args.get("pattern", "*"))
+    title = label if name == "list_directory" else f"{label} {_short(query)} in"
+    suffix = f" · {len(result.get(field, []))} {noun} returned" if result.get("ok") else ""
+    return title, _short(path), suffix
+
+
 def _heading(record, width):
     args, result = record.args, record.result or {}
     path = result.get("path", args.get("path", "."))
@@ -124,17 +138,7 @@ def _heading(record, width):
                 title += f" / {result['total_lines']}"
         return "Read", _short(path), title
     if name in {"search_text", "find_files", "list_directory"}:
-        field, label, noun = {
-            "search_text": ("matches", "Search", "matches"),
-            "find_files": ("files", "Find", "files"),
-            "list_directory": ("entries", "List", "entries"),
-        }[name]
-        if name == "search_text" and args.get("files_only"):
-            field, noun = "files", "files"
-        query = " | ".join(map(str, args["queries"])) if isinstance(args.get("queries"), list) else args.get("query", args.get("pattern", "*"))
-        title = label if name == "list_directory" else f"{label} {_short(query)} in"
-        suffix = f" · {len(result.get(field, []))} {noun} returned" if result.get("ok") else ""
-        return title, _short(path), suffix
+        return _search_heading(name, args, result, path)
     if name == "list_symbols":
         suffix = f" · {len(result.get('symbols', []))} returned" if result.get("ok") else ""
         return "Symbols", _short(path), suffix

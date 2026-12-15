@@ -4,6 +4,9 @@
 NEXT_ACTIONS = {
     "PERMISSION_DENIED": "Respect read-only mode; ask the user to change permissions if the task requires writes or commands.",
     "INVALID_ARGUMENT": "Correct the arguments before calling again.",
+    "INVALID_REGEX": "Correct the Python regular expression before retrying.",
+    "REGEX_TIMEOUT": "Simplify the expression or narrow the search path before retrying.",
+    "REGEX_WORKER_FAILED": "Use literal search or check the local Python installation.",
     "UNKNOWN_TOOL": "Use a tool from the advertised tool list.",
     "PATH_DENIED": "Use an allowed workspace path; do not bypass the restriction.",
     "NOT_FOUND": "Inspect the workspace and correct the path.",

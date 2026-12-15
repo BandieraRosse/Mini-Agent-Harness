@@ -80,6 +80,11 @@ class PresentationTests(unittest.TestCase):
                 self.assertIn("returned", text)
                 self.assertIn(next(iter(args.values())), text)
 
+    def test_regex_and_literal_search_titles(self):
+        for regex, label in [(True, "Regex"), (False, "Search")]:
+            record = ToolRecord("search_text", {"query": "^def", "regex": regex}, {"ok": True, "matches": []})
+            self.assertIn(label + " ^def", rendered(record))
+
     def test_success_output_preview_has_tail_and_disclosure(self):
         record = ToolRecord("run_command", {"command": "python -m unittest", "cwd": "tests"}, {
             "ok": True, "exit_code": 0, "elapsed": 1.23, "output": "one\ntwo\nthree\nfour\nfive"})

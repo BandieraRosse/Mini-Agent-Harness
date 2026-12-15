@@ -9,6 +9,9 @@
 | 错误码 | 恢复方式 |
 | --- | --- |
 | `INVALID_ARGUMENT` / `UNKNOWN_TOOL` | 修正参数或选择已提供的工具。 |
+| `INVALID_REGEX` | 根据错误位置修正 Python 正则语法。 |
+| `REGEX_TIMEOUT` | 简化表达式或缩小搜索目录。 |
+| `REGEX_WORKER_FAILED` | 检查本机 Python 安装，或明确改用字面搜索。 |
 | `PATH_DENIED` / `COMMAND_DENIED` | 遵守限制，不通过其他工具绕过。 |
 | `NOT_FOUND` / `FILE_EXISTS` / `UNSUPPORTED_FILE` | 检查路径、现有内容和文件格式。 |
 | `EDIT_CONFLICT` / `PATCH_CONTEXT_MISMATCH` | 重新读取受影响文件，再生成修改。 |
@@ -26,14 +29,22 @@
 | `read_skill(name, path="SKILL.md", offset=0)` | 只读工具，按当前任务目录检查名称，返回正文或 `references/`、`scripts/`、`assets/` 内 UTF-8 文本。单份最多 64 KB，每页 8000 字符，按 `truncated` 和 `next_offset` 续读。不跟随符号链接。 |
 | `list_directory(path=".", offset=0, limit=100)` | 列出目录，目录优先。`entries` 含 `path`、`type`；用 `next_offset` 翻页。 |
 | `find_files(pattern="*", path=".", offset=0, limit=100)` | 对工作区相对路径做 glob 匹配，无斜杠的模式匹配文件名。`**` 可匹配零级或多级目录，`*?[]` 不跨目录；返回 `files`，用 `next_offset` 翻页。 |
-| `search_text(query 或 queries, path=".", case_sensitive=true, offset=0, limit=100, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次。 |
+| `search_text(query 或 queries, regex=false, path=".", case_sensitive=true, offset=0, limit=100, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次。 |
 | `read_file(path, offset=1, limit=200, column=0)` | 返回带行号的 `content`。`offset` 从第 1 行起，`column` 从第 0 个字符起。 |
 | `list_symbols(path, offset=0, limit=100)` | 用 Python 标准库静态解析 `.py` / `.pyi`，返回 `[限定名, 类型, 起始行, 结束行]`。用 `next_offset` 翻页，再用 `read_file` 读取对应范围。语法错误时可直接读取源码。 |
 | `read_tool_result(tool_call_id, offset=0, limit=8000)` | 读取当前会话归档中的完整工具结果，不重新执行。偏移按序列化结果的字符计数；`limit` 为 1–24,000；返回 `content`、`next_offset`、`truncated`、`total_chars`。 |
 
 目录、查找、搜索和符号列表的 `limit` 范围为 1–200，`read_file` 为 1–1000。读取输出最多约 24,000 个文本字符；若返回非零 `next_column`，应连同 `next_offset` 继续读取同一行。`truncated` 表示还有结果，`scan_truncated` 表示需要缩小扫描范围。模型侧只在还有结果时提供下一页偏移。密钥在分页前脱敏，字符偏移对应脱敏后的文本。
 
-搜索项是非空、单行字面文本。`queries` 中每项最多 4,096 字符。`include_glob` / `exclude_glob` 使用与 `find_files` 相同的 glob 规则，始终匹配工作区相对路径，排除优先。`context_lines` 为 0–5。模型侧 `matches` 按 `path` 分组，`lines` 和可选的 `context` 均使用 `[行号, 文本]`，同一页的重叠上下文只发送一次。`truncated_lines` 列出文本被缩短的行号。`files_only=true` 返回去重的 `files`，此时偏移计数匹配文件；默认模式计数匹配行。使用标准库搜索并支持取消，翻页仍会重新扫描。
+默认按非空、单行字面文本搜索。`queries` 中每项最多 4,096 字符。`include_glob` / `exclude_glob` 使用与 `find_files` 相同的 glob 规则，始终匹配工作区相对路径，排除优先。`context_lines` 为 0–5。模型侧 `matches` 按 `path` 分组，`lines` 和可选的 `context` 均使用 `[行号, 文本]`，同一页的重叠上下文只发送一次。`truncated_lines` 列出文本被缩短的行号。`files_only=true` 返回去重的 `files`，此时偏移计数匹配文件；默认模式计数匹配行。使用标准库搜索并支持取消，翻页仍会重新扫描。
+
+设置 `regex=true` 时只接受一个 1–1,024 字符的单行 `query`，不接受 `queries`。按运行时 Python 的 `re.search` 语法逐行匹配，支持锚点、词边界、分组和 `|` 备选。每行最多计一次，不能跨行匹配。忽略大小写时使用 `re.IGNORECASE`，与字面搜索的 `casefold()` 在部分 Unicode 字符上有差异。例如查找普通和异步测试函数，JSON 里的反斜杠需要转义。
+
+```json
+{"query":"^\\s*(?:async\\s+)?def\\s+test_\\w+","regex":true,"include_glob":"tests/**/*.py","limit":20}
+```
+
+每次正则搜索启动一个本机 Python 子进程，编译一次表达式。主进程负责路径检查、读取、分页和脱敏，子进程通过管道接收模式和文本，返回跳过的命中数与行号。只读模式可用，无需 Shell 或外部搜索程序。单文件匹配限时 1 秒，整次搜索预算为 10 秒，等待时每 50 毫秒检查取消。超时会回收子进程并返回错误，丢弃本次部分结果，不自动改用字面匹配。普通字面搜索不启动子进程。
 
 搜索已知文件或目录时，直接设置 `path` 缩小扫描范围。先用具体关键词、较小的 `limit` 和默认的 `context_lines=0` 定位，再用 `read_file` 查看需要的行。路径未知时可用 `files_only=true` 先定位文件。
 
@@ -45,7 +56,7 @@
 
 每次发现最多检查 30,000 个目录项、10,000 个文件。超出上限时会保留已检查范围内的结果，并返回 `scan_truncated: true`，此时应缩小 `path` 范围。目录遍历复用枚举时取得的文件类型等信息。`search_text` 遇到 `Project/**/*.py` 这类带固定目录前缀的 `include_glob` 时会跳过无关子目录。默认没有路径过滤时，只为要返回的匹配计算相对路径。
 
-搜索先检查文件大小，并在全文没有关键词时跳过逐行处理。区分大小写的单词搜索在无需上下文、文件使用 LF 或 CRLF 换行时直接定位命中行。分页期间若目录内容变化，结果顺序也可能变化。
+搜索先检查文件大小。字面搜索在全文没有关键词时跳过逐行处理。区分大小写的单词搜索在无需上下文、文件使用 LF 或 CRLF 换行时直接定位命中行。分页期间若目录内容变化，结果顺序也可能变化。
 
 ## 文件修改
 

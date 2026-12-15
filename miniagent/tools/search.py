@@ -1,7 +1,8 @@
 """Bounded workspace traversal and search."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 import fnmatch
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from .. import config, storage
 from ..tool_errors import ToolError
 
 
+from .regex_worker import regex_worker
 from .files import _bounded_text, _protected, _source_visible, MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE
 
 
@@ -81,13 +83,56 @@ def _literal_matching_lines(content: str, needle: str):
         start = line_end + 1
 
 
+def _search_terms(query, queries):
+    if (query is None) == (queries is None):
+        raise ToolError("Provide exactly one of query or queries.")
+    if queries is not None and (not 1 <= len(queries) <= 16
+                                or any(not isinstance(term, str) or len(term) > 4096 for term in queries)):
+        raise ToolError("queries must contain 1..16 strings of at most 4096 characters each.")
+    terms = queries if queries is not None else [query]
+    if any(not term or "\n" in term or "\r" in term for term in terms):
+        raise ToolError("Search terms must be nonempty text on one line.")
+    return terms
+
+
+@dataclass(frozen=True)
+class _SearchOptions:
+    path: str = "."
+    case_sensitive: bool = True
+    offset: int = 0
+    limit: int = 100
+    include_glob: str = "*"
+    exclude_glob: str = ""
+    context_lines: int = 0
+    files_only: bool = False
+
+
+@dataclass
+class _SearchPage:
+    options: _SearchOptions
+    matches: list = field(default_factory=list)
+    count: int = 0
+    chars: int = 0
+    skipped: int = 0
+
+    def regex_hits(self, worker, content):
+        # Skip inside the child so even a large offset keeps the reply bounded.
+        files_only = self.options.files_only
+        skip = 0 if files_only else max(0, self.options.offset - self.count)
+        cap = 1 if files_only else self.options.limit - len(self.matches) + 1
+        skipped, numbers = worker.request(content, skip, cap, file=True)
+        self.count += skipped
+        lines = content.splitlines() if numbers else []
+        return lines, ((n, lines[n - 1]) for n in numbers)
+
+
 class SearchTools:
     def _safe_entry(self, entry: Path) -> bool:
         return (not entry.is_symlink() and not _protected((entry.name,))
                 and entry.name.lower() not in IGNORED_DIRS
                 and (entry.is_dir() or entry.suffix.lower() not in BINARY_SUFFIXES))
 
-    def _walk(self, base: Path, scan: _ScanState, directory_prefix: tuple[str, ...] = ()):
+    def _walk(self, base: Path, scan: _ScanState, directory_prefix: tuple[str, ...], check):
         """Discover files in name order within each directory."""
         protected_dir = config.user_directory().resolve()
         private = storage.home() / "workspaces"
@@ -95,13 +140,13 @@ class SearchTools:
         pending = [base]
         scanned = found = 0
         while pending:
-            self._check_cancelled()
+            check()
             folder = pending.pop()
             entries = []
             try:
                 with os.scandir(folder) as iterator:
                     for item in iterator:
-                        self._check_cancelled()
+                        check()
                         if scanned >= MAX_SCAN_ENTRIES:
                             scan.truncated = True
                             break
@@ -113,7 +158,7 @@ class SearchTools:
                 scan.skipped_directories += 1
             directories = []
             for item in sorted(entries, key=lambda entry: entry.name.lower()):
-                self._check_cancelled()
+                check()
                 name = item.name
                 if name.lower() in IGNORED_DIRS or ":" in name or _protected((name,)):
                     continue
@@ -186,7 +231,7 @@ class SearchTools:
         total = chars = 0
         scan = _ScanState()
         more = False
-        for entry in self._walk(base, scan):
+        for entry in self._walk(base, scan, (), self._check_cancelled):
             relative = self._relative(entry)
             if not _glob_matches(relative, pattern):
                 continue
@@ -202,31 +247,44 @@ class SearchTools:
                 "truncated": more or scan.truncated, "scan_truncated": scan.truncated,
                 "skipped_directories": scan.skipped_directories}
 
-    def _search_text(self, query: str | None = None, path: str = ".", case_sensitive: bool = True,
-                     offset: int = 0, limit: int = 100, include_glob: str = "*",
-                     exclude_glob: str = "", context_lines: int = 0, files_only: bool = False,
-                     queries: list[str] | None = None) -> dict:
-        if (query is None) == (queries is None):
-            raise ToolError("Provide exactly one of query or queries.")
-        if queries is not None and (not 1 <= len(queries) <= 16
-                                    or any(not isinstance(term, str) or len(term) > 4096 for term in queries)):
-            raise ToolError("queries must contain 1..16 strings of at most 4096 characters each.")
-        terms = queries if queries is not None else [query]
-        if any(not term or "\n" in term or "\r" in term for term in terms):
-            raise ToolError("Search terms must be nonempty literal text on one line.")
-        base = self._path(path, read_only=True)
+    def _search_text(self, query=None, queries=None, regex=False, **options):
+        params = _SearchOptions(**options)
+        terms = _search_terms(query, queries)
+        if regex and (queries is not None or len(query) > 1024 or any(c in query for c in _OTHER_LINE_BREAKS)):
+            raise ToolError("Regex requires a single-line query of 1..1024 characters.")
+        base = self._path(params.path, read_only=True)
         if not base.exists():
             raise ToolError("Search path does not exist.", "NOT_FOUND")
-        needles = set(terms if case_sensitive else (term.casefold() for term in terms))
-        literal = next(iter(needles)) if case_sensitive and len(needles) == 1 and not context_lines else None
+        context = regex_worker(query, params.case_sensitive, self._check_cancelled) if regex else nullcontext()
+        with context as worker:
+            return self._scan_text(base, params, terms, worker)
+
+    def _scan_text(self, base, params, terms, worker):
+        check = worker.check if worker else self._check_cancelled
+        page = _SearchPage(params)
+        scan = _ScanState()
+        needles = set(terms if params.case_sensitive else (term.casefold() for term in terms))
+        literal = next(iter(needles)) if params.case_sensitive and len(needles) == 1 and not params.context_lines else None
+        more = False
+        for entry, relative, content in self._search_files(base, page, scan, check):
+            if worker:
+                hits = page.regex_hits(worker, content)
+            else:
+                hits = self._literal_hits(content, needles, params.case_sensitive, literal)
+            if self._page_full(page, entry, relative, hits, check):
+                more = True
+                break
+        return {"ok": True, "files" if params.files_only else "matches": page.matches,
+                "next_offset": params.offset + len(page.matches), "truncated": more or scan.truncated,
+                "scan_truncated": scan.truncated, "skipped_files": page.skipped,
+                "skipped_directories": scan.skipped_directories}
+
+    def _search_files(self, base, page, scan, check):
+        include_glob, exclude_glob = page.options.include_glob, page.options.exclude_glob
         filter_paths = include_glob != "*" or bool(exclude_glob)
         directory_prefix = _glob_directory_prefix(include_glob)
-        matches = []
-        count = chars = skipped = 0
-        scan = _ScanState()
-        more = False
-        for entry in self._walk(base, scan, directory_prefix) if base.is_dir() else [base]:
-            self._check_cancelled()
+        for entry in self._walk(base, scan, directory_prefix, check) if base.is_dir() else [base]:
+            check()
             relative = None
             if filter_paths:
                 relative = self._relative(entry)
@@ -235,62 +293,64 @@ class SearchTools:
             try:
                 _, content = self._read(entry)
             except (OSError, ToolError):
-                skipped += 1
+                page.skipped += 1
                 continue
-            self._check_cancelled()
-            searchable = content if case_sensitive else content.casefold()
-            if not any(needle in searchable for needle in needles):
+            check()
+            yield entry, relative, content
+
+    def _page_full(self, page, entry, relative, hits, check):
+        params = page.options
+        lines, matching_lines = hits
+        excerpts = {}
+        for number, line in matching_lines:
+            check()
+            page.count += 1
+            if page.count <= params.offset:
+                if params.files_only:
+                    break
                 continue
-            lines = []
-            if (literal is not None and not any(char in content for char in _OTHER_LINE_BREAKS)
-                    and ("\r" not in content or content.count("\r") == content.count("\r\n"))):
-                matching_lines = _literal_matching_lines(content, literal)
-            else:
-                lines = content.splitlines()
-                matching_lines = self._matching_lines(lines, needles, case_sensitive)
-            excerpts = {}
-
-            def excerpt_for(index, line):
-                if index not in excerpts:
-                    text = self.redact(line)
-                    excerpts[index] = {"line": index + 1, "text": _bounded_text(text, 1000),
-                                       "line_truncated": len(text) > 1000}
-                return excerpts[index]
-
-            for number, line in matching_lines:
-                self._check_cancelled()
-                count += 1
-                if count <= offset:
-                    if files_only:
-                        break
-                    continue
-                if len(matches) >= limit:
-                    more = True
-                    break
-                if relative is None:
-                    relative = self._relative(entry)
-                item, item_chars = relative, len(relative)
-                if not files_only:
-                    item = {"path": relative, **excerpt_for(number - 1, line)}
-                    item_chars += len(item["text"])
-                    if context_lines:
-                        context = [excerpt_for(index, lines[index])
-                                   for index in range(max(0, number - 1 - context_lines), min(len(lines), number + context_lines))
-                                   if index != number - 1]
-                        item["context"] = context
-                        item_chars += sum(len(row["text"]) for row in context)
-                if chars + item_chars > MAX_OUTPUT_CHARS:
-                    more = True
-                    break
-                matches.append(item)
-                chars += item_chars
-                if files_only:
-                    break
-            if more:
+            if len(page.matches) >= params.limit:
+                return True
+            if relative is None:
+                relative = self._relative(entry)
+            item, size = relative, len(relative)
+            if not params.files_only:
+                item, size = self._search_excerpt(relative, number, line, lines, params.context_lines, excerpts)
+            if page.chars + size > MAX_OUTPUT_CHARS:
+                return True
+            page.matches.append(item)
+            page.chars += size
+            if params.files_only:
                 break
-        return {"ok": True, "files" if files_only else "matches": matches, "next_offset": offset + len(matches),
-                "truncated": more or scan.truncated, "scan_truncated": scan.truncated,
-                "skipped_files": skipped, "skipped_directories": scan.skipped_directories}
+        return False
+
+    def _literal_hits(self, content, needles, case_sensitive, literal):
+        searchable = content if case_sensitive else content.casefold()
+        if not any(needle in searchable for needle in needles):
+            return [], ()
+        if (literal is not None and not any(char in content for char in _OTHER_LINE_BREAKS)
+                and ("\r" not in content or content.count("\r") == content.count("\r\n"))):
+            return [], _literal_matching_lines(content, literal)
+        lines = content.splitlines()
+        return lines, self._matching_lines(lines, needles, case_sensitive)
+
+    def _search_excerpt(self, relative, number, line, lines, context_lines, excerpts):
+        def excerpt_for(index, line):
+            if index not in excerpts:
+                text = self.redact(line)
+                excerpts[index] = {"line": index + 1, "text": _bounded_text(text, 1000),
+                                   "line_truncated": len(text) > 1000}
+            return excerpts[index]
+
+        item = {"path": relative, **excerpt_for(number - 1, line)}
+        size = len(relative) + len(item["text"])
+        if context_lines:
+            context = [excerpt_for(index, lines[index])
+                       for index in range(max(0, number - 1 - context_lines), min(len(lines), number + context_lines))
+                       if index != number - 1]
+            item["context"] = context
+            size += sum(len(row["text"]) for row in context)
+        return item, size
 
     def _matching_lines(self, lines: list[str], needles: set[str], case_sensitive: bool):
         for number, line in enumerate(lines, 1):

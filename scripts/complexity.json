@@ -55,7 +55,7 @@
     "CCN": 41
   },
   "miniagent/presentation.py:_heading": {
-    "CCN": 27
+    "CCN": 22
   },
   "miniagent/processes.py:ProcessManager._destructive_git": {
     "CCN": 21
@@ -116,11 +116,6 @@
   },
   "miniagent/tools/registry.py:ToolRegistry._validate": {
     "CCN": 29
-  },
-  "miniagent/tools/search.py:SearchTools._search_text": {
-    "CCN": 49,
-    "NLOC": 82,
-    "args": 11
   },
   "miniagent/tools/search.py:SearchTools._walk": {
     "CCN": 26
