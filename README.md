@@ -64,7 +64,7 @@ python3 scripts/distribute.py --build --bind 0.0.0.0 --port 8765
 新服务器只需 Python 3.10+，无需 Git、pip 或虚拟环境。将 `SERVER` 替换为分发机器地址：
 
 ```bash
-curl -fsSL http://SERVER:8765/install.sh | sh -s -- http://SERVER:8765 --add-to-path
+curl -fsSL --connect-timeout 10 --max-time 15 http://SERVER:8765/install.sh | sh -s -- http://SERVER:8765 --add-to-path
 export PATH="$HOME/.local/bin:$PATH"
 miniagent -C /path/to/project
 ```
@@ -74,14 +74,14 @@ miniagent -C /path/to/project
 Windows 在 PowerShell 中执行（需要 Python 3.10+，无需 sh 或管理员权限）。命令安装期间让 Python 直连下载服务器，结束后恢复原代理绕过设置；其他服务器请修改 `$server`：
 
 ```powershell
-$server='http://124.221.221.10:8765'; $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$server/install.ps1").Content)) -Url $server -AddToPath } finally { $env:NO_PROXY=$previousNoProxy }
+$server='http://124.221.221.10:8765'; $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 "$server/install.ps1").Content)) -Url $server -AddToPath } finally { $env:NO_PROXY=$previousNoProxy }
 miniagent -C "C:\path\to\project"
 ```
 
 Android 使用 Termux 的 Python 环境运行同一发布包，无需 Ubuntu/proot。云服务器部署更新后，手机输入一行即可自动准备依赖并安装或升级：
 
 ```bash
-curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh
+curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install-termux.sh | sh
 ```
 
 完成后新开 Termux 会话，运行 `miniagent`。剪贴板还需安装与 Termux 同一渠道的 Termux:API Android 应用。完整步骤见 [Android / Termux](docs/distribution.md#android--termux)。手机真机验证仍待执行；不要求锁屏后持续运行。

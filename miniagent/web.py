@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import commands, images
 from .cli import Application, parser, parse_options
+from .compact_display import CompactRecord
 from .presentation import ToolRecord, tool_fragments
 from .security import Redactor
 from .skills import SkillLibrary
@@ -56,6 +57,11 @@ class BrowserUI(Terminal):
             if event.markdown and event is not self.stream_record:
                 row["fragments"] = list(event.render(enhanced=True, width=96))
             return row
+        if isinstance(event, CompactRecord):
+            text = self._safe("".join(t for _, t in event.fragments(True, 116, panels=False))).strip()
+            panels = [{"key": key, "title": title, "body": self._safe("".join(t for _, t in render(116))).strip()}
+                      for key, title, render in event.panels()] if event.done else []
+            return dict(kind="compact", text=text, panels=panels)
         if isinstance(event, ToolRecord):
             parts = tool_fragments(event, True, width=116, interactive=False)
             text = self._safe("".join(t for _, t in parts)).strip()

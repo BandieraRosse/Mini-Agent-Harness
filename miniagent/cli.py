@@ -265,7 +265,7 @@ class Application:
         self.session.save()
         if not initial:
             self.bind_agent()
-        self.ui.restore(self.session.messages)
+        self.ui.restore(self.session.messages, self.session.data)
         note = "后台任务不跨进程恢复。" if initial else "等待新指令，不自动执行历史操作。"
         self.ui.notice(f"已恢复 {self.session.data['id']}；{note}")
 

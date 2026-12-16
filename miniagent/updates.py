@@ -10,6 +10,13 @@ from .config import user_directory, write_private
 UPDATE_SOURCE = 'http://124.221.221.10:8765'
 
 
+def _supported_version(version):
+    # The release builder publishes numeric major.minor.patch versions.
+    parts = version.split('.')
+    return (all(part.isascii() and part.isdecimal() for part in parts)
+            and tuple(map(int, parts)) >= tuple(map(int, __version__.split('.'))))
+
+
 def check_for_update(ui):
     release = Path(__file__).resolve().parent.parent
     marker = release / '.release-sha256'
@@ -23,17 +30,14 @@ def check_for_update(ui):
     try:
         installed_digest = marker.read_text(encoding='ascii').strip()
         manifest = installer.release_manifest(installer.download(
-            UPDATE_SOURCE + '/manifest.json', 16_384, timeout=2, direct=True))
+            UPDATE_SOURCE + '/manifest.json', 16_384, timeout=2, direct=True, quiet=True))
         version, digest = manifest['version'], manifest['sha256']
-        # The release builder publishes numeric major.minor.patch versions.
-        if (not all(part.isascii() and part.isdecimal() for part in version.split('.'))
-                or tuple(map(int, version.split('.'))) < tuple(map(int, __version__.split('.')))
-                or digest == installed_digest):
+        if digest == installed_digest or not _supported_version(version):
             return False
         if skipped.is_file() and skipped.read_text(encoding='ascii').strip() == digest:
             return False
         bin_dir = Path(launcher_record.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyboardInterrupt):
         return False
 
     try:
@@ -50,6 +54,8 @@ def check_for_update(ui):
             installer.install(UPDATE_SOURCE, release.parent.parent, bin_dir, expected=manifest, direct=True)
             ui.notice(f'MiniAgent {version} 已安装。请重新运行 miniagent。')
             return True
+    except KeyboardInterrupt:
+        ui.notice('已取消更新，继续使用当前版本。')
     except (OSError, ValueError, tarfile.TarError) as error:
         ui.notice(f'未能完成更新操作，继续使用当前版本。{error}')
     return False

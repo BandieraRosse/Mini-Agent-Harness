@@ -21,6 +21,15 @@ from .tool_errors import tool_failure
 COMPACT_LOG = Path("logs/compact.log")
 
 
+def _compact_lines(line, previous):
+    remaining = 512 * 1024
+    for row in [line, *previous[:199]]:
+        remaining -= len(row.encode("utf-8")) + 1
+        if remaining < 0:
+            break
+        yield row
+
+
 def safe_compact_log(workspace, path):
     if path != workspace_root(workspace) / COMPACT_LOG or path.resolve() != path:
         return False
@@ -254,7 +263,8 @@ class Session:
                 previous = []
                 if path.exists() and path.stat().st_size <= 512 * 1024:
                     previous = path.read_text(encoding="utf-8").splitlines()[:199]
-                write_private(path, "\n".join([line, *previous]) + "\n")
+                if len(line.encode("utf-8")) < 512 * 1024:
+                    write_private(path, "\n".join(_compact_lines(line, previous)) + "\n")
         except (OSError, ValueError, RuntimeError):
             # A busy or unavailable diagnostic log must not disrupt a checkpoint.
             pass

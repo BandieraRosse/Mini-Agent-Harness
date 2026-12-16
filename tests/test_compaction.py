@@ -44,11 +44,94 @@ class CompressionTests(StorageCase):
         self.agent.compact(True)
         self.client.complete.assert_called_once()
         log = json.loads((self.session.directory.parent / "logs/compact.log").read_text(encoding="utf-8"))
-        self.assertEqual(log["status"], "success")
+        self.assertEqual(log["status"], "degraded")
+        self.assertEqual(log["keep_retry_skipped"], "no_candidates")
         self.assertEqual(log["keep_invalid"], 1)
         self.assertTrue(log["summary_over_soft_limit"])
         self.assertIn("invalid_compress_users", log["warnings"])
         self.assertEqual(self.session.active_refs(), {1: None})
+
+    def test_keep_forms_and_duplicate_priority_preserve_visible_ranges(self):
+        from miniagent.compaction import validated
+        self.raw.extend(dict(role="assistant", content="a\nb\nc") for _ in range(4))
+        refs = {1: None, 2: [[2, 2]], 3: None, 4: None}
+        log = {}
+        items = [1, {"id": 2, "ranges": []}, {"id": 3}, {"id": 4, "ranges": [[2, 3]]}, 4]
+        self.assertEqual(validated(items, self.raw, refs, False, (), [], log),
+                         {**refs, 4: [[2, 3]]})
+        self.assertEqual(log["keep_duplicates"], 1)
+        self.assertEqual(log["keep_invalid"], 0)
+        self.assertEqual(log["keep_valid"], 4)
+        self.assertEqual(validated([{"id": 2, "ranges": [[1, 2]]}, 2], self.raw, refs, False, (), []),
+                         {2: [[2, 2]]})
+
+    def test_repair_only_sends_index_and_uses_first_summary_and_states(self):
+        from dataclasses import replace
+        self.agent.compaction_budgets = replace(self.agent.compaction_budgets, recent=0)
+        self.raw.append(dict(role="user", content="task"))
+        self.command("start" * 100 + "private middle" + "end" * 100)
+        self.reply("first memory", keep=[1, 99, True, {"id": 3, "ranges": [[0, 1]]}],
+                   states={"persistent": [1]})
+        first = self.client.complete.return_value
+        self.reply("ignore replacement", keep=[3], users=[dict(id=1, ranges=[])], states={"resolved": [1]})
+        self.client.complete.side_effect = [first, {**self.client.complete.return_value, "usage": {"prompt_tokens": 91}}]
+        self.agent.compact(True)
+        self.assertEqual(self.client.complete.call_count, 2)
+        args, kwargs = self.client.complete.call_args
+        self.assertEqual(len(args[0]), 1)
+        self.assertNotIn("private middle", str(args))
+        self.assertNotIn("first memory", str(args))
+        self.assertIn("invalid ranges", str(args))
+        self.assertEqual(list(kwargs["tools"][0]["function"]["parameters"]["properties"]), ["keep"])
+        self.assertTrue(self.session.data["summary"].endswith("first memory"))
+        self.assertEqual(self.session.data["user_states"], {"1": "persistent"})
+        self.assertEqual(self.session.active_refs(), {1: None, 2: None, 3: None})
+        self.assertEqual(self.session.data["usage"]["compression"]["prompt"], 91)
+        event = json.loads(self.session.recent_logs()[0])
+        self.assertEqual(event["keep_invalid"], 4)
+        self.assertEqual(event["keep_retained"], 1)
+        self.assertEqual(event["keep_retry"]["keep_items"][0]["outcome"], "retained")
+        self.assertEqual(event["status"], "success")
+
+    def test_repair_failure_preserves_summary_and_sanitizes_log(self):
+        self.raw.append(dict(role="assistant", content="private body"))
+        self.reply("private memory", keep=["private", {"id": "private"}, {"id": 1, "ranges": [["private", 1]]}])
+        self.client.complete.side_effect = [self.client.complete.return_value, TimeoutError("private error")]
+        self.agent.compact(True)
+        self.assertEqual(self.client.complete.call_count, 2)
+        self.assertTrue(self.session.data["summary"].endswith("private memory"))
+        self.assertFalse(self.session.data["context_failure"])
+        self.assertNotIn("private", self.session.recent_logs()[0])
+        event = json.loads(self.session.recent_logs()[0])
+        self.assertEqual(event["status"], "degraded")
+        self.assertEqual(event["keep_retry"]["error"], "TimeoutError")
+        self.assertEqual([item["result"] for item in event["keep_items"]],
+                         ["invalid item", "invalid ID", "invalid ranges"])
+
+    def test_no_second_repair_or_retry_of_partial_selection(self):
+        self.raw.append(dict(role="assistant", content="result"))
+        self.reply(keep=[999])
+        self.agent.compact(True)
+        self.assertEqual(self.client.complete.call_count, 2)
+        self.assertEqual(json.loads(self.session.recent_logs()[0])["status"], "degraded")
+        self.reply(keep=[1, 999])
+        self.agent.compact(True)
+        self.assertEqual(self.client.complete.call_count, 3)
+        event = json.loads(self.session.recent_logs()[0])
+        self.assertEqual(event["status"], "degraded")
+        self.assertEqual(event["keep_retained"], 1)
+
+    def test_log_rotation_preserves_complete_events_within_byte_limit(self):
+        path = self.session.directory.parent / "logs/compact.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text((json.dumps({"old": "文" * 1700}, ensure_ascii=False) + "\n") * 100, encoding="utf-8")
+        self.raw.append(dict(role="assistant", content="result"))
+        self.reply(keep=[1] * 500)
+        self.agent.compact(True)
+        self.assertLessEqual(path.stat().st_size, 512 * 1024)
+        events = list(map(json.loads, self.session.recent_logs(200)))
+        self.assertEqual(events[0]["keep_duplicates"], 499)
+        self.assertIn("old", events[-1])
 
     def test_calibration_only_discounts_measured_prefix(self):
         c = self.agent.calibration
@@ -202,7 +285,13 @@ class CompressionTests(StorageCase):
         self.raw.extend(dict(role="user", content="ok") for _ in range(700))
         index = history_index(self.raw, self.session.active_refs(), self.agent.compaction_budgets)
         self.assertLessEqual(estimate_tokens(index), 4000)
-        self.assertEqual(index.splitlines()[-1], "700|U|1|1")
+        self.assertEqual(index.splitlines()[-1], "700|U|1|1|ok")
+        self.assertEqual(len(index.splitlines()), 701)
+        for msg in self.raw:
+            msg["content"] = "大" * 32
+        index = history_index(self.raw, self.session.active_refs(), self.agent.compaction_budgets)
+        self.assertLessEqual(estimate_tokens(index), 4000)
+        self.assertEqual(index.splitlines()[-1], "700|U|32|1")
         self.assertEqual(len(index.splitlines()), 701)
 
     def test_compact_log_records_attempts_without_payloads(self):
@@ -498,6 +587,87 @@ class CompressionTests(StorageCase):
         self.assertEqual(restored.active_messages()[-2]["content"], receipt)
         self.assertEqual(restored.active_messages()[-1]["content"], "follow-up")
         self.assertEqual(restored.messages[2], self.raw[2])
+
+    def test_full_decision_trace_reopens_at_original_boundary(self):
+        from miniagent.ui import Terminal
+        from miniagent.compact_display import CompactRecord
+        from miniagent.web import BrowserUI
+        ui = self.agent.ui = Terminal(self.session.redact, plain=True)
+        ui.editor = object()
+        self.raw.append(dict(role="user", content="request"))
+        self.command("compiler output", debug="local metadata")
+        self.reply("original summary", keep=[1, 99, dict(id=3, ranges=[[0, 2]]), "unsafe payload"],
+                   users=[dict(id=1, ranges=[])])
+        first = self.client.complete.return_value
+        self.reply("unused", keep=[3, 3])
+        self.client.complete.side_effect = [first, self.client.complete.return_value]
+        self.agent.compact(True)
+        report, = ui.events
+        ui.toggle_record(report)
+        shown = "".join(t for _, t in ui.fragments(width=130))
+        for label in ("首次建议保留 4 项", "无效 4 项", "纠正", "用户保护已保留", "编号无效",
+                      "0–2 行", "行号范围无效", "选择格式无效", "重复编号", "裁剪", "近期已覆盖 1 条"):
+            self.assertIn(label, shown)
+        self.assertLess(shown.index("模型建议"), shown.index("上下文摘要"))
+        self.assertNotIn("unsafe payload", shown)
+        saved = json.dumps(self.session.data["compact_reports"])
+        for text in ("compiler output", "local metadata", "unsafe payload", "unused"):
+            self.assertNotIn(text, saved)
+        self.session.append(dict(role="user", content="next task"))
+        restored = Session(self.session.workspace, "deepseek", "test", save=False).load(self.session.data["id"])
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.active_messages(), self.session.active_messages())
+        self.assertNotIn("keep_items", str(restored.active_messages()))
+        ui.restore(restored.messages, restored.data)
+        previous = ui.events[-2]
+        self.assertIsInstance(previous, CompactRecord)
+        self.assertFalse(previous.expanded)
+        self.assertEqual(previous._choice_rows(), report._choice_rows())
+        ui.toggle_record(previous)
+        ui.fragments()
+        ui.toggle_record(previous.messages[3])
+        text = "".join(t for _, t in ui.fragments())
+        self.assertIn("收起 #3", text)
+        self.assertNotIn("local metadata", text)
+        self.assertEqual(self.client.complete.call_count, 2)
+        browser = BrowserUI("trust")
+        browser.restore(restored.messages, restored.data)
+        event = browser.transcript()["events"][-2]
+        self.assertEqual(event["kind"], "compact")
+        self.assertEqual([p["key"] for p in event["panels"]], ["choices", "memory", "budget", "index"])
+        self.assertIn("行号范围无效", event["panels"][0]["body"])
+
+    def test_repeated_reports_restore_only_then_visible_lines_and_fallback(self):
+        from dataclasses import replace
+        from miniagent.compact_display import restore_reports
+        self.agent.compaction_budgets = replace(self.agent.compaction_budgets, recent=0)
+        self.command("hidden first\nvisible\nhidden last")
+        self.reply("first", keep=[dict(id=2, ranges=[[2, 2]])])
+        self.agent.compact(True)
+        self.reply("second", keep=[2])
+        self.agent.compact(True)
+        self.client.complete.side_effect = TimeoutError("private failure")
+        self.agent.compact(True)
+        records = self.session.data["compact_reports"]
+        self.assertNotIn("private failure", str(records))
+        records.insert(1, {"boundary": 12345})
+        reports = restore_reports(self.session.data, str)[2]
+        self.assertEqual([r.memory for r in reports], ["first", "second", ""])
+        self.assertIn("hidden first", reports[0].archive_detail(2))
+        self.assertIn("visible", reports[1].archive_detail(2))
+        self.assertNotIn("hidden", reports[1].archive_detail(2))
+        self.assertEqual(reports[2].fallback, "TimeoutError")
+
+    def test_all_rejected_choices_still_have_a_panel(self):
+        from miniagent.compact_display import restore_reports
+        self.raw.append(dict(role="user", content="protected"))
+        self.reply(keep=[1, 77])
+        self.agent.compact(True)
+        report, = restore_reports(self.session.data, str)[1]
+        text = "".join(t for _, t in report.fragments(True, 100))
+        for label in ("原文选择降级", "未请求纠正", "模型建议 · 共 2 项 · 采纳 0 条",
+                      "用户保护已保留", "编号无效", "77"):
+            self.assertIn(label, text)
 
     def test_live_report_expands_then_folds_and_keeps_details(self):
         from miniagent.ui import Terminal

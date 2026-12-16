@@ -3,16 +3,24 @@
 
 import argparse
 import hashlib
+from collections import deque
+from http.client import HTTPException, IncompleteRead
 import json
+import math
 import ntpath
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
 import shutil
+import socket
+import ssl
 import sys
 import tarfile
 import tempfile
+import threading
+import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener, urlopen
 
@@ -80,13 +88,143 @@ def base_url(value):
     return value.rstrip("/")
 
 
-def download(url, limit, *, timeout=30, direct=False):
-    open_url = build_opener(ProxyHandler({})).open if direct else urlopen
-    with open_url(url, timeout=timeout) as response:
-        content = response.read(limit + 1)
-    if len(content) > limit:
-        raise ValueError("Download exceeds the size limit")
-    return content
+def _size(n):
+    for unit in ("B", "KiB", "MiB"):
+        if n < 1024 or unit == "MiB":
+            return f"{n:.0f} B" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def _progress(count, total, speed, elapsed, width):
+    rate = f"{_size(speed)}/s"
+    if not total:
+        return f"{_size(count)}  {rate}  {elapsed:.0f}s"
+    ratio = min(count / total, 1)
+    eta = f"  ETA {math.ceil((total - count) / speed)}s" if speed and count < total else ""
+    line = f"{int(ratio * 100):3}%  {_size(count)}/{_size(total)}  {rate}{eta}"
+    bars = min(20, width - len(line) - 3)
+    if bars < 5:
+        return line if len(line) <= width else f"{int(ratio * 100)}%  {rate}"
+    return "[" + ("#" * int(bars * ratio)).ljust(bars, "-") + "] " + line
+
+
+def _network_error(error, connecting):
+    if isinstance(error, HTTPError):
+        return f"HTTP {error.code}", error.code in (408, 429, 500, 502, 503, 504)
+    if isinstance(error, URLError):
+        error = error.reason
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return "TLS certificate verification failed", False
+    if isinstance(error, socket.gaierror):
+        return "DNS lookup failed", error.errno == socket.EAI_AGAIN
+    if isinstance(error, TimeoutError):
+        return ("Connection timed out" if connecting else "No data for 15s"), True
+    if isinstance(error, ConnectionRefusedError):
+        return "Connection refused", True
+    if isinstance(error, (ConnectionError, IncompleteRead)):
+        return "Connection interrupted", True
+    return "Network request failed", False
+
+
+class _Transfer:
+    """Report progress even while DNS, response headers or body reads block."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.state = (time.monotonic(), 0, None)
+        self.data = bytearray()
+        self.error = None
+
+    def receive(self, url, limit, direct, expected):
+        try:
+            open_url = build_opener(ProxyHandler({})).open if direct else urlopen
+            with open_url(url, timeout=15) as response:
+                if urlsplit(url).scheme == "https" and urlsplit(response.geturl()).scheme != "https":
+                    raise ValueError("Download redirected away from HTTPS")
+                length = response.getheader("Content-Length", "")
+                total = expected or (int(length) if length.isdecimal() else 0)
+                self.state = (time.monotonic(), 0, total)
+                while not self.done.is_set():
+                    chunk = response.read1(min(65536, limit + 1 - len(self.data)))
+                    if not chunk:
+                        if len(self.data) < total:
+                            raise ConnectionError()
+                        return
+                    self.data.extend(chunk)
+                    if len(self.data) > limit:
+                        raise ValueError("Download exceeds the size limit")
+                    self.state = (time.monotonic(), len(self.data), total)
+        except Exception as error:
+            self.error = error
+        finally:
+            self.done.set()
+
+    def wait(self, deadline, quiet):
+        start = time.monotonic()
+        samples = deque([(start, 0)])
+        tty = not quiet and sys.stderr.isatty()
+        warned = False
+        try:
+            while not self.done.wait(min(0.2, max(0, deadline - time.monotonic()))):
+                now = time.monotonic()
+                last, count, total = self.state
+                idle = now - last
+                if now >= deadline or idle >= (10 if total is None else 15):
+                    raise TimeoutError()
+                if quiet:
+                    continue
+                if idle >= 3 and not warned and not tty:
+                    print("Waiting for server (no data for 3s)...", file=sys.stderr, flush=True)
+                warned = idle >= 3
+                if tty:
+                    samples.append((now, count))
+                    while len(samples) > 1 and samples[1][0] <= now - 2:
+                        samples.popleft()
+                    speed = (count - samples[0][1]) / max(0.001, now - samples[0][0])
+                    width = max(1, shutil.get_terminal_size().columns - 1)
+                    line = _progress(count, total, speed, now - start, width)
+                    if warned:
+                        line = f"No data for {int(idle)}s  " + line
+                    print("\r" + line[:width].ljust(width), end="", file=sys.stderr, flush=True)
+            if self.error is not None:
+                raise self.error
+            return bytes(self.data)
+        except (OSError, HTTPException) as error:
+            message, retry = _network_error(error, self.state[2] is None)
+            raise (ConnectionError if retry else OSError)(message) from None
+        finally:
+            self.done.set()
+            if tty and len(samples) > 1:
+                print(file=sys.stderr)
+
+
+def download(url, limit, *, timeout=120, direct=False, expected=None, quiet=False):
+    deadline = time.monotonic() + timeout
+    host = urlsplit(url).netloc.rsplit("@", 1)[-1]
+    route = "direct" if direct else "system proxy settings"
+    for attempt, delay in enumerate((1, 3, 0)):
+        start = time.monotonic()
+        if start >= deadline:
+            raise TimeoutError(f"Download timed out after {timeout}s")
+        if not quiet:
+            print(f"Connecting to {host} ({route})...", file=sys.stderr, flush=True)
+        try:
+            transfer = _Transfer()
+            threading.Thread(target=transfer.receive, args=(url, limit, direct, expected), daemon=True).start()
+            data = transfer.wait(deadline, quiet)
+        except ConnectionError as error:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Download timed out after {timeout}s") from None
+            if quiet or not delay or time.monotonic() + delay >= deadline:
+                raise OSError(f"{error}. Check network, proxy and server.") from None
+            print(f"{error}. Retrying in {delay}s ({attempt + 1}/2)...", file=sys.stderr, flush=True)
+            time.sleep(delay)
+            continue
+        elapsed = max(0.001, time.monotonic() - start)
+        if not quiet:
+            print(f"Downloaded {_size(len(data))} in {elapsed:.2f}s ({_size(len(data)/elapsed)}/s)",
+                  file=sys.stderr, flush=True)
+        return data
 
 
 def release_manifest(content):
@@ -162,11 +300,8 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False):
             raise ValueError(f"Existing command is not managed by MiniAgent: {launcher}")
         if LAUNCHER_MARKER not in launcher.read_text(encoding="utf-8"):
             raise ValueError(f"Existing command is not managed by MiniAgent: {launcher}")
-    def fetch(path, limit):
-        target = url + '/' + path
-        return download(target, limit, direct=True) if direct else download(target, limit)
 
-    manifest = release_manifest(fetch('manifest.json', 16_384))
+    manifest = release_manifest(download(url + '/manifest.json', 16_384, direct=direct))
     if expected is not None and manifest != expected:
         raise ValueError('Release changed after confirmation. Restart to check again.')
     releases = prefix / "releases"
@@ -175,9 +310,12 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False):
     releases.resolve().relative_to(prefix)
     release = releases / (manifest["version"] + "-" + manifest["sha256"][:16])
     if not existing_release(release, manifest["sha256"]):
-        archive = fetch(manifest['filename'], manifest['size'])
+        print(f"Downloading {manifest['filename']}...", file=sys.stderr, flush=True)
+        archive = download(url + '/' + manifest['filename'], manifest['size'],
+                           direct=direct, expected=manifest['size'])
         if len(archive) != manifest["size"] or hashlib.sha256(archive).hexdigest() != manifest["sha256"]:
             raise ValueError("Release checksum/size mismatch; existing installation was kept")
+        print("SHA-256 verified. Installing...", file=sys.stderr, flush=True)
         releases.mkdir(parents=True, exist_ok=True)
         # Staging and cleanup stay within the explicit installation directory.
         with tempfile.TemporaryDirectory(prefix=".install-", dir=prefix) as temporary:
@@ -247,6 +385,8 @@ def main(argv=None):
         parser.exit(1, "MiniAgent requires Python 3.10 or newer\n")
     try:
         manifest, launcher = install(args.url, args.prefix, args.bin_dir)
+    except KeyboardInterrupt:
+        parser.exit(130, "\nInstallation cancelled.\n")
     except (OSError, ValueError, tarfile.TarError) as error:
         parser.exit(1, f"Install failed: {error}\n")
     print(f"Installed MiniAgent {manifest['version']}: {launcher}")

@@ -24,6 +24,8 @@ class StartupUpdateTests(unittest.TestCase):
                     patch.dict(sys.modules, {'miniagent._installer': installer}):
                 ui.choose.return_value = 'later'
                 self.assertFalse(updates.check_for_update(ui))
+                installer.download.assert_called_once_with(updates.UPDATE_SOURCE + '/manifest.json', 16_384,
+                                                           timeout=2, direct=True, quiet=True)
                 installer.install.assert_not_called()
                 ui.choose.return_value = 'skip'
                 self.assertFalse(updates.check_for_update(ui))
@@ -35,3 +37,6 @@ class StartupUpdateTests(unittest.TestCase):
                 self.assertTrue(updates.check_for_update(ui))
                 installer.install.assert_called_once_with(updates.UPDATE_SOURCE, root, root / 'bin',
                                                           expected=manifest, direct=True)
+                installer.install.side_effect = KeyboardInterrupt
+                self.assertFalse(updates.check_for_update(ui))
+                ui.notice.assert_called_with('已取消更新，继续使用当前版本。')

@@ -13,8 +13,12 @@ import sys
 import tarfile
 import tempfile
 from urllib.parse import urlsplit
-from urllib.request import urlopen
 import zipfile
+
+if __package__:
+    from .install import download
+else:
+    from install import download
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,13 +51,7 @@ def _cached_wheel(source):
 def _fetch(url, limit):
     if urlsplit(url).scheme != "https":
         raise ValueError("Dependency downloads require HTTPS")
-    with urlopen(url, timeout=60) as response:
-        if urlsplit(response.geturl()).scheme != "https":
-            raise ValueError("Dependency download redirected away from HTTPS")
-        data = response.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError("Dependency download exceeds size limit")
-    return data
+    return download(url, limit)
 
 
 def _wheel(name, version, wheel_dir):
@@ -222,4 +220,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

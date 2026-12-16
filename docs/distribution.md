@@ -28,14 +28,18 @@ python3 scripts/distribute.py --bind 0.0.0.0 --port 8765
 把下面的 `SERVER` 换成分发机器的地址：
 
 ```bash
-curl -fsSL http://SERVER:8765/install.sh | sh -s -- http://SERVER:8765 --add-to-path
+curl -fsSL --connect-timeout 10 --max-time 15 http://SERVER:8765/install.sh | sh -s -- http://SERVER:8765 --add-to-path
 ```
 
 也可以使用 wget：
 
 ```bash
-wget -qO- http://SERVER:8765/install.sh | sh -s -- http://SERVER:8765 --add-to-path
+wget -T 15 -t 1 -O- http://SERVER:8765/install.sh | sh -s -- http://SERVER:8765 --add-to-path
 ```
+
+下载发布包和 PyPI 依赖时，交互终端每约 0.2 秒刷新进度、近期速度和预计剩余时间。大小未知时显示已下载量、速度和耗时。重定向日志只保留阶段、卡顿、重试和结果。按 Ctrl+C 可取消下载。程序内更新直连，独立安装和 PyPI 下载沿用系统代理设置。
+
+每个文件从连接到收到响应头最多等待 10 秒，读取时连续 15 秒无数据则中止本次尝试。等待 3 秒会提示卡顿。临时网络故障最多重试两次，分别等待 1 秒和 3 秒，从头下载，单文件含重试最多 120 秒。启动时的静默更新检查限时 2 秒，不重试。引导脚本单独下载 `install.py`，限时 15 秒。
 
 安装器使用系统 Python 下载和解包，校验发布包大小与 SHA-256，再创建启动命令。默认路径：
 
@@ -57,7 +61,7 @@ miniagent -C /path/to/project
 可指定路径，或在有多个 Python 时指定解释器：
 
 ```bash
-curl -fsSL http://SERVER:8765/install.sh -o install-miniagent.sh
+curl -fsSL --connect-timeout 10 --max-time 15 http://SERVER:8765/install.sh -o install-miniagent.sh
 PYTHON=/usr/bin/python3.11 sh install-miniagent.sh http://SERVER:8765 \
   --prefix "$HOME/apps/miniagent" --bin-dir "$HOME/bin" --add-to-path
 ```
@@ -71,7 +75,7 @@ PYTHON=/usr/bin/python3.11 sh install-miniagent.sh http://SERVER:8765 \
 云服务器更新代码、构建发布包并重启分发服务后，在手机 Termux 输入这一行即可安装或升级（默认分发端口 8765）：
 
 ```bash
-curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh
+curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install-termux.sh | sh
 ```
 
 专用入口会先检查可运行的 Python 3.10+（`python3` 或 `python`）和 curl。两者可用时，日常升级不运行任何 `dpkg` 或 `apt` 命令。安装器先读取 manifest；如果已安装的发布目录有匹配的完整 SHA-256 标记和所需入口文件，就复用该目录并更新启动器，不下载压缩包。新摘要（即使版本号相同）仍按原流程下载并校验；发现已有同名目录不符合校验条件时会报错，不覆盖目录。
@@ -79,10 +83,10 @@ curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh
 缺少运行环境时，入口会更新软件包索引、完整升级已有 Termux 包，并只安装缺少的 Python/curl。若尚未安装 curl，以致无法下载入口脚本，先执行 `apt update && apt full-upgrade && apt install curl`。主动维护系统可在默认服务器下执行：
 
 ```sh
-curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh -s -- --full-upgrade
+curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install-termux.sh | sh -s -- --full-upgrade
 ```
 
-使用其他分发服务器时，将地址作为第一个参数，例如 `curl -fsSL https://example.com/install-termux.sh | sh -s -- https://example.com --full-upgrade`；日常更新省略 `--full-upgrade`。完成后新开一个 Termux 会话，输入 `miniagent` 启动；首次运行再配置模型和密钥。
+使用其他分发服务器时，将地址作为第一个参数，例如 `curl -fsSL --connect-timeout 10 --max-time 15 https://example.com/install-termux.sh | sh -s -- https://example.com --full-upgrade`；日常更新省略 `--full-upgrade`。完成后新开一个 Termux 会话，输入 `miniagent` 启动；首次运行再配置模型和密钥。
 
 若出现 `CANNOT LINK EXECUTABLE "curl": cannot locate symbol "SSL_..."`，说明 libcurl 与实际加载的 OpenSSL 库不匹配，常见于部分升级。先直接用 apt 修复，避免 pkg 的镜像检查调用已失效的 curl：
 
@@ -114,7 +118,7 @@ python --version
 
 ```bash
 server='http://SERVER:8765'
-curl -fsSL "$server/install.sh" -o "$HOME/install-miniagent.sh"
+curl -fsSL --connect-timeout 10 --max-time 15 "$server/install.sh" -o "$HOME/install-miniagent.sh"
 sh "$HOME/install-miniagent.sh" "$server" --add-to-path
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$HOME/projects/demo"
@@ -142,7 +146,7 @@ printf '%s' 'MiniAgent 中文复制测试' | termux-clipboard-set
 Windows PowerShell 5.1 或 PowerShell 7 中执行；使用其他分发机器时修改 `$server`：
 
 ```powershell
-$server='http://124.221.221.10:8765'; $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$server/install.ps1").Content)) -Url $server -AddToPath } finally { $env:NO_PROXY=$previousNoProxy }
+$server='http://124.221.221.10:8765'; $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 "$server/install.ps1").Content)) -Url $server -AddToPath } finally { $env:NO_PROXY=$previousNoProxy }
 miniagent -C "C:\path\to\project"
 ```
 
@@ -155,7 +159,7 @@ miniagent -C "C:\path\to\project"
 自定义安装和启动命令目录：
 
 ```powershell
-$previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing "$server/install.ps1").Content)) -Url $server -Prefix "$env:USERPROFILE\apps\MiniAgent" -BinDir "$env:USERPROFILE\bin" -AddToPath } finally { $env:NO_PROXY=$previousNoProxy }
+$previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 "$server/install.ps1").Content)) -Url $server -Prefix "$env:USERPROFILE\apps\MiniAgent" -BinDir "$env:USERPROFILE\bin" -AddToPath } finally { $env:NO_PROXY=$previousNoProxy }
 ```
 
 不传 `-AddToPath` 时不修改用户 PATH，安装器打印当前 PowerShell 的设置命令。直接运行 `install.py` 也支持 Windows，参数为 `--prefix`、`--bin-dir`、`--add-to-path`；子进程无法修改当前 PowerShell 的环境，需执行其打印的 PATH 命令。

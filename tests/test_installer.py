@@ -98,7 +98,7 @@ class InstallerTests(unittest.TestCase):
         launcher.unlink()
         with patch.object(self.installer, "download", return_value=manifest) as download:
             self.installer.install("https://example.test", prefix, self.bin_dir)
-        download.assert_called_once_with("https://example.test/manifest.json", 16_384)
+        download.assert_called_once_with("https://example.test/manifest.json", 16_384, direct=False)
         self.assertEqual(launcher.read_bytes(), original)
 
     def test_unverified_release_is_not_downloaded_or_replaced(self):
@@ -189,7 +189,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('跳过 apt 更新与系统升级', result.stdout)
         self.assertFalse(any(call.startswith(('apt ', 'dpkg ')) for call in calls))
-        self.assertTrue(any(call.startswith("curl -fsSL https://example.test/install.sh -o ") for call in calls))
+        self.assertTrue(any(call.startswith("curl -fsSL --connect-timeout 10 --max-time 15 https://example.test/install.sh -o ") for call in calls))
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "Requires POSIX shell")
     def test_termux_bootstrap_prepares_environment_and_validates_arguments(self):
@@ -271,7 +271,7 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(calls, upgrade if flags else [])
                     server = url[0].rstrip("/") if url else "http://124.221.221.10:8765"
                     self.assertEqual(len(downloads), 1)
-                    self.assertTrue(downloads[0].startswith(f"curl -fsSL {server}/install.sh -o "))
+                    self.assertTrue(downloads[0].startswith(f"curl -fsSL --connect-timeout 10 --max-time 15 {server}/install.sh -o "))
         for args in (("--invalid",), ("--full-upgrade", "https://example.test"),
                      ("https://example.test", "--full-upgrade", "extra")):
             with self.subTest(args=args):

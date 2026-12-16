@@ -99,7 +99,18 @@ function diff(target,text) {
 }
 function record(row,prev) {
   const node=el("article",null,row.kind);
-  if(["tool","summary"].includes(row.kind)) {
+  if(row.kind==="compact") {
+    const section=el("details"), lines=row.text.split("\n");
+    section.open=!!prev?.querySelector("details")?.open;
+    section.append(el("summary",lines.shift()),el("pre",lines.join("\n")));
+    for(const {key,title,body} of row.panels) {
+      const panel=el("details",null,"compact-"+key);
+      panel.open=prev?.querySelector("details.compact-"+key)?.open ?? (key==="choices");
+      panel.append(el("summary",title),el("pre",body));
+      section.append(panel);
+    }
+    node.append(section);
+  } else if(["tool","summary"].includes(row.kind)) {
     const d=el("details");
     d.open=!!prev?.querySelector("details")?.open;
     const lines=row.text.split("\n");
@@ -162,6 +173,7 @@ function render(s) {
   s.events.forEach((r,i)=>{
     const old=list.children[i];
     if(old && prev.events?.[i]?.text===r.text && r.kind!=="user" && prev.events[i].kind===r.kind
+      && (r.kind!=="compact" || prev.events[i].panels===r.panels)
       && !!prev.events[i].fragments===!!r.fragments)return;
     const node=record(r,old);
     if(old)old.replaceWith(node);else list.append(node);

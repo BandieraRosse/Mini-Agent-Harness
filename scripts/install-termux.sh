@@ -81,7 +81,7 @@ printf '%s正在检查并安装 MiniAgent 更新；用户配置和项目会话�
 temporary=$(mktemp)
 trap 'rm -f "$temporary"' 0
 trap 'exit 1' HUP INT TERM
-curl -fsSL "$server/install.sh" -o "$temporary"
+curl -fsSL --connect-timeout 10 --max-time 15 "$server/install.sh" -o "$temporary"
 PYTHON="$python_bin" sh "$temporary" "$server" --add-to-path
 printf '%s安装完毕！重启终端后，输入 miniagent 即可使用。%s\n' "$green" "$reset"
 echo 'Clipboard (optional): install the termux-api package and the Termux:API Android app from the same source as Termux.'

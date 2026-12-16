@@ -83,19 +83,19 @@ def create_server(
                 if route == "/":
                     payload = (
                         "MiniAgent distribution\n\n"
-                        "curl -fsSL http://HOST:8765/install.sh | sh -s -- http://HOST:8765\n\n"
+                        "curl -fsSL --connect-timeout 10 --max-time 15 http://HOST:8765/install.sh | sh -s -- http://HOST:8765\n\n"
                         "Android / Termux (Python 3.10+):\n"
-                        "curl -fsSL http://124.221.221.10:8765/install-termux.sh | sh\n"
+                        "curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install-termux.sh | sh\n"
                         "If Python 3.10+ and curl are ready, the installer skips Termux package upgrades.\n"
                         "Optional clipboard support: install the termux-api package and the Termux:API Android app from the same source as Termux.\n"
-                        "curl -fsSL http://HOST:8765/install.sh | sh -s -- http://HOST:8765 --add-to-path\n"
+                        "curl -fsSL --connect-timeout 10 --max-time 15 http://HOST:8765/install.sh | sh -s -- http://HOST:8765 --add-to-path\n"
                         'export PATH="$HOME/.local/bin:$PATH"\n'
                         'mkdir -p "$HOME/projects/demo"\n'
                         'miniagent -C "$HOME/projects/demo"\n\n'
                         "Windows PowerShell:\n"
                         "$server='http://HOST:8765'; $previousNoProxy=$env:NO_PROXY; try { "
                         "$env:NO_PROXY=([uri]$server).Host; "
-                        "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing \""
+                        "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 \""
                         "$server/install.ps1\").Content)) -Url $server -AddToPath "
                         "} finally { $env:NO_PROXY=$previousNoProxy }\n\n"
                         "Available: /install.sh /install-termux.sh /install.ps1 /install.py /manifest.json and the release archive.\n"
@@ -153,7 +153,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.build:
         from build_release import build_release
 
-        build_release(args.directory, args.wheel_dir)
+        try:
+            build_release(args.directory, args.wheel_dir)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"Build failed: {error}\n")
     try:
         _manifest(args.directory.resolve())
         server = create_server(args.directory, args.bind, args.port)
@@ -171,4 +174,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(130)

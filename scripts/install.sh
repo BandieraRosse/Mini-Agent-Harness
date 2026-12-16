@@ -13,6 +13,8 @@ else
 fi
 exec "$python_bin" - "$@" <<'PY'
 import sys
+import threading
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -25,12 +27,29 @@ parts = urlsplit(url)
 if (parts.scheme not in ("https", "http") or not parts.hostname or parts.username
         or parts.password or parts.query or parts.fragment or any(c.isspace() for c in url)):
     sys.exit("Use an HTTP(S) distribution URL without credentials or query parameters.")
+def fetch():
+    global source
+    try:
+        with urlopen(url + "/install.py", timeout=10) as response:
+            source = response.read(128 * 1024 + 1)
+    except HTTPError as error:
+        sys.stderr.write("Installer request failed (HTTP %d).\n" % error.code)
+    except Exception as error:
+        sys.stderr.write("Installer request failed (%s).\n" % type(error).__name__)
+
+print("Downloading MiniAgent installer (15s limit)...", file=sys.stderr, flush=True)
+source = None
+worker = threading.Thread(target=fetch, daemon=True)
+worker.start()
 try:
-    with urlopen(url + "/install.py", timeout=30) as response:
-        source = response.read(128 * 1024 + 1)
-    if len(source) > 128 * 1024:
-        sys.exit("Installer exceeds the size limit.")
-except OSError as error:
-    sys.exit("Unable to download installer: " + str(error))
+    worker.join(15)
+except KeyboardInterrupt:
+    sys.exit("Download cancelled.")
+if worker.is_alive():
+    sys.exit("Installer download timed out. Check network, proxy and server.")
+if source is None:
+    sys.exit("Unable to download installer. Check network, proxy and server.")
+if len(source) > 128 * 1024:
+    sys.exit("Installer exceeds the size limit.")
 exec(compile(source, "miniagent-install", "exec"), {"__name__": "__main__"})
 PY

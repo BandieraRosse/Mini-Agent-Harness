@@ -46,7 +46,11 @@ article{margin:14px 0;overflow-wrap:anywhere;white-space:pre-wrap;font-size:15px
 details{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:10px 15px}
 summary{cursor:pointer;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:#b2c7df}
 summary:before{content:"▸  ";color:var(--dim)}
-details[open] summary:before{content:"▾  "}
+details[open]>summary:before{content:"▾  "}
+.compact details details{margin-top:8px}
+.compact summary{white-space:normal}
+.compact pre{white-space:pre;overflow-wrap:normal}
+.compact .compact-memory pre{white-space:pre-wrap;overflow-wrap:anywhere}
 pre{max-height:46vh}
 .bottom{padding:12px 0}
 form,#approval,dialog{border:1px solid #394451;background:var(--panel);border-radius:16px;padding:14px;position:relative}

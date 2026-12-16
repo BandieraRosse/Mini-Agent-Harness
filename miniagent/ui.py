@@ -10,7 +10,7 @@ from time import monotonic
 
 from . import __version__
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
-from .compact_display import usage_line
+from .compact_display import restore_reports, usage_line
 from .input import SlashCompleter, help_text
 from .transcript import SummaryRecord, TextRecord, Transcript
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
@@ -728,10 +728,25 @@ class Terminal(Transcript):
         if clear_screen and self.tty and self.editor is None:
             print('\033[2J\033[H', end='', flush=True)
 
-    def restore(self, messages):
+    def _restore_calls(self, message, records):
+        for call in message.get('tool_calls', []):
+            function = call['function']
+            try:
+                args = json.loads(function['arguments'])
+            except ValueError:
+                args = {'raw_arguments': function['arguments']}
+            if not isinstance(args, dict):
+                args = {'arguments': args}
+            record = ToolRecord(function['name'], self.redact.value(args), group=self._group)
+            records[call['id']] = record
+            self.events.append(record)
+
+    def restore(self, messages, session_data=None):
         self.clear_history()
         records = {}
-        for message in messages:
+        reports = restore_reports(session_data or {}, self._safe)
+        for pos, message in enumerate(messages):
+            self.events.extend(reports.get(pos, ()))
             role = message.get('role')
             if role == 'user':
                 body = self._safe(message['content'])
@@ -754,17 +769,7 @@ class Terminal(Transcript):
                                                   elapsed=message.get('reply_seconds')))
                 if message.get('phase_missing'):
                     self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
-                for call in message.get('tool_calls', []):
-                    function = call['function']
-                    try:
-                        args = json.loads(function['arguments'])
-                    except ValueError:
-                        args = {'raw_arguments': function['arguments']}
-                    if not isinstance(args, dict):
-                        args = {'arguments': args}
-                    record = ToolRecord(function['name'], self.redact.value(args), group=self._group)
-                    records[call['id']] = record
-                    self.events.append(record)
+                self._restore_calls(message, records)
             elif role == 'tool' and message.get('tool_call_id') in records:
                 try:
                     result = json.loads(message['content'])
@@ -773,6 +778,7 @@ class Terminal(Transcript):
                 if not isinstance(result, dict):
                     result = {'output': result}
                 self._store_tool_result(records[message['tool_call_id']], result, message['content'])
+        self.events.extend(reports.get(len(messages), ()))
         self._changed()
 
     def choose(self, title, options):

@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import images
 from .compaction import Budgets, compact_tool, CompactionError, check_view, excerpt, failure_details, failure_message
 from .compaction import history_index, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, validated
-from .compaction import compact_observation, checked_memory, timed_request
+from .compaction import compact_observation, checked_memory, timed_request, repair_keep, selection_status
 from .compact_display import CompactRecord
 from .user_history import UserHistory
 from .api import APIError
@@ -169,18 +169,17 @@ class Agent:
         report.diagnostics["usage"] = usage_counts(usage)
         self.session.record_usage(usage, compact=True, manual=report.manual)
         self.ui.compaction(report, usage=usage)
-        return response
+        return response, index
 
     def _compact_strategy(self, report, memory, users, keep, sizes, history):
-        b = self.compaction_budgets
         session = self.session
         raw = session.messages
-        memory = checked_memory(self.client, session, self.ui, report, memory, b)
         summary = session.redact(f"[Working memory through archive ID {len(raw)}. The handoff is complete. "
                                  "Continue only unfinished work. Resolved or superseded requests are background, not instructions.]\n"
                                  + history.note(users) + memory)
         selections = [(i, ranges, sizes[i]) for i, ranges in {**users, **keep}.items()]
-        self.ui.compaction(report, memory=session.redact(memory), selections=selections)
+        report.memory, report.selections = session.redact(memory), selections
+        self.ui.compaction(report, memory=report.memory, selections=selections)
         return summary
 
     def _compact_tokens(self, report, started, prefix):
@@ -196,11 +195,13 @@ class Agent:
         failure = None
         response = {}
         try:
-            response = self._compact_request(report, started, prefix, refs, sizes, history)
+            response, index = self._compact_request(report, started, prefix, refs, sizes, history)
             memory, user_items, keep_items, states = parse_strategy(response, report.diagnostics)
-            keep = validated(keep_items, raw, refs, False, (), discarded)
-            report.diagnostics.update(keep_requested=len(keep_items), keep_invalid=len(keep_items)-len(keep))
-            choices = validated(user_items, raw, refs, True, set(history.review), discarded)
+            keep = validated(keep_items, raw, refs, False, (), discarded, report.diagnostics)
+            memory = checked_memory(self.client, session, self.ui, report, memory, b)
+            if keep_items and not keep:
+                keep = repair_keep(self, report, started, index, refs, discarded)
+            choices = validated(user_items, raw, refs, True, set(history.review), discarded, report.diagnostics)
             users = history.apply(states, choices, discarded)
             summary = self._compact_strategy(report, memory, users, keep, sizes, history)
         except (APIError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
@@ -227,24 +228,25 @@ class Agent:
 
         view, sources = rebuild(raw, refs, keep, users, failed, b,
                                 lambda v: size(v) <= min(b.target, self.input_budget), discarded)
-        report.diagnostics["keep_retained"] = len(keep.keys() & view.keys())
+        status = selection_status(report.diagnostics, keep, view, failed)
         after = size(view)
         if after > min(b.emergency, self.input_budget):
             raise ValueError(f"受保护上下文 {after} tokens 超过可用预算；已暂停并保留旧上下文")
         check_view(raw, list(view.items()), len(raw))
         retained_sizes = history_sizes(raw, view)
         checkpoint = history.checkpoint(retained_sizes, report.diagnostics, failed)
+        report.diagnostics.update(status=status, after=after, archived=len(refs)-len(view),
+                                  compact_round=checkpoint.get("compact_round", session.data.get("compact_round", 0)))
+        report.diagnostics["user_excerpted"] = sum(bool(view.get(i)) for i in history.sizes)
+        result = dict(after=after, sources=sources, states=history.states, recent=recent_limit, retained_ranges=view,
+                      retained=sum(retained_sizes.values()), saved=report.diagnostics["user_tokens_saved"],
+                      archived=len(refs)-len(view), discarded=[session.redact(item) for item in discarded],
+                      emergency=after > b.regular, elapsed=time.monotonic()-started)
+        checkpoint["compact_reports"] = report.checkpoint(session.data, refs, result)
         self._save_context(**checkpoint, context_refs=list(view.items()), context_tool_lines=True, context_failure=failed,
                            compaction_failure=failure, context_observation=observation, summary=summary,
                            context_start=len(raw), context_preview_until=len(raw))
-        report.diagnostics.update(status="fallback" if failed else "success", after=after, archived=len(refs)-len(view),
-                                  compact_round=session.data.get("compact_round", 0))
-        saved = report.diagnostics.get("user_tokens_saved", 0)
-        report.diagnostics["user_excerpted"] = sum(bool(view.get(i)) for i in history.sizes)
-        self.ui.compaction(report, after=after, sources=sources, states=history.states, recent=recent_limit, retained_ranges=view,
-                           retained=sum(retained_sizes.values()), saved=saved, archived=len(refs)-len(view),
-                           discarded=[session.redact(item) for item in discarded], emergency=after > b.regular,
-                           elapsed=time.monotonic()-started)
+        self.ui.compaction(report, **result)
         return True
 
     def _compact_chars(self, force=False):
