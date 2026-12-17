@@ -8,7 +8,7 @@
 
 浏览器模式运行 `miniagent web -C ./project`，打开终端打印的本机链接。支持会话恢复、流式回复、工具详情、逐次审批和附件预览。见[浏览器与集中存储](docs/usage.md#本地浏览器)。音视频发送需兼容 Chat 网关和 `--vision on`。
 
-[联网搜索与网页读取](docs/usage.md#联网搜索与网页读取)默认关闭。用 `miniagent --search` 免密钥使用 Bing 搜索和读取公开网页，也可配置 Exa。终端输入 `/search on` 或 `/search off` 随时切换。
+[联网搜索与网页读取](docs/usage.md#联网搜索与网页读取)默认开启，使用免密钥的 Bing 或已配置的 Exa。终端输入 `/search off` 或 `/search on` 保存偏好。用 `miniagent --no-search` 临时关闭。
 
 ## 快速开始
 
@@ -43,9 +43,12 @@ miniagent --resume
 
 # OpenAI 兼容 API（默认 CLIProxy）/ 内存会话
 miniagent --provider openai --no-save
+
+# 使用服务器上的 Claude 订阅
+miniagent --provider openai --model claude-sonnet-5-5
 ```
 
-OpenAI 兼容 API 默认使用 CLIProxy `https://124.221.221.10:8443/v1`，支持网关提供的 GPT 和 Google AI Pro 模型，使用同一网关 API key。已保存的地址优先使用，可在启动菜单或命令行修改。Google 订阅配置见 [使用指南](docs/usage.md#google-ai-pro-模型)。
+OpenAI 兼容 API 默认使用 CLIProxy `https://124.221.221.10:8443/v1`，支持网关提供的 GPT、Claude 和 Gemini 模型，使用同一网关 API key。已保存的地址优先使用，可在启动菜单或命令行修改。Google 订阅配置见 [使用指南](docs/usage.md#google-ai-pro-模型)。
 
 ```bash
 miniagent --provider openai --base-url https://your-server:8443/v1 --model your-model

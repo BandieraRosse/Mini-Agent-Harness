@@ -28,17 +28,16 @@ LEGACY_KEY_BASE_URLS = {
 }
 INSTALL_ROOT = Path(__file__).resolve().parent.parent
 
-# Offline candidates for the OpenAI-compatible model menu, newest first.
-GPT_62_MODELS = ("gpt-6.2-astra", "gpt-6.2-sol")
-LEGACY_GPT_MODELS = ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol")
-GPT_MODELS = (*GPT_62_MODELS, *LEGACY_GPT_MODELS)
+# Offline candidates and identifiers shared with the model menu.
+GPT_MODELS = ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol",
+              "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol")
+CLIPROXY_SONNET_MODEL = "claude-sonnet-5-5"
 CLIPROXY_OPUS_MODEL = "claude-opus-5-5-high"
 GEMINI_4_MODELS = ("gemini-4-neon-xhigh", "gemini-4-hydrogen-xhigh",
                    "gemini-4-argon-high", "gemini-4-carbon-high")
 GEMINI_MODELS = (*GEMINI_4_MODELS, "gemini-3.8-flash-high", "gemini-3.8-flash-tiered",
                  "gemini-3.5-flash-lite")
 LEGACY_GEMINI_MODELS = ("gemini-3.1-flash-lite", "gemini-3-flash")
-LEGACY_MODELS = frozenset((*LEGACY_GPT_MODELS, *LEGACY_GEMINI_MODELS))
 
 
 def user_directory() -> Path:
@@ -99,10 +98,23 @@ class Preferences:
         return Config(provider=provider, model=model or profile.get("model"),
                       base_url=base_url or profile.get("base_url"), timeout=timeout)
 
+    def search_enabled(self, override=None):
+        if override is not None:
+            return override
+        return self.data.get("search", True) is True
+
+    def save_search(self, enabled):
+        self._write({**self.data, "search": enabled})
+
     def save(self, config):
         profiles = dict(self.data.get("profiles", {}))
         profiles[config.provider] = {"model": config.model, "base_url": config.base_url}
         data = {"version": 1, "provider": config.provider, "profiles": profiles}
+        if "search" in self.data:
+            data["search"] = self.data["search"]
+        self._write(data)
+
+    def _write(self, data):
         write_private(self.path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         self.data = data
 

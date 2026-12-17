@@ -781,14 +781,27 @@ class Terminal(Transcript):
         self.events.extend(reports.get(len(messages), ()))
         self._changed()
 
-    def choose(self, title, options):
+    def menu_fragments(self, request):
+        rows = []
+        for index, (_, label) in enumerate(request['options']):
+            if index in request['headings']:
+                rows.append(('class:notice', request['headings'][index] + '\n'))
+            prefix = '› ' if index == request['index'] else '  '
+            end = '\n' if index + 1 < len(request['options']) else ''
+            rows.append(('', prefix + label + end))
+        return rows
+
+    def choose(self, title, options, *, headings=None):
         """Small no-side-effect picker; values are explicit choices, Escape cancels."""
         if not options:
             return None
+        headings = {i: self._safe(f'── {text} ──') for i, text in (headings or {}).items()}
         if self.editor is None:
             self.print(title)
-            for index, (value, label) in enumerate(options, 1):
-                self.print(f'  {index}. {label}')
+            for index, (_, label) in enumerate(options):
+                if index in headings:
+                    self._write([('class:notice', headings[index] + '\n')])
+                self._write([('', f'  {index + 1}. {label}\n')])
             if not self.tty:
                 return None
             answer = input('编号（留空取消） › ').strip()
@@ -798,8 +811,14 @@ class Terminal(Transcript):
                 return options[int(answer) - 1][0]
             raise ValueError('请输入菜单中的编号')
         from .terminal_app import request_input
+        options = [(value, self._safe(label)) for value, label in options]
+        lines = []
+        offset = 0
+        for i in range(len(options)):
+            offset += i in headings
+            lines.append(i + offset)
         return request_input(self, STYLES if self.color else {}, 'choose',
-                             title, options=options, index=0)
+                             title, options=options, index=0, headings=headings, lines=lines)
 
     def ask(self, label, *, secret=False):
         # Configuration values never enter conversation or input history.

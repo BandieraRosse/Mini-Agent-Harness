@@ -508,7 +508,8 @@ def build_app(terminal, styles):
         request = terminal._request
         previous = request['index']
         request['index'] = max(0, min(previous + step, len(request['options']) - 1))
-        menu_window.vertical_scroll = max(0, menu_window.vertical_scroll + request['index'] - previous)
+        lines = request['lines']
+        menu_window.vertical_scroll = max(0, menu_window.vertical_scroll + lines[request['index']] - lines[previous])
 
     @bindings.add('up', filter=choosing, eager=True)
     @bindings.add('down', filter=choosing, eager=True)
@@ -549,12 +550,11 @@ def build_app(terminal, styles):
         request = terminal._request
         if not request or request['kind'] != 'choose':
             return ''
-        return terminal._safe('\n'.join(
-            ('› ' if index == request['index'] else '  ') + label
-            for index, (_, label) in enumerate(request['options'])))
+        return terminal.menu_fragments(request)
 
     def menu_cursor():
-        return Point(0, terminal._request['index']) if choosing() else Point(0, 0)
+        request = terminal._request
+        return Point(0, request['lines'][request['index']]) if choosing() else Point(0, 0)
 
     menu_window = Window(FormattedTextControl(menu, get_cursor_position=menu_cursor, show_cursor=False),
                          height=lambda: Dimension(max=max(1, app.output.get_size().rows // 2)),

@@ -8,9 +8,8 @@ from pathlib import Path
 
 from . import __version__
 from .api import APIError, ChatClient
-from .config import (CLIPROXY_OPUS_MODEL, GEMINI_MODELS, GPT_62_MODELS, GPT_MODELS,
-                     LEGACY_GEMINI_MODELS, LEGACY_MODELS, PROVIDERS, Preferences,
-                     load_api_key, load_exa_key, load_saved_api_key)
+from .config import PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
+from .model_menu import choose_model, model_menu
 from .settings import select_source, credentials, DisconnectedClient
 from .context import fixed_messages
 from .core import Agent
@@ -52,8 +51,8 @@ def parser(*, web=False):
     else:
         result.set_defaults(task=None, prompt=None)
     result.add_argument("--vision", choices=("auto", "on", "off"), default="auto", help="Media input (audio/video require on and compatible Chat API)")
-    result.add_argument("--search", action=argparse.BooleanOptionalAction, default=False,
-                        help="Enable public web reads and search (Bing by default, Exa with key)")
+    result.add_argument("--search", action=argparse.BooleanOptionalAction,
+                        help="Override saved web access for this run (default on, Bing or Exa with key)")
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
     result.add_argument("--provider", choices=["deepseek", "openai"])
     result.add_argument("--model", help="Override the provider's model")
@@ -158,6 +157,7 @@ class Application:
     def configure(self):
         args = self.args
         self.preferences = Preferences()
+        args.search = self.preferences.search_enabled(args.search)
         self.config = self.preferences.config(provider=args.provider, model=args.model,
                                               base_url=args.base_url, timeout=args.timeout)
         self.session = Session(self.workspace, self.config.provider, self.config.model, save=not args.no_save)
@@ -165,7 +165,7 @@ class Application:
     def start_terminal(self):
         args, ui = self.args, self.ui
         self.update_header()
-        ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · / 查看命令")
+        ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · /search 联网 · / 查看命令")
         task = args.prompt or args.task
         interactive = not task and ui.tty
         if interactive and not args.no_update_check:
@@ -174,6 +174,7 @@ class Application:
                 return 0
         selected = self.initial_source() if interactive else None
         self.initialize(interactive)
+        commands.search(self, "")
         if selected:
             try:
                 self.connect()
@@ -220,8 +221,6 @@ class Application:
             self.exa_key = None
             ui.notice("无法读取 Exa 密钥，请检查 EXA_API_KEY 或在 /settings 重新设置。")
         self.redact = ui.redact = self.session.redact = Redactor(self.exa_key)
-        if args.search and not self.exa_key:
-            ui.notice("已启用 Bing 搜索和公开网页读取。")
         if saved_only:
             self.key = load_saved_api_key(self.config, self.workspace, import_legacy=False)
             self.connected = self.key is not None
@@ -230,7 +229,7 @@ class Application:
                                     prompt=(lambda label: ui.ask(label, secret=True)) if ui.editor else None)
             self.connected = True
         self.redact.add(self.key)
-        self.known_models = default_models(self.config)
+        self.known_models = model_menu(self.config)
         if ui.completer is not None:
             ui.completer.skill_choices = self.skills.list
             ui.completer.choices["model"] = lambda: self.known_models
@@ -274,7 +273,7 @@ class Application:
         self.session.close()
         if provider:
             self.config, self.key, self.connected = provider, None, False
-            self.known_models = default_models(provider)
+            self.known_models = model_menu(provider)
             self.update_header()
         self.session = Session(self.workspace, self.config.provider, self.config.model,
                                save=not self.args.no_save, redact=self.redact)
@@ -310,8 +309,7 @@ class Application:
             if self.connected:
                 client = self.agent.client
                 available = ui.run_action(client.list_models, client=client)
-                preferred = [name for name in preferred_models(config) if name in available]
-                self.known_models = order_models([config.model, *preferred, *available], preferred, config.model)
+                self.known_models = model_menu(config, available)
         except (APIError, ValueError, OSError) as error:
             ui.notice(f"未能获取模型列表：{error}；可手动输入模型名称。")
 
@@ -326,8 +324,6 @@ class Application:
         self.preferences.save(config)
         self.config, self.agent.client = config, client
         self.update_header()
-        if model not in self.known_models:
-            self.known_models.append(model)
         self.session.data.update(provider=config.provider, model=model)
         if announce:
             self.session.save()
@@ -375,36 +371,3 @@ class Application:
             except (APIError, ValueError, OSError) as error:
                 ui.error(str(error))
         return 0
-
-
-def preferred_models(config):
-    if config.provider != "openai":
-        return ()
-    if config.endpoint.removesuffix("/chat/completions").removesuffix("/responses") == PROVIDERS["openai"][0]:
-        return (*GPT_62_MODELS, CLIPROXY_OPUS_MODEL, *GEMINI_MODELS)
-    return (*GPT_62_MODELS, *GEMINI_MODELS)
-
-
-def default_models(config):
-    candidates = ((*GEMINI_MODELS, *LEGACY_GEMINI_MODELS, *GPT_MODELS)
-                  if config.provider == "openai" else ())
-    preferred = preferred_models(config)
-    return order_models([config.model, *preferred, *candidates], preferred, config.model)
-
-
-def order_models(models, preferred=(), current=None):
-    """Keep the current and preferred models first; push known legacy models last."""
-    unique = list(dict.fromkeys(name for name in models if name))
-    front = [name for name in (current, *preferred) if name in unique]
-    front = list(dict.fromkeys(front))
-    rest = [name for name in unique if name not in front]
-    rest.sort(key=lambda name: name in LEGACY_MODELS)
-    return [*front, *rest]
-
-
-def choose_model(ui, config, known_models):
-    manual = "__miniagent_manual_model__"
-    options = [(name, name + ("（当前）" if name == config.model else "")) for name in known_models]
-    options.append((manual, "输入其他模型名称…"))
-    choice = ui.choose(f"模型 · {config.provider}", options)
-    return ui.ask("模型名称") if choice == manual else choice

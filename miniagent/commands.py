@@ -46,9 +46,11 @@ def search(app, argument):
     if argument not in ("", "on", "off"):
         raise ValueError("用法：/search [on|off]")
     if argument:
+        app.preferences.save_search(argument == "on")
         app.args.search = app.agent.tools.search_enabled = argument == "on"
     mode = "Exa 搜索和网页读取" if app.exa_key else "Bing 搜索和网页读取"
-    app.ui.notice(f"联网已开启 · {mode}" if app.args.search else "联网工具已关闭，/search on 开启。")
+    status = f"联网已开启 · {mode}" if app.args.search else "联网已关闭"
+    app.ui.notice(status + (" · 已保存" if argument else ""))
 
 
 def settings(app, command, argument):

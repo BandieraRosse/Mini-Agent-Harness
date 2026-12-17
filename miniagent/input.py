@@ -33,7 +33,7 @@ COMMANDS = (
     Command("model", "查看或切换模型", "[名称]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
     Command("skills", "刷新并列出可用 Skill 和来源"),
-    Command("search", "查看或开关联网搜索和网页读取", "[on|off]", ("on", "off")),
+    Command("search", "查看或保存联网搜索和网页读取开关", "[on|off]", ("on", "off")),
     Command("stats", "查看工具统计或逐轮用量", "[工具名|turns]", ("turns",)),
     Command("continue", "恢复等待结果、中断或达到轮次上限的任务"),
     Command("cancel", "停止指定的后台任务", "JOB_ID"),

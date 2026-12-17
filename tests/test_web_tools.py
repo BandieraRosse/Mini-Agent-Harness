@@ -49,8 +49,27 @@ class WebToolTests(StorageCase):
     def names(self):
         return {s["function"]["name"] for s in self.tools.schemas}
 
-    def test_opt_in_and_read_only(self):
-        self.assertFalse(parser().parse_args([]).search)
+    def test_saved_search_and_overrides(self):
+        with patch.object(config, "user_directory", return_value=self.root):
+            prefs = config.Preferences()
+            self.assertTrue(prefs.search_enabled(parser().parse_args([]).search))
+            self.assertFalse(prefs.search_enabled(False))
+            prefs.save(config.Config(model="saved-model"))
+            app = Mock(preferences=prefs, agent=Mock(tools=self.tools))
+            commands.dispatch(app, "/search off")
+            saved = config.Preferences()
+            self.assertEqual(saved.config().model, "saved-model")
+            self.assertFalse(saved.search_enabled())
+            self.assertTrue(saved.search_enabled(True))
+            saved.save(config.Config(provider="openai"))
+            self.assertFalse(config.Preferences().search_enabled())
+            app.preferences = saved
+            commands.dispatch(app, "/search on")
+            self.assertTrue(config.Preferences().search_enabled())
+            self.assertEqual(config.Preferences().config().provider, "openai")
+
+    def test_search_and_read_only(self):
+        self.assertIsNone(parser().parse_args([]).search)
         self.assertTrue(parser(web=True).parse_args(["--search"]).search)
         self.assertFalse(parser().parse_args(["--no-search"]).search)
         self.tools.search_enabled = False
@@ -148,6 +167,27 @@ class WebToolTests(StorageCase):
         self.assertIn("format=rss", send.call_args.args[0])
         self.assertIn("site%3Aexample.org", send.call_args.args[0])
         self.assertFalse(send.call_args.kwargs)
+
+    def test_bing_refines_missing_term_and_deduplicates_before_limit(self):
+        self.tools.exa_key = None
+        first = "<item><link>https://python.org/</link><title>Python</title></item>"
+        hit = "<item><link>https://docs.python.org/asyncio</link><title>Python asyncio</title></item>"
+        responses = [(None, "text/xml", f"<rss><channel>{items}</channel></rss>")
+                     for items in (first, hit + hit + first)]
+        args = dict(query="Python asyncio documentation", max_results=2, domains=["python.org"])
+        with patch.object(web, "_request", side_effect=responses) as send:
+            result = self.request("web_search", args)
+        self.assertEqual([row["title"] for row in result["results"]], ["Python asyncio", "Python"])
+        self.assertIn("asyncio+Python+documentation", send.call_args.args[0])
+        self.assertIn("site%3Apython.org", send.call_args.args[0])
+        self.assertEqual(self.approve.call_count, 2)
+        with patch.object(web, "_request", side_effect=[responses[1]]) as send:
+            self.assertTrue(self.request("web_search", args)["ok"])
+            send.assert_called_once()
+        self.approve.side_effect = [True, False]
+        with patch.object(web, "_request", side_effect=responses) as send:
+            self.assertEqual(self.request("web_search", args)["error_code"], "APPROVAL_DENIED")
+            send.assert_called_once()
 
     def test_bing_fallback_approval(self):
         self.tools.exa_key = None

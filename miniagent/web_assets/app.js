@@ -152,7 +152,7 @@ function render(s) {
   const first=s.events.find(r=>r.kind==="user");
   $("#title").textContent=first?.text.split("\n")[0].replace(/^› /,"") || "新会话";
   $("#status").textContent=s.approval?"等待审批":s.busy?(s.thinking?"思考中":"执行中"):s.resume?"可继续":s.connected?"就绪":"未配置密钥";
-  $("#permission").textContent=({ask:"逐次审批",trust:"信任执行","read-only":"只读"})[s.permission];
+  $("#permission").textContent=({ask:"逐次审批",trust:"信任执行","read-only":"只读"})[s.permission]+" · "+(s.search||"联网关闭");
   $("#saving").textContent=s.save?"保存开启":"仅内存";
   $("#model").textContent=s.provider+" / "+s.model;
   const [used,total]=s.context;

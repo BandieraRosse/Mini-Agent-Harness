@@ -841,6 +841,33 @@ class LiveTerminalTests(unittest.TestCase):
             env.pipe.send_text("\x1b")
             self.assertIsNone(env.ui.choose("选择会话", options))
 
+    def test_grouped_picker_skips_headings_and_tracks_visual_lines(self):
+        with self.terminal() as env:
+            options = [(str(i), f"model-{i}") for i in range(40)]
+            headings = {i: f"group-{i}" for i in range(0, 40, 2)}
+            reached = threading.Event()
+            frames = []
+
+            def rendered(app, text):
+                request = env.ui._request
+                info = app.menu_window.render_info
+                if request and request.get("index") == 20 and info:
+                    line = "".join(part[1] for part in info.ui_content.get_line(31))
+                    frames.append((line, info.displayed_lines))
+                    reached.set()
+
+            self.observe(env.ui, rendered)
+
+            def keys():
+                env.pipe.send_text("\x1b[B" * 20)
+                self.wait(reached)
+                env.pipe.send_text("\x1b[A\r")
+
+            env.send(keys)
+            self.assertEqual(env.ui.choose("模型", options, headings=headings), "19")
+            self.assertIn("› model-20", frames[0][0])
+            self.assertIn(31, frames[0][1])
+
     def test_long_picker_scrolls_to_keep_keyboard_and_mouse_selection_visible(self):
         with self.terminal() as env:
             options = [(f"model-{i}", f"模型 {i}") for i in range(80)]

@@ -1,0 +1,76 @@
+"""Exact model IDs for the built-in CLIProxy gateway. Order is the menu order."""
+from .config import (CLIPROXY_OPUS_MODEL, CLIPROXY_SONNET_MODEL, GEMINI_4_MODELS,
+                     GEMINI_MODELS, GPT_MODELS, LEGACY_GEMINI_MODELS, PROVIDERS)
+
+NEW = "新增模型"
+MODEL_GROUPS = (
+    ("ChatGPT · 最新代", ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol")),
+    ("Gemini · 最新代", GEMINI_4_MODELS),
+    ("Claude · 最新代", (CLIPROXY_OPUS_MODEL, "claude-opus-5-5", "claude-sonnet-5-5-high",
+                       CLIPROXY_SONNET_MODEL, "claude-haiku-5-5", "claude-fable-5-2")),
+    ("ChatGPT · 上一代", ("gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol",
+                        "gpt-6-luna", "gpt-6-chat-thinking")),
+    ("Gemini · 上一代", ("gemini-3.8-flash-high", "gemini-3.8-flash-tiered", "gemini-3.5-flash-lite")),
+    ("Claude · 上一代", ("claude-opus-5", "claude-sonnet-5", "claude-fable-5-1", "claude-fable-5")),
+    ("历史模型", (
+        "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-oss-120b-medium",
+        *LEGACY_GEMINI_MODELS,
+        "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6-thinking", "claude-opus-4-6",
+        "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929", "claude-haiku-4-5-20251001",
+        "claude-opus-4-1-20250805", "claude-opus-4-20250514", "claude-sonnet-4-20250514",
+        "claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022")),
+    ("专用模型", ("gpt-image-2.5", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare",
+                "gpt-image-2", "gpt-image-1.5", "gemini-3.1-flash-image", "codex-auto-review")),
+    ("已下线", ("claude-sonnet-4-6",)),
+)
+KNOWN = {name: group for group, names in MODEL_GROUPS for name in names}
+
+
+def _gateway(config):
+    base = config.endpoint.removesuffix("/chat/completions").removesuffix("/responses")
+    return config.provider == "openai" and base == PROVIDERS["openai"][0]
+
+
+def _vendor(name):
+    prefix = name.lower().partition("-")[0]
+    return {"gpt": 0, "gemini": 1, "claude": 2}.get(prefix, 3), name
+
+
+def model_menu(config, available=None):
+    """Return an ordered ID-to-heading mapping, also used for slash completion."""
+    gateway = _gateway(config)
+    offline = available is None
+    if offline:
+        available = [config.model]
+        if config.provider == "openai":
+            available.extend((*GPT_MODELS, *GEMINI_MODELS, *LEGACY_GEMINI_MODELS))
+        if gateway:
+            available.extend((CLIPROXY_SONNET_MODEL, "claude-opus-5-5", "claude-haiku-5-5", CLIPROXY_OPUS_MODEL))
+    if not gateway:
+        return dict.fromkeys(available, "")
+    ids = set(available)
+    unknown = () if offline else sorted(ids - KNOWN.keys(), key=_vendor)
+    menu = dict.fromkeys(unknown, NEW)
+    menu.update((name, group) for name, group in KNOWN.items() if name in ids)
+    if offline and config.model not in menu:
+        menu[config.model] = "其他"
+    return menu
+
+
+def choose_model(ui, config, menu):
+    manual = "__miniagent_manual_model__"
+    if manual in menu:
+        manual = object()
+    options, headings = [], {}
+    previous = ""
+    for name, group in menu.items():
+        if group != previous:
+            headings[len(options)] = group
+            previous = group
+        label = name + ("  NEW" if group == NEW else "") + ("（当前）" if name == config.model else "")
+        options.append((name, label))
+    if headings:
+        headings[len(options)] = "手动选择"
+    options.append((manual, "输入其他模型名称…"))
+    choice = ui.choose(f"模型 · {config.provider}", options, headings=headings)
+    return ui.ask("模型名称") if choice == manual else choice

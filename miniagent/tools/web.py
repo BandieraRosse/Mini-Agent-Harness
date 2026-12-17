@@ -1,4 +1,4 @@
-"""Opt-in public web tools. Only the fixed Exa endpoint receives credentials."""
+"""Public web tools. Only the fixed Exa endpoint receives credentials."""
 import http.client
 import ipaddress
 import json
@@ -173,8 +173,15 @@ def _results(rows, limit):
             raise TypeError
         results = []
         remaining = 6000
-        for row in rows[:limit]:
+        seen = set()
+        for row in rows:
+            if len(results) == limit:
+                break
             url = row["url"]
+            key = url.partition("#")[0]
+            if key in seen:
+                continue
+            seen.add(key)
             if not url.startswith(("https://", "http://")) or len(url) > 2048:
                 continue
             item = dict(url=url, title=str(row.get("title") or "")[:200],
@@ -186,7 +193,7 @@ def _results(rows, limit):
             results.append(item)
         return results
     except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
-        raise ToolError("Invalid Exa search response.", "WEB_ERROR") from None
+        raise ToolError("Invalid search response.", "WEB_ERROR") from None
 
 
 class WebTools:
@@ -216,6 +223,9 @@ class WebTools:
             payload["includeDomains"] = domains
         if not self.exa_key:
             rows = self._bing_search(query, domains)
+            if refined := bing.refine(query, rows):
+                rows.extend(self._bing_search(refined, domains, retry=True))
+            rows = bing.rank(query, rows)
             return dict(ok=True, untrusted=True, results=_results(rows, max_results))
         self._authorize_web(f"Exa: {query}\nDomains: {', '.join(domains or []) or '*'} · Max: {max_results}")
         _, _, text = _request(EXA, self._check_cancelled, payload=payload, key=self.exa_key)
@@ -225,8 +235,9 @@ class WebTools:
             raise ToolError("Invalid Exa search response.", "WEB_ERROR") from None
         return dict(ok=True, untrusted=True, results=_results(rows, max_results))
 
-    def _bing_search(self, query, domains):
-        for rss in (True, False):
+    def _bing_search(self, query, domains, *, retry=False):
+        formats = (True,) if retry else (True, False)
+        for rss in formats:
             url = bing.search_url(query, domains, rss)
             self._authorize_web(f"Bing {'RSS' if rss else 'HTML'}: {query}\nGET {url}")
             try:
@@ -236,11 +247,13 @@ class WebTools:
                     continue
                 raise
             if redirect:
+                if retry:
+                    return []
                 raise ToolError("Unexpected Bing redirect.", "WEB_ERROR")
             rows = bing.parse(text, rss, domains)
             if rows is not None:
                 return rows
-        raise ToolError("Bing search failed.", "WEB_ERROR")
+        return []
 
     def _web_fetch(self, url, offset=0, limit=8000):
         for _ in range(4):

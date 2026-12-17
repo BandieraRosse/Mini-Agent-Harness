@@ -6,7 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from .config import GPT_MODELS, GEMINI_MODELS, CLIPROXY_OPUS_MODEL
+from .config import GPT_MODELS, GEMINI_MODELS, CLIPROXY_SONNET_MODEL, CLIPROXY_OPUS_MODEL
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_IMAGES = 4
@@ -18,8 +18,8 @@ def supported(config, mode):
         return mode == "on"
     if config.provider == "deepseek":
         return config.model == "deepseek-flash"
-    return config.model in (*GPT_MODELS, *GEMINI_MODELS, CLIPROXY_OPUS_MODEL) or config.model.startswith(
-        ("gpt-4o", "gpt-4.1", "gpt-5", "gpt-6"))
+    known = (*GPT_MODELS, *GEMINI_MODELS, CLIPROXY_SONNET_MODEL, CLIPROXY_OPUS_MODEL)
+    return config.model in known or config.model.startswith(("gpt-4o", "gpt-4.1", "gpt-5", "gpt-6"))
 
 
 def require_images(config, mode):

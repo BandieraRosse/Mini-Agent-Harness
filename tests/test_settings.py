@@ -6,7 +6,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from miniagent.api import APIError
-from miniagent.cli import default_models, main, order_models
+from miniagent.cli import main
+from miniagent.model_menu import KNOWN, MODEL_GROUPS, NEW, choose_model, model_menu
 from miniagent.config import GEMINI_MODELS, Config, Preferences, key_path, save_api_key
 from miniagent.security import Redactor
 from miniagent.settings import credentials, select_source
@@ -104,26 +105,63 @@ class SettingsTests(unittest.TestCase):
                 catalog.assert_called_once_with()
                 client.assert_any_call(config, "gateway-key")
                 self.assertEqual([value for value, _ in choose.call_args.args[1]], [
-                    config.model, "gpt-6.2-astra", "gpt-6.2-sol", opus,
-                    "gemini-4-neon-xhigh", "partner-model", "gemini-3-flash", "gpt-5.6-sol",
+                    "partner-model", "gpt-6.2-astra", "gpt-6.2-sol", "gemini-4-neon-xhigh",
+                    opus, "gpt-5.6-sol", "gemini-3-flash",
                     "__miniagent_manual_model__",
                 ])
                 self.assertEqual(Preferences().config().model, opus)
 
-    def test_model_order_keeps_new_models_before_legacy_ones(self):
+    def test_fixed_groups_and_new_ids(self):
+        self.assertEqual(len(KNOWN), sum(len(names) for _, names in MODEL_GROUPS))
         config = Config(provider="openai")
-        models = default_models(config)
-        self.assertEqual(models[0], config.model)
-        self.assertTrue(set(GEMINI_MODELS) <= set(models))
-        self.assertLess(models.index("gemini-4-argon-high"), models.index("gemini-3.1-flash-lite"))
-        self.assertLess(models.index("gemini-3.8-flash-high"), models.index("gemini-3-flash"))
-        self.assertLess(models.index("gemini-4-carbon-high"), models.index("gpt-5.6-sol"))
+        names = ["claude-sonnet-4-6", "gpt-image-2", "gpt-6.1-sol", "claude-sonnet-5-5",
+                 "gpt-6.2-sol", "gemini-4-neon-xhigh", "gpt-6.3-astra", "gpt-6.2-sol",
+                 "other", "claude-new", "gemini-new", "gpt-6.3-astra-new", "gpt-6.3-astra-new"]
+        menu = model_menu(config, names)
+        self.assertEqual(list(menu), [
+            "gpt-6.3-astra-new", "gemini-new", "claude-new", "other", "gpt-6.3-astra",
+            "gpt-6.2-sol", "gemini-4-neon-xhigh", "claude-sonnet-5-5", "gpt-6.1-sol",
+            "gpt-image-2", "claude-sonnet-4-6"])
+        self.assertEqual(list(menu.values())[:4], [NEW] * 4)
+        self.assertNotIn(config.model, menu)
+        other = Config(provider="openai", model="claude-sonnet-5-5")
+        self.assertEqual(list(menu), list(model_menu(other, reversed(names))))
+        self.assertEqual(model_menu(other, ["gpt-6.3-astra"]), {"gpt-6.3-astra": "ChatGPT · 最新代"})
 
-        ordered = order_models(
-            ["gemini-3-flash", "gemini-4-neon-xhigh", "partner-model", "gemini-3.8-flash-high"],
-            ["gemini-4-neon-xhigh"], "gemini-4-neon-xhigh")
-        self.assertEqual(ordered, ["gemini-4-neon-xhigh", "partner-model",
-                                   "gemini-3.8-flash-high", "gemini-3-flash"])
+    def test_offline_gateway_and_custom_catalog(self):
+        from miniagent.images import supported
+
+        sonnet = "claude-sonnet-5-5"
+        config = Config(provider="openai", model=sonnet)
+        self.assertTrue(supported(config, "auto"))
+        self.assertEqual(config.endpoint, "https://124.221.221.10:8443/v1/chat/completions")
+        offline = model_menu(Config(provider="openai", model="manual"))
+        self.assertIn(sonnet, offline)
+        self.assertIn("manual", offline)
+        self.assertNotIn(NEW, offline.values())
+        self.assertTrue(set(GEMINI_MODELS) <= offline.keys())
+        custom = Config(provider="openai", base_url="https://example.org")
+        self.assertNotIn(sonnet, model_menu(custom))
+        for source in (custom, Config()):
+            menu = model_menu(source, ["z", "a", "gpt-6.3-astra", "a"])
+            self.assertEqual(list(menu), ["z", "a", "gpt-6.3-astra"])
+            self.assertEqual(set(menu.values()), {""})
+
+    def test_model_headings_are_not_choices(self):
+        config = Config(provider="openai", model="claude-sonnet-5-5")
+        menu = model_menu(config, [config.model, "gpt-new", "gemini-4-neon-xhigh"])
+        ui = Terminal(Redactor(), plain=True)
+        ui.tty = True
+        output = io.StringIO()
+        with redirect_stdout(output), patch("builtins.input", return_value="3"):
+            self.assertEqual(choose_model(ui, config, menu), config.model)
+        text = output.getvalue()
+        self.assertIn("1. gpt-new  NEW", text)
+        self.assertIn("2. gemini-4-neon-xhigh", text)
+        self.assertIn("3. claude-sonnet-5-5（当前）", text)
+        self.assertIn("4. 输入其他模型名称", text)
+        self.assertNotIn("ChatGPT · 最新代", text)
+        self.assertIn("── 新增模型 ──", text)
 
     def test_openai_catalog_failure_keeps_local_and_manual_choices(self):
         output = io.StringIO()

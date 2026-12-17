@@ -4,19 +4,19 @@
 
 ## 联网搜索与网页读取
 
-默认关闭。终端输入 `/search on` 开启，`/search` 查看状态，`/search off` 关闭。开关只影响本次运行，切换模型或新建会话时保留。也可在启动时使用 `--search` 或 `--no-search`。浏览器模式只能在启动时设置。
+默认开启。启动时显示联网状态和所用引擎。终端输入 `/search` 查看状态，`/search off` 关闭，`/search on` 开启。开关保存到用户配置，跨项目和重启生效。终端与浏览器启动时都可以用 `--search` 或 `--no-search` 临时覆盖偏好。浏览器运行中不支持切换。
 
 ```bash
-miniagent --search "阅读 https://docs.python.org/3/library/asyncio.html 并概括用途"
+miniagent "阅读 https://docs.python.org/3/library/asyncio.html 并概括用途"
 miniagent --search --ask
-miniagent web --search
+miniagent web --no-search
 ```
 
-网页读取和默认的 Bing 搜索无需搜索密钥。搜索会把查询词和域名条件发送给 cn.bing.com，优先使用 RSS。请求失败或格式异常时尝试一次 HTML，正常零结果、拒绝审批、HTTP 429 或识别到验证码时停止。两个请求分别审批，结果受网络和页面格式影响。
+网页读取和默认的 Bing 搜索无需搜索密钥。搜索会把查询词和域名条件发送给 cn.bing.com，优先使用 RSS。请求失败或格式异常时尝试一次 HTML，正常零结果、拒绝审批、HTTP 429 或识别到验证码时停止。对 3–6 个普通关键词的查询，如果所有候选都缺少某个至少 4 字符的中间词，会将它移到开头补查一次 RSS。每次请求分别审批，结果受网络和页面格式影响。
 
 如需改用 Exa，在终端 `/settings` 选择「设置 Exa 搜索密钥」，可仅本次使用或保存到用户配置目录的 `keys/exa.key`。启动时优先使用环境变量 `EXA_API_KEY`。配置密钥不会自动开启联网。配置后搜索只向 Exa 发送查询词和域名过滤条件，可能产生费用。读取网页会直接访问目标地址。查询、URL 和返回内容会进入模型上下文及已启用的会话归档，避免输入机密信息或带令牌的网址。
 
-开启后，`ask` 模式逐次审批查询和网页请求（包括重定向），`trust` 和显式开启联网的 `read-only` 模式自动执行。若只想分析本地代码，可用 `--read-only --no-search`。关闭联网工具不限制 Shell 或模型接口的网络访问。详见[工具参考](tools.md#联网工具)。
+开启后，`ask` 模式逐次审批查询和网页请求（包括重定向），`trust` 和 `read-only` 模式自动执行。若只想分析本地代码，可用 `--read-only --no-search`。关闭联网工具不限制 Shell 或模型接口的网络访问。详见[工具参考](tools.md#联网工具)。
 
 ## 启动与模型
 
@@ -46,7 +46,10 @@ miniagent --provider openai --model gpt-6-luna
 # Google AI Pro 经同一 CLIProxy 网关调用 Gemini
 miniagent --provider openai --base-url https://124.221.221.10:8443/v1 --model gemini-4-neon-xhigh
 
-# Google AI Pro 经同一 CLIProxy 网关调用 Claude Opus 5.5
+# Claude 订阅经 CLIProxy 调用 Sonnet 5.5
+miniagent --provider openai --model claude-sonnet-5-5
+
+# 网关的 Opus 高思考档
 miniagent --provider openai --base-url https://124.221.221.10:8443/v1 --model claude-opus-5-5-high
 
 # OpenAI 官方接口
@@ -71,7 +74,15 @@ OpenAI 兼容 API 的内置默认地址是本项目服务器的 CLIProxy `https:
 
 Windows、Linux 和 Termux 使用同一发布包和同一内置默认地址。升级保留各系统用户目录中的配置，因此旧地址可能覆盖默认值；在 `/provider openai` 的地址输入框输入 `default` 即可恢复上述云服务器地址并保存，留空则保留已有地址。更换地址后需配置对应服务的 API key。
 
-启动模型菜单和无参数 `/model` 使用当前服务的 `/models`。`openai` 来源在已有凭据时查询，缺少凭据或查询失败时保留上次的候选。首次查询前使用本地 GPT 和 Gemini 候选，默认 CLIProxy 地址还提供 `claude-opus-5-5-high`。查询成功后，当前模型排在第一项，目录中可用的 GPT‑6.2 Astra、Sol、默认网关的 Claude Opus 和当前 Gemini 模型紧随其后；已知旧型号默认排在最后。菜单支持手动输入。`--model 名称` 和 `/model 名称` 直接使用所填 ID。
+启动模型菜单和无参数 `/model` 在有凭据时查询当前服务的 `/models`。查询成功后只显示服务返回的 ID。当前模型在列表中时显示「当前」，切换模型不改变顺序。查询失败时保留已有候选，首次查询前使用本地候选。手动输入、`--model 名称` 和 `/model 名称` 可直接指定 ID。
+
+默认 CLIProxy 网关按完整 ID 匹配 [固定名单](../miniagent/model_menu.py)。网关返回但当前版本未收录的型号在顶部标记 `NEW`，按 ChatGPT、Gemini、Claude、其他排列。标记只说明尚未收录，不能确认发布日期或可用性。后续版本将型号编入固定名单后，标记消失。
+
+固定名单先按 ChatGPT、Gemini、Claude 依次列出各家的最新代，再以相同顺序列出上一代，最后列出历史、专用和已下线型号。空组自动隐藏。其他接口保留服务返回的顺序，不标记 `NEW`。
+
+### Claude 订阅
+
+选择 `/provider openai`，确认使用本项目的 CLIProxy 地址，再用 `/model` 选择 `claude-sonnet-5-5`、`claude-opus-5-5` 或 `claude-haiku-5-5`。这三个 ID 都已通过服务器的 Claude 订阅验证，并加入默认网关的离线候选。使用已有的网关客户端密钥。OAuth 授权由服务器管理。其他网关或带 `-high` 后缀的型号可能使用不同路由。
 
 ### Google AI Pro 模型
 
@@ -111,7 +122,7 @@ workspaces/<目录名-路径摘要>/
 
 交互启动依次选择来源、确认 OpenAI 兼容 API 地址、配置 API key 和选择模型。`--provider`、`--model` 或 `--base-url` 显式指定时跳过启动菜单。非交互输入不弹菜单。`/settings` 可以修改来源、URL、模型、API key 及查看存储位置。增强终端用方向键和 Enter，Esc 取消；普通交互终端输入编号，留空取消。
 
-用户目录为 Windows `%LOCALAPPDATA%\MiniAgent`，Linux/macOS `${XDG_CONFIG_HOME:-~/.config}/miniagent`。`config.json` 保存当前来源、各来源模型与地址；`keys/<来源>-<地址摘要>.key` 独立保存 API key。配置不跟随安装版本或项目目录，正常升级不会覆盖。项目指令 `AGENTS.md` 仍从项目读取，会话使用集中存储。
+用户目录为 Windows `%LOCALAPPDATA%\MiniAgent`，Linux/macOS `${XDG_CONFIG_HOME:-~/.config}/miniagent`。`config.json` 保存联网开关、当前来源、各来源模型与地址；`keys/<来源>-<地址摘要>.key` 独立保存 API key。配置不跟随安装版本或项目目录，正常升级不会覆盖。项目指令 `AGENTS.md` 仍从项目读取，会话使用集中存储。
 
 优先级为本次命令行参数、已保存配置、内置默认值。命令行覆盖本身不写回；交互切换会保存。`--trust` 等权限仅本次运行有效。切换来源会保存旧会话、停止后台任务并开始新会话；同一来源切换模型保留上下文。
 
@@ -287,6 +298,6 @@ miniagent --provider openai --model my-vision-model --vision on --no-save -i err
 
 待发送列表供下一条新任务使用，`/continue` 沿用原任务的图片。新建、清空、切换来源或恢复会话会清空待发送列表。任务结束后再次提问如需原图，请按编号重新附加。
 
-`--vision auto` 按模型名称选择。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini、Opus 候选及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
+`--vision auto` 按模型名称选择。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini 候选、`claude-sonnet-5-5`、`claude-opus-5-5-high`及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
 
 **注意隐私。** 提交任务后，媒体原件及元数据会发送到所选模型接口，同一任务中的后续工作请求也会携带附件。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在 当前存储分区的 `sessions/<会话编号>.media/`，不加密。手动清理会话时请一并删除对应附件目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。

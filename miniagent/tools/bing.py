@@ -13,6 +13,34 @@ def search_url(query, domains, rss):
     return "https://cn.bing.com/search?" + urlencode({"format": "rss", "q": query} if rss else {"q": query})
 
 
+def _content(row):
+    return " ".join([row["title"] or "", row["url"], *row["highlights"]]).casefold()
+
+
+def refine(query, rows):
+    # Only reorder plain keywords. Leave quoted phrases and operators intact.
+    words = query.split()
+    if not rows or not 3 <= len(words) <= 6 or not all(w.isalnum() for w in words):
+        return None
+    if any(w in {"AND", "OR", "NOT"} for w in words):
+        return None
+    content = " ".join(map(_content, rows))
+    for i, word in enumerate(words[1:-1], 1):
+        if len(word) >= 4 and word.casefold() not in content:
+            return " ".join([word, *words[:i], *words[i + 1:]])
+    return None
+
+
+def rank(query, rows):
+    terms = set(query.casefold().split())
+
+    def score(row):
+        content = _content(row)
+        return sum(term in content for term in terms)
+
+    return sorted(rows, key=score, reverse=True)
+
+
 def _rss(text):
     if "<!DOCTYPE" in text:
         return None

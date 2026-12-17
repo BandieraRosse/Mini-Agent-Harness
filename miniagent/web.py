@@ -111,6 +111,7 @@ class Workspace:
         session = app.session
         self.meta = dict(workspace=str(app.workspace), model=app.config.model, provider=app.config.provider,
                          permission=self.ui.approval, save=session.enabled, connected=app.connected,
+                         search=("Exa" if app.exa_key else "Bing") if app.args.search else None,
                          session=session.data["id"], status=session.data["status"], sessions=session.list_saved(),
                          context=app.agent.context_usage(), stats=self.ui.statistics(include_compression=True),
                          resume=app.agent.can_continue, vision=app.args.vision,
