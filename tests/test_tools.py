@@ -272,7 +272,7 @@ class ToolTests(StorageCase):
                 self.assertEqual(path.read_bytes(), b"old\n")
 
     def test_protected_and_external_paths_are_unavailable(self):
-        for name in (".deepseek_api_key", ".openai_api_key", ".api_key", ".env", ".env.local", ".git/config", ".miniagent/session.json"):
+        for name in (".deepseek_api_key", ".openai_api_key", ".api_key", ".env", ".env.local", ".git/config", "provider.key"):
             self.write(name, "SECRET")
             with self.subTest(path=name):
                 self.assertFalse(self.call("read_file", path=name)["ok"])
@@ -294,7 +294,7 @@ class ToolTests(StorageCase):
             self.assertFalse((Path(outside) / "new.txt").exists())
 
     def test_discovery_ignores_generated_secret_and_binary_files(self):
-        for name in (".git/config", "build/output.txt", ".miniagent/session.json", "node_modules/pkg/a.js", ".env", ".deepseek_api_key", "image.png"):
+        for name in (".git/config", "build/output.txt", "node_modules/pkg/a.js", ".env", ".deepseek_api_key", "image.png"):
             self.write(name, "needle")
         self.write("src/a.py", "needle\nother\nneedle\n")
         self.write("unknown.bin", b"\x00needle")
@@ -307,22 +307,17 @@ class ToolTests(StorageCase):
         self.assertEqual(second["matches"][0]["line"], 3)
         self.assertFalse(second["truncated"])
         listing = self.call("list_directory")
-        self.assertFalse(any(item["path"] in {".git", "build", ".miniagent", ".env", "image.png"} for item in listing["entries"]))
+        self.assertFalse(any(item["path"] in {".git", "build", ".env", "image.png"} for item in listing["entries"]))
 
-    def test_recursive_discovery_skips_user_configuration_inside_workspace(self):
-        self.write("src/main.py", "needle")
-        self.write(".config/miniagent/hidden.py", "needle")
-        with mock.patch("miniagent.config.user_directory", return_value=self.root / ".config/miniagent"):
-            for name, args in (("find_files", {"pattern": "*.py"}),
-                               ("search_text", {"query": "needle", "files_only": True})):
-                with self.subTest(tool=name):
-                    found = self.call(name, **args)
-                    self.assertTrue(found["ok"], found)
-                    self.assertEqual(found["files"], ["src/main.py"])
-                    denied = self.call(name, path=".config/miniagent", **args)
-                    self.assertEqual(denied["error_code"], "PATH_DENIED")
+    def test_session_discovery_and_redaction(self):
+        name = ".miniagent/sessions/session.jsonl"
+        self.write(name, "needle SECRET")
+        self.assertIn({"path": ".miniagent", "type": "directory"}, self.call("list_directory")["entries"])
+        self.assertEqual(self.call("find_files", pattern="*.jsonl")["files"], [name])
+        self.assertIn("needle [redacted]", self.call("read_file", path=name)["content"])
+        self.assertEqual(self.call("search_text", query="needle")["matches"][0]["text"], "needle [redacted]")
 
-    def test_installed_source_is_read_only_and_does_not_expose_profile(self):
+    def test_installed_files_and_preferences_are_accessible_except_credentials(self):
         profile = "AppData/Local/MiniAgent"
         release = profile + "/releases/0.4.4-test"
         source = release + "/miniagent/core.py"
@@ -330,28 +325,34 @@ class ToolTests(StorageCase):
         self.write(source, "def needle(): pass  # SECRET")
         self.write(prompt, "needle")
         self.write(release + "/agent.py", "needle")
-        private = [profile + "/keys/provider.key", profile + "/config.json", profile + "/hidden.py",
+        asset = release + "/miniagent/app.js"
+        self.write(asset, "needle")
+        self.write(profile + "/config.json", "{}")
+        private = [profile + "/keys/provider.key", profile + "/keys/token",
                    release + "/miniagent/.env", release + "/miniagent/private.key"]
         for path in private:
             self.write(path, "needle")
         with mock.patch("miniagent.config.user_directory", return_value=self.root / profile):
             listing = self.call("list_directory", path=profile)
-            self.assertEqual(listing["entries"], [{"path": profile + "/releases", "type": "directory"}])
+            self.assertEqual(listing["entries"], [{"path": profile + "/releases", "type": "directory"},
+                                                  {"path": profile + "/config.json", "type": "file"}])
             self.assertIn("[redacted]", self.call("read_file", path=source)["content"])
             self.assertTrue(self.call("list_symbols", path=source)["ok"])
             self.assertTrue(self.call("read_file", path=prompt)["ok"])
             for base in (".", profile, release):
-                expected = {source, prompt, release + "/agent.py"}
-                self.assertEqual(set(self.call("find_files", path=base)["files"]), expected)
+                expected = {source, prompt, asset, release + "/agent.py"}
+                files = expected if base == release else expected | {profile + "/config.json"}
+                self.assertEqual(set(self.call("find_files", path=base)["files"]), files)
                 hits = self.call("search_text", path=base, query="needle", files_only=True)
                 self.assertEqual(set(hits["files"]), expected)
             for path in private:
                 self.assertEqual(self.call("read_file", path=path)["error_code"], "PATH_DENIED")
                 self.assertEqual(self.call("search_text", path=path, query="needle")["error_code"], "PATH_DENIED")
             self.assertEqual(self.call("list_directory", path=profile + "/keys")["error_code"], "PATH_DENIED")
-            self.assertEqual(self.call("create_file", path=source + ".py", content="x")["error_code"], "PATH_DENIED")
-            self.assertEqual(self.call("replace_text", path=source, old_text="pass", new_text="x")["error_code"],
+            self.assertEqual(self.call("create_file", path=profile + "/keys/new", content="x")["error_code"],
                              "PATH_DENIED")
+            self.assertTrue(self.call("create_file", path=source + ".py", content="x")["ok"])
+            self.assertTrue(self.call("replace_text", path=source, old_text="pass", new_text="x")["ok"])
 
     def test_release_symlinks_cannot_expose_credentials(self):
         key = self.write("profile/keys/test.key", "private")
@@ -452,7 +453,7 @@ class ToolTests(StorageCase):
         self.assertEqual(self.call("search_text", query="fallback")["matches"], [])
         edit = self.call("replace_text", path=name, old_text="fallback", new_text="changed")
         self.assertEqual(edit["error_code"], "PATH_DENIED")
-        self.assertEqual(self.call("read_file", path=name + ".bak")["error_code"], "PATH_DENIED")
+        self.assertEqual(self.call("read_file", path=name + ".bak")["error_code"], "NOT_FOUND")
         path.unlink()
         secret = self.write(".miniagent/sessions/session.json", "private")
         try:

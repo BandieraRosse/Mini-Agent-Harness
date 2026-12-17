@@ -7,17 +7,16 @@ import fnmatch
 import os
 from pathlib import Path
 
-from .. import config, storage
 from ..tool_errors import ToolError
 
 
 from .regex_worker import regex_worker
-from .files import _bounded_text, _protected, _source_visible, MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE
+from .files import _bounded_text, _protected, _credential_directory, MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE
 
 
 MAX_SCAN_FILES = 10_000
 MAX_SCAN_ENTRIES = 30_000
-IGNORED_DIRS = {".git", ".miniagent", "node_modules", "__pycache__", ".venv", "venv",
+IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
                 "build", "dist", "target", ".mypy_cache", ".pytest_cache", ".next"}
 BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".pdf", ".zip",
                    ".gz", ".tar", ".7z", ".exe", ".dll", ".so", ".pyc", ".pyo",
@@ -134,8 +133,7 @@ class SearchTools:
 
     def _walk(self, base: Path, scan: _ScanState, directory_prefix: tuple[str, ...], check):
         """Discover files in name order within each directory."""
-        protected_dir = config.user_directory().resolve()
-        private = storage.home() / "workspaces"
+        keys = _credential_directory()
         workspace_depth = len(self.workspace.parts) if directory_prefix else 0
         pending = [base]
         scanned = found = 0
@@ -166,7 +164,7 @@ class SearchTools:
                     if item.is_symlink():
                         continue
                     entry = Path(item.path)
-                    if not _source_visible(entry, protected_dir, item.is_dir(follow_symlinks=False), private):
+                    if entry.is_relative_to(keys):
                         continue
                     # Windows directory enumeration also supplies the reparse tag.
                     # Name surrogates (including junctions) can redirect traversal.
@@ -198,8 +196,7 @@ class SearchTools:
 
     def _list_directory(self, path: str = ".", offset: int = 0, limit: int = 100) -> dict:
         base = self._path(path, directory=True, read_only=True)
-        profile = config.user_directory().resolve()
-        private = storage.home() / "workspaces"
+        keys = _credential_directory()
         entries = []
         scan_truncated = False
         with os.scandir(base) as iterator:
@@ -209,7 +206,7 @@ class SearchTools:
                     scan_truncated = True
                     break
                 entry = Path(item.path)
-                if self._safe_entry(entry) and _source_visible(entry, profile, item.is_dir(follow_symlinks=False), private):
+                if self._safe_entry(entry) and not entry.is_relative_to(keys):
                     entries.append(entry)
         entries.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
         result = []

@@ -86,8 +86,9 @@ read the current file again and adapt the edit. Never discard existing work
 with destructive git reset, clean, checkout or restore operations.
 
 Honor the current approval mode. Read-only mode forbids edits and shell commands.
-Never bypass a denied edit through the shell or another tool. Do not read API
-key files, .env or credentials. Do not expose secrets in output.
+Treat MiniAgent's installed source, preferences, logs and saved sessions like
+other workspace files. Never access API key files, .env or other credentials,
+expose secrets or bypass denied edits.
 
 ## Background tasks
 

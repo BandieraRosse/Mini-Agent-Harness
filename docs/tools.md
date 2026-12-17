@@ -59,9 +59,9 @@
 
 文本文件必须是 UTF-8（可有 BOM），单文件上限为 2 MiB；含 NUL 的二进制内容和无效 UTF-8 会被拒绝。搜索结果每行最多约 1,000 个字符，可用 `read_file` 查看完整行。搜索跳过的不可读、过大或非文本文件计入 `skipped_files`。
 
-发现文件时默认跳过 `.git`、`.miniagent`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、二进制扩展名、符号链接和 Windows 目录联接（junction）。`find_files` 和 `search_text` 遇到受保护的子路径时会跳过该项，无法枚举的子目录计入 `skipped_directories`，扫描继续进行。显式指定受保护的 `path` 会返回 `PATH_DENIED`，指定无法枚举的目录会返回 I/O 错误。
+发现文件时默认跳过 `.git`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、二进制扩展名、符号链接和 Windows 目录联接（junction）。`find_files` 和 `search_text` 遇到受保护的子路径时会跳过该项，无法枚举的子目录计入 `skipped_directories`，扫描继续进行。显式指定受保护的 `path` 会返回 `PATH_DENIED`，指定无法枚举的目录会返回 I/O 错误。
 
-当工作区包含 MiniAgent 用户目录且该目录也用于安装时，目录列表、查找和搜索只展示其中的 `releases/<版本>/agent.py` 和同版本 `miniagent/` 包内的 Python、Markdown 文件及其目录。可用 `read_file` 查看源码和内置提示词，用 `list_symbols` 查看 Python 符号。文件工具仍禁止修改这些安装文件，禁止访问 `config.json`、`keys/` 等用户数据。
+工作区内的发行源码及资源、非密钥配置 `config.json`、`.miniagent/` 和自定义存储目录中的日志与会话均按普通文件处理。可用 `list_directory`、`find_files`、`search_text`、`read_file` 和 Python 的 `list_symbols`，写入沿用当前审批模式。递归搜索可能将其他项目的历史对话带入模型上下文，建议指定所需目录。MiniAgent 用户配置目录下的 `keys/`、`*.key` 凭证文件和 ChatGPT 认证文件仍受保护。
 
 每次发现最多检查 30,000 个目录项、10,000 个文件。超出上限时会保留已检查范围内的结果，并返回 `scan_truncated: true`，此时应缩小 `path` 范围。目录遍历复用枚举时取得的文件类型等信息。`search_text` 遇到 `Project/**/*.py` 这类带固定目录前缀的 `include_glob` 时会跳过无关子目录。默认没有路径过滤时，只为要返回的匹配计算相对路径。
 
@@ -118,9 +118,9 @@
 
 多文件修改不构成文件系统事务：若操作系统在已替换部分文件后报错，结果明确包含 `partial_write`、`applied_files`，不会自动回滚用户文件。此时应重新读取相关文件再决定后续动作。
 
-开发排查时可用 `read_file` 或 `search_text` 显式指定虚拟路径 `.miniagent/logs/compact.log`，由宿主映射到当前工作目录分区的诊断文件，见[压缩诊断日志](usage.md#恢复排错与日志)。该文件仅可读，不参与默认搜索，指向其他文件的链接不可用。
+工作区没有同名实际文件时，可用 `read_file` 或 `search_text` 显式指定虚拟路径 `.miniagent/logs/compact.log`，由宿主映射到当前工作目录分区的诊断文件，见[压缩诊断日志](usage.md#恢复排错与日志)。该虚拟路径仅可读，不参与默认搜索，指向其他文件的链接不可用。
 
-所有文件路径必须解析到工作区内部。除上述只读例外，`..`、越界符号链接、NTFS 备用数据流、`.git`、`.miniagent`、`.deepseek_api_key`、`.openai_api_key`、`.api_key`、`.env` 和实际的 `.env.*` 文件都不可通过文件工具访问；`.env.example` 可作为普通示例文件使用。
+所有文件路径必须解析到工作区内部。除上述只读例外，`..`、越界符号链接、NTFS 备用数据流、`.git`、`.deepseek_api_key`、`.openai_api_key`、`.api_key`、`.env` 和实际的 `.env.*` 文件都不可通过文件工具访问；`.env.example` 可作为普通示例文件使用。
 
 ## Shell 执行
 

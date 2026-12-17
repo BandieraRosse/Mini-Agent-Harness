@@ -54,14 +54,14 @@ class WorkspaceTests(StorageCase):
         self.assertEqual(list(storage.workspaces()), [])
         self.assertFalse(session.directory.parent.exists())
 
-    def test_nested_custom_storage_is_private(self):
+    def test_nested_custom_storage_is_accessible(self):
         with patch.dict(os.environ, MINIAGENT_HOME=str(self.root / "custom")):
             session = self.session(self.root)
             session.append(dict(role="user", content="unlisted_content"))
             registry = ToolRegistry(self.root, None, lambda *_: True, str)
             read = registry.execute("read_file", {"path": str(session.path)})
-            self.assertEqual(read["error_code"], "PATH_DENIED")
-            self.assertEqual(registry.execute("search_text", {"query": "unlisted_content"})["matches"], [])
+            self.assertIn("unlisted_content", read["content"])
+            self.assertTrue(registry.execute("search_text", {"query": "unlisted_content"})["matches"])
 
     def test_symlink_workspace_bucket(self):
         session = self.session(self.root)

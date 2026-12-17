@@ -10,7 +10,8 @@ import stat
 import tempfile
 
 from ..locks import acquire_lock
-from ..storage import home, workspace_root
+from .. import config
+from ..storage import workspace_root
 from ..sessions import COMPACT_LOG, safe_compact_log
 from ..tool_errors import ToolError, tool_failure
 
@@ -24,43 +25,21 @@ _REPARSE_NAME_SURROGATE = 0x20000000
 
 
 def _protected(parts: tuple[str, ...]) -> bool:
-    return any(part.lower() in {".git", ".miniagent", ".deepseek_api_key", ".openai_api_key", ".api_key", ".env", "chatgpt-auth.dat", "chatgpt-auth.lock"}
+    return any(part.lower() in {".git", ".deepseek_api_key", ".openai_api_key", ".api_key", ".env", "chatgpt-auth.dat", "chatgpt-auth.lock"}
+               or part.lower().endswith(".key")
                or part.lower().startswith("chatgpt-auth-")
                or (part.lower().startswith(".env.") and not part.lower().endswith(".example"))
                for part in parts)
 
 
-def _source_visible(path: Path, profile: Path, directory: bool, private: Path) -> bool:
-    """Expose only the installed entry point and package within a shared profile."""
-    if path == private:
-        return False
-    if not path.is_relative_to(profile):
-        return True
-    if path == profile:
-        return directory and (profile / "releases").is_dir()
-    releases = profile / "releases"
-    if not path.is_relative_to(releases):
-        return False
-    parts = path.relative_to(releases).parts
-    if len(parts) < 2:
-        return directory
-    package = releases / parts[0] / "miniagent"
-    if path == package.parent / "agent.py":
-        return not directory
-    return path.is_relative_to(package) and (directory or path.suffix.lower() in {".py", ".pyi", ".md"})
+def _credential_directory() -> Path:
+    return config.user_directory().resolve() / "keys"
 
 
-def _check_profile(candidate: Path, resolved: Path, read_only: bool):
-    from ..config import user_directory
-    profile = user_directory().resolve()
-    storage = home() / "workspaces"
-    if resolved.is_relative_to(storage) or candidate.is_relative_to(storage):
-        raise ToolError("Protected MiniAgent storage.", "PATH_DENIED")
-    if not (resolved.is_relative_to(profile) or candidate.is_relative_to(profile)):
-        return
-    if read_only and candidate == resolved and _source_visible(resolved, profile, resolved.is_dir(), storage):
-        return
-    raise ToolError("MiniAgent user configuration and credentials are protected.", "PATH_DENIED")
+def _check_credentials(candidate: Path, resolved: Path):
+    keys = _credential_directory()
+    if candidate.is_relative_to(keys) or resolved.is_relative_to(keys):
+        raise ToolError("MiniAgent API credentials are protected.", "PATH_DENIED")
 
 
 def _text(data: bytes) -> str:
@@ -86,10 +65,8 @@ class FileTools:
         if ".." in raw.parts:
             raise ToolError("Parent traversal ('..') is not allowed.", "PATH_DENIED")
         candidate = raw if raw.is_absolute() else self.workspace / raw
-        if read_only and candidate == self.workspace / ".miniagent" / COMPACT_LOG:
-            log = workspace_root(self.workspace) / COMPACT_LOG
-            if safe_compact_log(self.workspace, log):
-                return log
+        if candidate == self.workspace / ".miniagent" / COMPACT_LOG and not candidate.exists():
+            return self._virtual_compact_log(read_only)
         try:
             lexical = candidate.relative_to(self.workspace)
             resolved = candidate.resolve(strict=False)
@@ -97,8 +74,8 @@ class FileTools:
         except (ValueError, RuntimeError) as exc:
             raise ToolError("Path is outside the workspace or traverses an invalid symlink.", "PATH_DENIED") from exc
         if _protected(lexical.parts) or _protected(relative.parts):
-            raise ToolError("Protected secret, Git metadata, or session path is unavailable.", "PATH_DENIED")
-        _check_profile(candidate, resolved, read_only)
+            raise ToolError("Credentials and Git metadata are protected.", "PATH_DENIED")
+        _check_credentials(candidate, resolved)
         # Windows NTFS alternate streams must not bypass the filename checks.
         if any(":" in part for part in lexical.parts):
             raise ToolError("Alternate data streams are not supported.", "PATH_DENIED")
@@ -106,8 +83,17 @@ class FileTools:
             raise ToolError("Directory does not exist.", "NOT_FOUND")
         return resolved
 
+    def _virtual_compact_log(self, read_only: bool) -> Path:
+        if not read_only:
+            raise ToolError("The virtual compact log is read-only.", "PATH_DENIED")
+        log = workspace_root(self.workspace) / COMPACT_LOG
+        if not safe_compact_log(self.workspace, log):
+            raise ToolError("Unsafe compact log path.", "PATH_DENIED")
+        _check_credentials(log, log)
+        return log
+
     def _relative(self, path: Path) -> str:
-        if path.name == "compact.log" and path == workspace_root(self.workspace) / COMPACT_LOG:
+        if not path.is_relative_to(self.workspace) and path == workspace_root(self.workspace) / COMPACT_LOG:
             return ".miniagent/logs/compact.log"
         return path.relative_to(self.workspace).as_posix()
 

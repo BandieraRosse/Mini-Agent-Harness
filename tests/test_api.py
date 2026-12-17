@@ -412,6 +412,21 @@ class APITests(unittest.TestCase):
             self.assertEqual(previews[-1]["arguments"], "{}")
             self.assertEqual(len(previews), 2 if chunks == events else 1)
 
+    def test_prompt_locates_workspace_storage_without_creating_it(self):
+        from miniagent.storage import workspace_root
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            with patch.dict("os.environ", MINIAGENT_HOME=str(root / "state")), \
+                    patch("miniagent.context.user_directory", return_value=root / "profile"):
+                prompt = fixed_messages(root)[0]["content"]
+                self.assertIn(str(workspace_root(root)), prompt)
+                self.assertIn(str(root / "profile" / "config.json"), prompt)
+                self.assertIn("sessions/", prompt)
+                self.assertIn(".jsonl", prompt)
+                self.assertIn("logs/compact.log", prompt)
+                self.assertFalse((root / "state").exists())
+
     def test_phase_instructions_follow_transport_without_mutating_fixed_context(self):
         with tempfile.TemporaryDirectory() as workspace:
             fixed = fixed_messages(workspace)
