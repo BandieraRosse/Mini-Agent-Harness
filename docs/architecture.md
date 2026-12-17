@@ -12,9 +12,15 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 | --- | --- |
 | `miniagent/cli.py` | 参数、生命周期与依赖组装 |
 | `miniagent/commands.py` | 斜杠命令和统计展示 |
+| `miniagent/updates.py` | 便携安装的可选更新检查与下载 |
 | `miniagent/ui.py` | 终端记录、流式文字、工具状态、审批及界面生命周期 |
 | `miniagent/terminal_app.py` | 持续运行的统一界面、输入框、菜单与记录视口滚动 |
 | `miniagent/presentation.py` | 同一工具记录的摘要和详情渲染、状态与 diff 颜色 |
+| `miniagent/transcript.py` | 独立于输入循环渲染历史记录 |
+| `miniagent/terminal_layout.py` | 记录片段到可点击行与可选区的映射 |
+| `miniagent/markdown_display.py` | 终端回复的受限 Markdown 渲染 |
+| `miniagent/tables.py` | 按显示列度量的终端表格 |
+| `miniagent/model_menu.py` | 内置 CLIProxy 网关的固定模型 ID 与菜单顺序 |
 | `miniagent/input.py` | 命令注册表与补全、中英混合输入的字符边界 |
 | `miniagent/config.py` | provider/model/endpoint 校验、用户配置和独立密钥文件 |
 | `miniagent/settings.py` | API 来源选择、OpenAI 兼容 API 地址和密钥保存选择 |
@@ -23,12 +29,18 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 | `chat.py`、`responses.py`、`reply.py` | 两种协议的请求与事件组装，以及终端预览和最终对账 |
 | `miniagent/skills.py` | 系统、工作区和个人 Skill 发现、调用策略和按需读取 |
 | `miniagent/skill_admin.py`、`system_skills/` | 创建、校验和安装命令及内置 Skill 指令 |
-| `miniagent/context.py`、`prompts/` | 运行环境和项目指令 |
+| `miniagent/context.py`、`prompts.py`、`prompts/` | 运行环境、随包策略文本和项目指令 |
 | `miniagent/core.py` | 多轮执行、完成门槛、只读并行调度、上下文压缩 |
 | `miniagent/messages.py`、`budget.py` | 消息阶段与展示、256k 预算和结果分页 |
+| `miniagent/compaction.py`、`compact_display.py` | 归档位置的选择与预算、单次压缩的展示 |
+| `miniagent/history_preview.py`、`user_history.py` | 调用及结果的确定性预览、用户任务状态 |
 | `miniagent/sessions.py` | JSONL 增量日志、原子 JSON 检查点、会话列表与恢复 |
+| `miniagent/storage.py`、`locks.py` | 按用户的集中状态布局与协作进程写锁 |
+| `miniagent/web.py`、`web_assets/` | 本机浏览器适配：单 Application、单活动回合 |
+| `miniagent/images.py`、`capture.py`、`clipboard.py` | 附件快照与内容块、本地截图抓取、剪贴板读写 |
 | `miniagent/tools/registry.py` | 工具 schema、参数验证、分派及历史读取 |
 | `tools/files.py`、`search.py`、`patch.py`、`shell.py` | 文件读写、搜索、内存补丁和命令适配 |
+| `tools/bing.py`、`regex_worker.py` | 免密钥 Bing 搜索、每次搜索独立的正则子进程 |
 | `tools/web.py` | [联网工具](tools.md#联网工具)串行执行。注册与执行共用联网开关检查，独立于本地只读工具的并行白名单。仅固定的 Exa 搜索接口使用搜索密钥 |
 | `miniagent/tool_errors.py` | 工具失败的稳定错误码、重试语义与恢复建议 |
 | `miniagent/processes.py` | Shell 子进程、后台任务、超时与取消 |
@@ -164,18 +176,11 @@ python -m compileall -q miniagent agent.py
 
 新增工具时同步增加 schema、分派函数和错误语义，在有副作用的动作前调用审批。官方 DeepSeek 的 Flash 和 V4 Pro 默认走 Responses，默认 CLIProxy 上的 gpt-6-luna 也走 Responses，其他 OpenAI 兼容模型默认走 Chat Completions，两条路径复用工具执行、审批及进程管理。模型菜单从当前服务的 `/models` 获取 ID。同一来源和服务路径前缀下的两个接口共享已有密钥。仅本次运行的密钥保存在内存，显式保存才写入用户目录。
 
-## 上下文管理实施计划
+## 归档结构与执行记录
 
 现有归档为 Session.messages，追加后使用 JSONL 日志或原子检查点持久化。用户和模型正文位于 content，模型工具调用参数位于 tool_calls，结果通过 tool_call_id 配对。SSE 在 API 层组装完成后才进入会话。命令和轮询在工具层分页，预算层另有面向模型的结果投影。旧压缩器先预览旧结果，再摘要较早前缀并保留最近消息。
 
-实施分六步，每步单独验证：
-
-1. 复用会话、估算器与调用 ID，以归档位置建立稳定的 U/A/T 索引，持久化活跃视图。索引使用一基闭区间和头尾预览，预算 4k。
-2. 保持请求消息前缀，在末尾追加索引和指令，用一次专用 compact_context 调用返回 summary、keep、compress_users 和可选的 user_states。
-3. 验证 ID、角色和区间。按用户状态和近期保护规则校验裁剪，先减历史选择再减近期消息。目标 20k，常规上限 25k，应急上限 40k。完整构建后原子替换。
-4. 失败时保留用户信息、已有摘要、近期最多 8k 和失败标记。若超出可用窗口则暂停。连续压缩只读取活跃视图。
-5. `compact_display.py` 组织压缩进度与结果，`transcript.py` 统一渲染记录，`terminal_layout.py` 映射可点击行和选区。压缩进行时显示索引和等待状态，完成后折叠。局部展开状态只属于终端，不影响上下文选择、模型请求或归档。消息的 `summary_seconds` 和 `reply_seconds` 是可选显示元数据，模型历史投影时移除。
-6. 回归覆盖 100 次工具调用、多轮恢复、多个区间、保护阈值、工具配对、预算边界与故障。真实开发任务使用完整历史、滑动窗口与混合压缩三组，比较输入、压缩开销、耗时、重复操作、任务完成、约束遵守、历史恢复和返工。实测与离线估算分别记录。
+上述数据模型的选择、预算与阈值见 [压缩](#压缩)；归档展示的分区与可点击行由 `compact_display.py`、`transcript.py` 和 `terminal_layout.py` 组织，局部展开状态只属于终端，不影响上下文选择、模型请求或归档。消息的 `summary_seconds` 和 `reply_seconds` 是可选显示元数据，模型历史投影时移除。真实任务上完整历史、滑动窗口与混合压缩三组的离线与实测对照见 [验收记录](validation.md)。
 
 当最后一组工具结果大于近期原文预算时，压缩检查点还保存一条程序生成的执行记录。它列出该批调用的名称、参数预览、归档 ID 和可用的状态字段（例如退出码）。运行时将它放在保留的历史之后、后续新消息之前，恢复会话时沿用这一位置，所需 tokens 计入受保护的运行状态。模型可以直接查回完整输出。历史选择累计预算耗尽时舍弃后面的低优先级项；单个调用组本身超过 6k 时单独跳过并记录。
 
