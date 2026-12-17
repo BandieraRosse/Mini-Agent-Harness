@@ -5,11 +5,12 @@ import json
 import re
 import socket
 import time
+from datetime import datetime
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
 from ..tool_errors import ToolError
-from . import bing
+from . import bing, search_quality
 
 MAX_BYTES = 2 * 1024 * 1024
 EXA = "https://api.exa.ai/search"
@@ -110,13 +111,16 @@ class _Page(HTMLParser):
         self.url = url
         self.link_budget = MAX_BYTES
         self.body, self.title = [], []
+        self.dates = {}
         self.skip = self.link = None
         self.in_title = self.pre = False
 
     def handle_starttag(self, tag, attrs):
         if self.skip:
             return
-        if tag in self.hidden:
+        if tag == "meta":
+            self._article_date(dict(attrs))
+        elif tag in self.hidden:
             self.skip = tag
         elif tag == "title":
             self.in_title = True
@@ -128,6 +132,17 @@ class _Page(HTMLParser):
             self.body.append("\n- " if tag == "li" else "\n")
             if tag == "pre":
                 self.pre = True
+
+    def _article_date(self, attrs):
+        field = {"article:published_time": "published_date", "article:modified_time": "updated_date"}.get(
+            attrs.get("property"))
+        value = attrs.get("content") or ""
+        if field and len(value) <= 40:
+            try:
+                self.dates[field] = datetime.fromisoformat(value.removesuffix("Z")).date().isoformat()
+            except ValueError:
+                return
+            self.dates["date_source"] = "article_metadata"
 
     def handle_endtag(self, tag):
         if self.skip:
@@ -161,39 +176,78 @@ def _extract(url, mime, text):
         page = _Page(url)
         page.feed(text)
         page.close()
-        return "".join(page.title).strip()[:200], re.sub(r"\n{3,}", "\n\n", "".join(page.body)).strip()
+        return "".join(page.title).strip()[:200], re.sub(r"\n{3,}", "\n\n", "".join(page.body)).strip(), page.dates
     if mime.startswith("text/") or mime in ("application/json", "application/xml"):
-        return "", text
+        return "", text, {}
     raise ToolError("Expected HTML or text content.", "WEB_ERROR")
 
 
-def _results(rows, limit):
+def _normalize(rows, domains):
     try:
         if not isinstance(rows, list):
             raise TypeError
-        results = []
-        remaining = 6000
-        seen = set()
-        for row in rows:
-            if len(results) == limit:
-                break
-            url = row["url"]
-            key = url.partition("#")[0]
-            if key in seen:
+        items = []
+        for row in bing.restrict(rows, domains):
+            if len(row["url"]) > 2048:
                 continue
-            seen.add(key)
-            if not url.startswith(("https://", "http://")) or len(url) > 2048:
-                continue
-            item = dict(url=url, title=str(row.get("title") or "")[:200],
+            item = dict(url=row["url"], title=str(row.get("title") or "")[:200],
                         snippet=" ".join(row.get("highlights") or [])[:500],
                         published_date=str(row.get("publishedDate") or "")[:32])
-            remaining -= len(json.dumps(item, ensure_ascii=False))
-            if remaining < 0:
-                break
-            results.append(item)
-        return results
+            if raw := row.get("pub_date"):
+                item.update(search_result_date=bing.result_date(raw) or raw,
+                            date_source="bing_rss_pubDate", date_confidence="low")
+            items.append(item)
+        return items
     except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
         raise ToolError("Invalid search response.", "WEB_ERROR") from None
+
+
+def _summary(provider, queries, rows, limit):
+    results = []
+    remaining = 6000
+    for row in rows:
+        if provider == "bing" and not row["relevance_score"]:
+            continue
+        remaining -= len(json.dumps(row, ensure_ascii=False))
+        if remaining < 0:
+            break
+        results.append(row)
+        if len(results) == limit:
+            break
+    return dict(ok=True, untrusted=True, provider=provider, quality=search_quality.quality(rows[:limit]),
+                queries_used=list(dict.fromkeys(queries)), request_count=len(queries),
+                total_candidates=len(rows), returned_count=len(results), results=results)
+
+
+def _site_filter(query, domains):
+    # Only interpret one unquoted, standalone site operator. Preserve complex syntax.
+    matches = list(re.finditer(r"(?i)(?<!\S)site:([a-z0-9.-]{1,253})(?!\S)", query))
+    if len(matches) != 1 or query[:matches[0].start()].count('"') % 2:
+        return query, domains
+    match = matches[0]
+    site = match[1].lower()
+    if domains:
+        narrower = [d for d in domains if ("." + d.lower()).endswith("." + site)]
+        if any(("." + site).endswith("." + d.lower()) for d in domains):
+            narrower = [site]
+        if not narrower:
+            raise ToolError("Conflicting site and domains filters.")
+    else:
+        narrower = [site]
+    return (query[:match.start()] + query[match.end():]).strip() or site, narrower
+
+
+def _retry_query(query, rows, domains):
+    refined = search_quality.refine(query, rows)
+    if refined and refined != query:
+        return refined, False
+    if domains and len(domains) == 1:
+        return query, True
+    return None
+
+
+def _can_fallback(exc):
+    return exc.code == "WEB_ERROR" and not str(exc).startswith(("HTTP 401", "HTTP 403", "HTTP 429", "Unexpected"))
 
 
 class WebTools:
@@ -212,48 +266,77 @@ class WebTools:
                 raise ToolError("Web request declined.", "APPROVAL_DENIED")
         self._check_cancelled()
 
-    def _web_search(self, query, max_results=5, domains=None):
+    def _web_search(self, query, max_results=5, domains=None, category="auto"):
         if not query.strip() or len(query) > 512 or not query.isprintable():
             raise ToolError("Provide a printable query of 1–512 characters.")
-        payload = dict(query=query, numResults=max_results, contents={"highlights": True})
         if domains is not None:
             if not 1 <= len(domains) <= 10 or not all(
                     isinstance(d, str) and re.fullmatch(r"[a-zA-Z0-9.-]{1,253}", d) for d in domains):
                 raise ToolError("Expected 1–10 domain names.")
-            payload["includeDomains"] = domains
+        if self.redact(query) != query or "[REDACTED]" in query:
+            raise ToolError("Remove sensitive values before requesting.", "WEB_DENIED")
+        query, domains = _site_filter(query, domains)
         if not self.exa_key:
-            rows = self._bing_search(query, domains)
-            if refined := bing.refine(query, rows):
-                rows.extend(self._bing_search(refined, domains, retry=True))
-            rows = bing.rank(query, rows)
-            return dict(ok=True, untrusted=True, results=_results(rows, max_results))
+            return self._bing_search(query, domains, max_results, category)
+        return self._exa_search(query, domains, max_results, category)
+
+    def _exa_search(self, query, domains, max_results, category):
+        payload = dict(query=query, numResults=max_results, contents={"highlights": True})
+        if domains:
+            payload["includeDomains"] = domains
         self._authorize_web(f"Exa: {query}\nDomains: {', '.join(domains or []) or '*'} · Max: {max_results}")
         _, _, text = _request(EXA, self._check_cancelled, payload=payload, key=self.exa_key)
         try:
             rows = json.loads(text)["results"]
         except (KeyError, TypeError, ValueError, RecursionError):
             raise ToolError("Invalid Exa search response.", "WEB_ERROR") from None
-        return dict(ok=True, untrusted=True, results=_results(rows, max_results))
+        items = _normalize(rows, domains)
+        ranked = search_quality.rank(query, items, category == "news")
+        return _summary("exa", [query], ranked, max_results)
 
-    def _bing_search(self, query, domains, *, retry=False):
-        formats = (True,) if retry else (True, False)
-        for rss in formats:
+    def _bing_request(self, query, domains, rss, prefix):
+        if prefix:
+            url = bing.search_url("site:" + domains[0] + " " + query, None, rss)
+        else:
             url = bing.search_url(query, domains, rss)
-            self._authorize_web(f"Bing {'RSS' if rss else 'HTML'}: {query}\nGET {url}")
+        self._authorize_web(f"Bing {'RSS' if rss else 'HTML'}: {query}\nGET {url}")
+        redirect, _, text = _request(url, self._check_cancelled)
+        if redirect:
+            raise ToolError("Unexpected Bing redirect.", "WEB_ERROR")
+        return bing.parse(text, rss, domains)
+
+    def _bing_search(self, query, domains, limit, category):
+        queries, rows = [], []
+        current = query
+        prefix = False
+        parsed = False
+        formats = [True, False]
+        while formats:
+            rss = formats.pop(0)
+            queries.append(current)
             try:
-                redirect, _, text = _request(url, self._check_cancelled)
+                batch = self._bing_request(current, domains, rss, prefix)
             except ToolError as exc:
-                if rss and exc.code == "WEB_ERROR" and not str(exc).startswith(("HTTP 401", "HTTP 403", "HTTP 429")):
-                    continue
-                raise
-            if redirect:
+                if not _can_fallback(exc):
+                    raise
+                if not rss and not parsed:
+                    raise
+                batch = None
+            if batch is not None:
+                parsed = True
+                rows = search_quality.rank(query, rows + _normalize(batch, None), category == "news")
+                if search_quality.quality(rows[:limit]) == "good":
+                    break
+            if len(queries) == 1 and parsed:
+                retry = _retry_query(query, rows, domains)
                 if retry:
-                    return []
-                raise ToolError("Unexpected Bing redirect.", "WEB_ERROR")
-            rows = bing.parse(text, rss, domains)
-            if rows is not None:
-                return rows
-        return []
+                    current, prefix = retry
+                    formats.insert(0, True)
+        result = _summary("bing", queries, rows, limit)
+        if domains and result["quality"] != "good":
+            sources = [{"url": "https://openai.com/news/"}, {"url": "https://www.anthropic.com/news"}]
+            result["suggested_sources"] = [item["url"] for item in bing.restrict(sources, domains)]
+        return result
 
     def _web_fetch(self, url, offset=0, limit=8000):
         for _ in range(4):
@@ -265,10 +348,10 @@ class WebTools:
             url = redirect
         else:
             raise ToolError("Too many redirects.", "WEB_ERROR")
-        title, body = _extract(url, mime, text)
+        title, body, dates = _extract(url, mime, text)
         body = self.redact(body)
         if offset > len(body):
             raise ToolError("Offset exceeds page length.", "INVALID_OFFSET")
         end = min(offset + limit, len(body))
         return dict(ok=True, untrusted=True, url=url, title=title, content=body[offset:end],
-                    next_offset=end, truncated=end < len(body), total_chars=len(body))
+                    next_offset=end, truncated=end < len(body), total_chars=len(body), **dates)

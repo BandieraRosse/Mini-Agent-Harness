@@ -158,12 +158,12 @@ class WebToolTests(StorageCase):
         self.tools.exa_key = None
         xml = """<rss><channel>
             <item><link>https://badexample.org/</link></item>
-            <item><link>https://docs.example.org/</link><title>A &amp; B</title><description>ok</description></item>
+            <item><link>https://docs.example.org/</link><title>A &amp; B</title><description>中文 ok</description></item>
             <item><link>https://example.org/</link></item></channel></rss>"""
         with patch.object(web, "_request", return_value=(None, "text/xml", xml)) as send:
             result = self.request("web_search", dict(query="中文 &", domains=["example.org"], max_results=1))
         self.assertEqual(result["results"], [dict(url="https://docs.example.org/", title="A & B",
-                                                  snippet="ok", published_date="")])
+                                                  snippet="中文 ok", published_date="", relevance_score=.712)])
         self.assertIn("format=rss", send.call_args.args[0])
         self.assertIn("site%3Aexample.org", send.call_args.args[0])
         self.assertFalse(send.call_args.kwargs)
@@ -191,11 +191,11 @@ class WebToolTests(StorageCase):
 
     def test_bing_fallback_approval(self):
         self.tools.exa_key = None
-        html = '<li class="b_algo"><h2><a href="https://example.org/">A<b>B</b></a></h2><p>test</p></li>'
+        html = '<li class="b_algo"><h2><a href="https://example.org/">A<b>B</b></a></h2><p>hello test</p></li>'
         with patch.object(web, "_request", side_effect=[(None, "text/xml", "broken"), (None, "text/html", html)]) as send:
             result = self.request("web_search", dict(query="hello"))
         self.assertEqual(result["results"][0]["title"], "AB")
-        self.assertEqual(result["results"][0]["snippet"], "test")
+        self.assertEqual(result["results"][0]["snippet"], "hello test")
         self.assertNotIn("format=rss", send.call_args.args[0])
         self.assertEqual(self.approve.call_count, 2)
         self.approve.side_effect = [True, False]
@@ -206,7 +206,7 @@ class WebToolTests(StorageCase):
     def test_bing_stops_without_fallback(self):
         self.tools.exa_key = None
         for response, expected in [
-            ((None, "text/xml", "<rss><channel/></rss>"), None),
+            (web.ToolError("HTTP 403", "WEB_ERROR"), "WEB_ERROR"),
             ((None, "text/html", "<title>验证码</title>"), "WEB_DENIED"),
             (web.ToolError("HTTP 429", "WEB_ERROR"), "WEB_ERROR"),
             (web.ToolError("denied", "WEB_DENIED"), "WEB_DENIED"),

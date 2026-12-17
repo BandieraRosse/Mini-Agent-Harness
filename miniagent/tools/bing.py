@@ -1,5 +1,6 @@
 """Keyless Bing search using RSS and a bounded HTML fallback."""
 import re
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
@@ -13,32 +14,16 @@ def search_url(query, domains, rss):
     return "https://cn.bing.com/search?" + urlencode({"format": "rss", "q": query} if rss else {"q": query})
 
 
-def _content(row):
-    return " ".join([row["title"] or "", row["url"], *row["highlights"]]).casefold()
-
-
-def refine(query, rows):
-    # Only reorder plain keywords. Leave quoted phrases and operators intact.
-    words = query.split()
-    if not rows or not 3 <= len(words) <= 6 or not all(w.isalnum() for w in words):
-        return None
-    if any(w in {"AND", "OR", "NOT"} for w in words):
-        return None
-    content = " ".join(map(_content, rows))
-    for i, word in enumerate(words[1:-1], 1):
-        if len(word) >= 4 and word.casefold() not in content:
-            return " ".join([word, *words[:i], *words[i + 1:]])
-    return None
-
-
-def rank(query, rows):
-    terms = set(query.casefold().split())
-
-    def score(row):
-        content = _content(row)
-        return sum(term in content for term in terms)
-
-    return sorted(rows, key=score, reverse=True)
+def result_date(raw):
+    # Localized feeds use e.g. "周四, 17 12月 2026 11:01:00 GMT".
+    value = raw.rsplit(",", 1)[-1].strip()
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    for number, month in enumerate(months, 1):
+        value = value.replace(f" {number}月 ", f" {month} ")
+    try:
+        return parsedate_to_datetime(value).date().isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return ""
 
 
 def _rss(text):
@@ -51,6 +36,7 @@ def _rss(text):
     if channel is None:
         return None
     rows = [dict(url=item.findtext("link") or "", title=item.findtext("title"),
+                 pub_date=(item.findtext("pubDate") or "")[:100],
                  highlights=[item.findtext("description") or ""]) for item in channel.findall("item")]
     if rows and not any(row["url"].startswith(("http://", "https://")) for row in rows):
         return None
@@ -104,14 +90,20 @@ def parse(text, rss, domains):
         rows = parser.rows
         if not rows and not parser.empty:
             raise ToolError("Unrecognized Bing search response.", "WEB_ERROR")
-    if domains:
-        suffixes = tuple("." + domain.lower() for domain in domains)
-        rows = [row for row in rows if _matches(row["url"], suffixes)]
-    return rows
+    return restrict(rows, domains)
+
+
+def restrict(rows, domains):
+    suffixes = tuple("." + domain.lower() for domain in domains or [])
+    return [row for row in rows if _matches(row["url"], suffixes)]
 
 
 def _matches(url, suffixes):
     try:
-        return ("." + (urlsplit(url).hostname or "")).endswith(suffixes)
+        parts = urlsplit(url)
+        host = parts.hostname
+        return bool(parts.scheme in ("http", "https") and host and parts.username is None
+                    and not re.search(r"[\\\s]", url)
+                    and (not suffixes or ("." + host).endswith(suffixes)))
     except ValueError:
         return False

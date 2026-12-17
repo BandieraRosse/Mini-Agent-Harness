@@ -26,8 +26,11 @@
 
 [联网工具](usage.md#联网搜索与网页读取)默认开启，启用时，两种模型协议都通过普通函数调用访问以下工具。结果标记为 `untrusted`，来源内容仅供查证。模型应在回答中给出来源链接。若已有归档，可用 `read_tool_result` 读取原结果。
 
-- `web_search(query, max_results=5, domains=None)` 默认使用 Bing RSS，响应异常时尝试 Bing HTML，配置密钥后改用 Exa。Bing 按标题、网址和摘要中的查询词覆盖数排序，同分保留原顺序。两种引擎都在截取结果前按网址去重，忽略片段标识。Bing 的域名限制使用 site 查询并在本地核对结果主机名，可能少于请求条数。查询长 1–512 字符，可选限定 1–10 个域名。`max_results` 范围为 1–10，结果总预算约 6000 字符，无匹配时为空。每条包含标题、网址、最多 500 字符的摘录和可用的发布日期。
-- `web_fetch(url, offset=0, limit=8000)` 直连公开 HTTP/HTTPS 标准端口，检查解析地址，最多跟随 3 次重定向。套接字超时 15 秒，正文上限 2 MiB。按 UTF-8 读取 HTML、文本、Markdown、JSON 或 XML，不执行 JavaScript。返回最终 URL、标题和正文。每页 1–24000 字符，`truncated` 时用 `next_offset` 续读。每次翻页会重新请求，页面变化可能影响偏移。
+- `web_search(query, max_results=5, domains=None, category="auto")` 默认走 Bing，配置密钥后只查一次 Exa。查询长 1–512 字符，允许指定 1–10 个域名，可请求 1–10 条，无匹配时返回空列表，摘录最多 500 字符，结果总预算约 6000 字符。两个引擎都按主机名或其子域过滤，忽略 URL 片段去重。单个独立的 `site:example.org` 与 `domains` 取交集，复杂运算式请显式使用 `domains`。
+  - Bing 先查 RSS，质量不足时可简化中文、调整缺失关键词或改变单域名查询写法，最后尝试 HTML。最多 3 次请求，逐次审批。引号、特殊符号及大写布尔运算符保留。重排始终参考原始主题，标题权重高于摘要和网址，部分已知官网加分。`category="news"` 显式启用新闻降权规则，降低首页、价格、注册等页面的优先级。默认按查询词推断。Bing 不返回零分候选。
+  - `provider`、`queries_used`、`request_count` 分别记录引擎、去重后的关键词和请求次数。`total_candidates` 为域名过滤及去重后的候选数，`returned_count` 为实际条数。`quality` 检查排序后前 `max_results` 个候选，按 `relevance_score >= 0.5` 的比例判断。无候选为 `empty`，无达标候选为 `irrelevant`，达标但不足 40% 为 `low`，其余为 `good`。分数是启发式主题匹配度，不能证明事实或时效。限定域名时可能附带 `suggested_sources`，仅供后续访问，未计入命中。
+  - Bing RSS 的 `pubDate` 单列为 `search_result_date`，可解析时转成日期，否则保留截短的原值。`date_source=bing_rss_pubDate`、`date_confidence=low`，不会填入 `published_date`。Exa 的发布日期沿用上游字段。
+- `web_fetch(url, offset=0, limit=8000)` 直连公开 HTTP/HTTPS 标准端口，检查解析地址，最多跟随 3 次重定向。套接字超时 15 秒，正文上限 2 MiB。按 UTF-8 读取 HTML、文本、Markdown、JSON 或 XML，不执行 JavaScript。返回最终 URL、标题和正文。HTML 提供可解析的 Open Graph 文章时间时，附带对应的 `published_date`、`updated_date` 和 `date_source=article_metadata`，仍需核对原文。每页 1–24000 字符，`truncated` 时用 `next_offset` 续读。每次翻页会重新请求，页面变化可能影响偏移。
 
 `WEB_DENIED` 表示未启用或请求受限，不得绕过。`WEB_ERROR` 表示请求失败、内容超限或响应格式不支持。
 

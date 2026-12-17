@@ -37,7 +37,9 @@ OUTPUT_BUDGET = {"type": "integer", "minimum": 256, "maximum": 65536,
 
 SCHEMAS = [
     _schema("web_search", "Search public sources. Use short public queries, never secrets or private code.",
-            {"query": _string("Search terms, up to 512 characters"),
+            {"query": _string("One focused query, up to 512 characters. Prefer domains over site:"),
+             "category": {"type": "string", "enum": ["auto", "news"],
+                          "description": "news downranks generic pages. Verify dates with web_fetch."},
              "max_results": {"type": "integer", "minimum": 1, "maximum": 10},
              "domains": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10}},
             ["query"]),
