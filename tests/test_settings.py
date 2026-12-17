@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from miniagent.api import APIError
 from miniagent.cli import main
 from miniagent.model_menu import KNOWN, MODEL_GROUPS, NEW, choose_model, model_menu
-from miniagent.config import GEMINI_MODELS, Config, Preferences, key_path, save_api_key
+from miniagent.config import Config, Preferences, key_path, save_api_key
 from miniagent.security import Redactor
 from miniagent.settings import credentials, select_source
 from miniagent.ui import Terminal
@@ -140,13 +140,33 @@ class SettingsTests(unittest.TestCase):
         self.assertIn(sonnet, offline)
         self.assertIn("manual", offline)
         self.assertNotIn(NEW, offline.values())
-        self.assertTrue(set(GEMINI_MODELS) <= offline.keys())
+        self.assertIn("gemini-4-neon-xhigh", offline)
         custom = Config(provider="openai", base_url="https://example.org")
         self.assertNotIn(sonnet, model_menu(custom))
         for source in (custom, Config()):
             menu = model_menu(source, ["z", "a", "gpt-6.3-astra", "a"])
             self.assertEqual(list(menu), ["z", "a", "gpt-6.3-astra"])
             self.assertEqual(set(menu.values()), {""})
+
+    def test_gemini_models_available_by_discovery_or_explicit_selection(self):
+        from miniagent.images import supported
+
+        optional = {"gemini-4-argon-high": "Gemini · 最新代", "gemini-3.8-flash-high": "Gemini · 上一代"}
+        config = Config(provider="openai")
+        self.assertEqual(model_menu(config, optional), optional)
+        for model in optional:
+            selected = Config(provider="openai", model=model)
+            self.assertIn(model, model_menu(selected))
+            self.assertTrue(supported(selected, "auto"))
+            ui = Mock()
+            ui.choose.return_value = "__miniagent_manual_model__"
+            ui.ask.return_value = model
+            self.assertEqual(choose_model(ui, config, model_menu(config)), model)
+        for base in (config.base_url, "https://example.org"):
+            offline = model_menu(Config(provider="openai", base_url=base))
+            self.assertTrue(optional.keys().isdisjoint(offline))
+            self.assertTrue({"gemini-4-neon-xhigh", "gemini-4-hydrogen-xhigh", "gemini-4-carbon-high",
+                             "gemini-3.8-flash-tiered", "gemini-3.5-flash-lite"} <= offline.keys())
 
     def test_default_model_works_in_both_menus(self):
         config = Config(model="custom-model")

@@ -3,6 +3,8 @@ from .config import (CLIPROXY_OPUS_MODEL, CLIPROXY_SONNET_MODEL, GEMINI_4_MODELS
                      GEMINI_MODELS, GPT_MODELS, LEGACY_GEMINI_MODELS, PROVIDERS)
 
 NEW = "新增模型"
+DISCOVERY_ONLY = {"gemini-4-argon-high", "gemini-3.8-flash-high"}
+OFFLINE_GEMINI = tuple(name for name in GEMINI_MODELS if name not in DISCOVERY_ONLY)
 MODEL_GROUPS = (
     ("ChatGPT · 最新代", ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol")),
     ("Gemini · 最新代", GEMINI_4_MODELS),
@@ -43,7 +45,7 @@ def model_menu(config, available=None):
     if offline:
         available = [config.model]
         if config.provider == "openai":
-            available.extend((*GPT_MODELS, *GEMINI_MODELS, *LEGACY_GEMINI_MODELS))
+            available.extend((*GPT_MODELS, *OFFLINE_GEMINI, *LEGACY_GEMINI_MODELS))
         if gateway:
             available.extend((CLIPROXY_SONNET_MODEL, "claude-opus-5-5", "claude-haiku-5-5", CLIPROXY_OPUS_MODEL))
     if not gateway:

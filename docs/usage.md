@@ -88,7 +88,7 @@ Windows、Linux 和 Termux 使用同一发布包和同一内置默认地址。�
 
 ### Google AI Pro 模型
 
-在 `/provider openai` 选择 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Claude Opus 5.5。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。离线候选包含 Gemini 4 的 `neon`、`hydrogen`、`argon`、`carbon`，以及 3.8、3.5 和旧版 3.1、3 系列；新模型排在前面，旧型号排在后面。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。Google AI Pro 的付费正式订阅支持 Claude Opus 5.5，具体可用性以网关和账号为准。MiniAgent 使用文本 Chat Completions 及模型提供的工具调用。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
+在 `/provider openai` 选择 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Claude Opus 5.5。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。离线候选包含 Gemini 4 的 `neon`、`hydrogen`、`carbon`，以及 3.8 Flash Tiered、3.5 Flash Lite 和旧版 3.1、3 系列。`gemini-4-argon-high` 和 `gemini-3.8-flash-high` 仅在网关返回或已选中时显示，也可手动输入。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。Google AI Pro 的付费正式订阅支持 Claude Opus 5.5，具体可用性以网关和账号为准。MiniAgent 使用文本 Chat Completions 及模型提供的工具调用。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
 
 ## 本地浏览器
 
