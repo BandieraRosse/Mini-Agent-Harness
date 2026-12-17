@@ -11,7 +11,7 @@ from time import monotonic
 from . import __version__
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
 from .compact_display import restore_reports, count_line
-from .input import SlashCompleter, help_text
+from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
 from .transcript import SummaryRecord, TextRecord, Transcript
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
 from .presentation import ToolRecord, tool_fragments
@@ -47,6 +47,9 @@ def terminal_text(value):
 
 
 class Terminal(Transcript):
+    detached = exit_requested = False
+    release = None
+
     def __init__(self, redact, *, approval='trust', plain=False):
         self.redact, self.approval = redact, approval
         self.approval_rules = set()
@@ -500,6 +503,8 @@ class Terminal(Transcript):
 
     def _track_job(self, job_id):
         with self._lock:
+            if self._cancel_event is not None and self._cancel_event.job_ids is not None:
+                self._cancel_event.job_ids.add(job_id)
             if self.current_tool is not None and self._processes is not None:
                 manager = self._processes
                 self.current_tool.status_provider = lambda: manager.display_status(job_id)
@@ -595,6 +600,8 @@ class Terminal(Transcript):
                    'rule': rule}
         with self._lock:
             self.check_cancelled()
+            if self.detached:
+                return False
             self._approval = request
             self._changed()
         while not request['event'].wait(0.1):
@@ -635,7 +642,7 @@ class Terminal(Transcript):
                                        lambda: ensure_app(self, STYLES if self.color else {}))
 
     def interactive_action(self, action, client, processes, allow_input, start_ui):
-        event = threading.Event()
+        event = ActionEvent()
         self._cancel_event, self._stopping = event, False
         if client is not None:
             client.cancel_event = event
@@ -644,9 +651,10 @@ class Terminal(Transcript):
             self._processes = processes
             processes.on_started = self._track_job
 
-        def cancel():
+        def cancel(*, keep_jobs=False):
             if event.is_set():
                 return
+            event.keep_jobs = keep_jobs
             event.set()
             self._stopping = True
             if client is not None and hasattr(client, 'cancel'):
@@ -668,11 +676,13 @@ class Terminal(Transcript):
             return result
         except KeyboardInterrupt:
             cancel()
+            if event.keep_jobs:
+                raise TurnPaused() from None
             raise
         finally:
             try:
-                if event.is_set() and processes is not None:
-                    processes.cancel_all()
+                if event.is_set() and processes is not None and not event.keep_jobs:
+                    event.cancel_jobs(processes)
             finally:
                 with self._lock:
                     if self.current_tool is not None:
@@ -712,7 +722,7 @@ class Terminal(Transcript):
             self._ui_thread.join()
         self._app, self._ui_thread = None, None
         self._closed = True
-        if self.editor is not None:
+        if self.editor is not None and not self.detached:
             self._write(self.fragments())
 
 
@@ -774,22 +784,11 @@ class Terminal(Transcript):
             self.events.extend(reports.get(pos, ()))
             role = message.get('role')
             if role == 'user':
-                body = self._safe(message['content'])
-                self.events.append(TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body)))
-                if row := data.get("turn_usage", {}).get(str(pos)):
-                    totals = {k: row.get(k) if not row.get(k + "_missing") else None
-                              for k in ("prompt", "completion", "cached", "reasoning")}
-                    self.events.append(TextRecord(f'  本轮合计 · {count_line(totals)}\n\n', 'usage'))
+                self._restore_user(message, data.get("turn_usage", {}).get(str(pos)))
             elif role == 'assistant':
                 self._restore_reply(message, records, usage.get(str(pos)))
             elif role == 'tool' and message.get('tool_call_id') in records:
-                try:
-                    result = json.loads(message['content'])
-                except ValueError:
-                    result = {'output': message['content']}
-                if not isinstance(result, dict):
-                    result = {'output': result}
-                self._store_tool_result(records[message['tool_call_id']], result, message['content'])
+                self._restore_result(records[message['tool_call_id']], message['content'])
         self.events.extend(reports.get(len(messages), ()))
         self._changed()
         if self.tty and self.editor is None:

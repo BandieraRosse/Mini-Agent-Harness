@@ -458,7 +458,109 @@ class LiveTerminalTests(unittest.TestCase):
             env.ui.run_action(action)
             self.wait(idle)
 
+    def test_running_ctrl_c_clears_only_draft_then_esc_returns_to_task(self):
+        with self.terminal() as env:
+            env.ui.release = self.fail
+            drafted, cleared, opened, continued = [threading.Event() for _ in range(4)]
+            ui = env.ui
+            def rendered(app, text):
+                info = app.menu_window.render_info
+                if ui._input_buffer.text == '草稿':
+                    drafted.set()
+                elif info and app.menu_window in app.renderer._last_screen.visible_windows_to_write_positions:
+                    rows = [''.join(item[1] for item in info.ui_content.get_line(i)) for i in range(info.ui_content.line_count)]
+                    if len(rows) == 2 and '› 1. 取消任务' in rows[0] and '2. 退出' in rows[1]:
+                        opened.set()
+                elif opened.is_set() and ui._input_buffer.text == '新草稿':
+                    continued.set()
+                elif drafted.is_set() and not ui._input_buffer.text:
+                    cleared.set()
+            self.observe(ui, rendered)
+            def keys():
+                self.wait(ui._ui_ready)
+                env.pipe.send_text('排队内容\r草稿')
+                self.wait(drafted)
+                env.pipe.send_text('\x03')
+                self.wait(cleared)
+                self.assertFalse(ui._cancel_event.is_set())
+                self.assertFalse(opened.is_set())
+                env.pipe.send_text('\x03')
+                self.wait(opened)
+                env.pipe.send_text('\x1b新草稿')
+            env.send(keys)
+            ui.run_action(lambda: self.wait(continued), allow_input=True)
+            self.assertEqual(ui.take_pending_inputs(), ['排队内容'])
+            self.assertEqual(ui._input_buffer.text, '新草稿')
+
+    def test_running_menu_background_closes_ui_and_keeps_worker(self):
+        with self.terminal() as env:
+            opened, released = threading.Event(), threading.Event()
+            ui = env.ui
+            ui.release = released.set
+
+            def rendered(app, text):
+                info = app.menu_window.render_info
+                if info and info.ui_content.line_count == 3:
+                    rows = [''.join(item[1] for item in info.ui_content.get_line(i)) for i in range(3)]
+                    if '› 1. 取消任务' in rows[0] and '2. 后台运行' in rows[1] and '3. 退出' in rows[2]:
+                        opened.set()
+
+            self.observe(ui, rendered)
+            def keys():
+                self.wait(ui._ui_ready)
+                env.pipe.send_text('\x03')
+                self.wait(opened)
+                env.pipe.send_text('\x1b[B\r')
+            env.send(keys)
+            def action():
+                self.wait(released)
+                self.assertFalse(ui._cancel_event.is_set())
+                self.assertFalse(ui.approve('shell', 'needs approval'))
+                return 'finished'
+            self.assertEqual(ui.run_action(action, allow_input=True), 'finished')
+            self.assertTrue(ui.detached)
+
+    def test_cancel_task_preserves_another_turn_process(self):
+        from miniagent.processes import ProcessManager
+        from tests.test_processes import python_command
+        with self.terminal() as env, tempfile.TemporaryDirectory() as temp, ProcessManager(
+                Path(temp), lambda *args: True, env.ui.redact) as manager:
+            command = python_command('import time; time.sleep(10)')
+            other = manager.run(command, background=True)['job_id']
+            started = threading.Event()
+            current = []
+            def action():
+                env.ui._cancel_event.job_ids = set()
+                current.append(manager.run(command, background=True)['job_id'])
+                started.set()
+                self.wait(env.ui._cancel_event)
+            env.send(lambda: (self.wait(started), env.pipe.send_text('\x03\r')))
+            with self.assertRaises(KeyboardInterrupt):
+                env.ui.run_action(action, processes=manager, allow_input=True)
+            self.assertEqual(manager.display_status(current[0])['status'], 'cancelled')
+            self.assertFalse(manager.display_status(other)['complete'])
+
+    def test_running_menu_exit_stops_worker_and_requests_exit(self):
+        with self.terminal() as env:
+            ui = env.ui
+            ui.release = self.fail
+            env.send(lambda: (self.wait(ui._ui_ready), env.pipe.send_text('\x03\x1b[A\r')))
+            with self.assertRaises(KeyboardInterrupt):
+                ui.run_action(lambda: self.wait(ui._cancel_event), allow_input=True)
+            self.assertTrue(ui.exit_requested)
+            self.assertFalse(ui.detached)
+
+    def test_running_menu_expires_when_action_finishes(self):
+        with self.terminal() as env:
+            opened = threading.Event()
+            self.observe(env.ui, lambda app, text: opened.set() if app.menu_window.render_info else None)
+            env.send(lambda: (self.wait(env.ui._ui_ready), env.pipe.send_text('\x03')))
+            env.ui.run_action(lambda: self.wait(opened), allow_input=True)
+            env.pipe.send_text('next\r')
+            self.assertEqual(env.ui.read(), 'next')
+
     def test_cancel_keeps_queued_followup_for_next_interactive_turn(self):
+        from miniagent.ui import TurnPaused
         with self.terminal() as env:
             queued = threading.Event()
             self.observe(env.ui, lambda app, text: queued.set()
@@ -467,9 +569,9 @@ class LiveTerminalTests(unittest.TestCase):
                 self.wait(env.ui._ui_ready)
                 env.pipe.send_text('continue later\r')
                 self.wait(queued)
-                env.pipe.send_text('\x03')
+                env.pipe.send_text('\x1b')
             env.send(keys)
-            with self.assertRaises(KeyboardInterrupt):
+            with self.assertRaises(TurnPaused):
                 env.ui.run_action(lambda: self.wait(env.ui._cancel_event), allow_input=True)
             self.assertEqual(env.ui.read(), 'continue later')
             self.assertEqual(env.ui.take_pending_inputs(), [])
@@ -692,8 +794,71 @@ class LiveTerminalTests(unittest.TestCase):
             self.assertTrue(any("first-result-marker" not in frame and "List current" in frame for frame in frames))
             self.assertIn(argument, "\n".join(frames))
 
+    def test_escape_keeps_foreground_command_and_continue_observes_it_once(self):
+        import json
+        from miniagent.core import Agent
+        from miniagent.processes import ProcessManager
+        from miniagent.sessions import Session, validate_and_repair
+        from miniagent.tools import ToolRegistry
+        from miniagent.ui import TurnPaused
+        from tests.test_core import ScriptedClient, call, completion
+        from tests.test_processes import python_command
+
+        with self.terminal() as env, tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ui = env.ui
+            ready = threading.Event()
+            track = ui._track_job
+            def started(job_id):
+                track(job_id)
+                ready.set()
+            ui._track_job = started
+            def keys():
+                self.wait(ready)
+                env.pipe.send_text("\x1b")
+            command = python_command("from pathlib import Path;import time;open('once','a').write('x')"
+                                     "\nwhile not Path('finish').exists(): time.sleep(.01)\nprint('observed')")
+            launch = call('launch', json.dumps({'command': command, 'timeout': 10}), 'run_command')
+            client = ScriptedClient([completion(None, [launch]), completion('verified')])
+            session = Session(root, 'custom', 'fake', save=False)
+            with ProcessManager(root, lambda *args: True, ui.redact) as manager:
+                tools = ToolRegistry(root, manager, ui.approve, ui.redact)
+                agent = Agent(client, session, tools, [], ui)
+                env.send(keys)
+                with self.assertRaises(TurnPaused):
+                    ui.run_action(lambda: agent.run('verify', interactive=True), processes=manager)
+                job, = manager.list_jobs()
+                self.assertEqual(job['status'], 'running')
+                self.assertEqual(session.data['active_turn']['jobs'], [job['job_id']])
+                # A second Escape while automatically waiting must leave the same job attached.
+                waiting = threading.Event()
+                wait_until = manager._wait_until
+                def wait_again(*args):
+                    waiting.set()
+                    return wait_until(*args)
+                with patch.object(manager, '_wait_until', wait_again):
+                    env.send(lambda: (self.wait(waiting), env.pipe.send_text("\x1b")))
+                    with self.assertRaises(TurnPaused):
+                        ui.run_action(lambda: agent.run(interactive=True), processes=manager)
+                self.assertEqual([row['job_id'] for row in manager.list_jobs()], [job['job_id']])
+                self.assertEqual(manager.display_status(job['job_id'])['status'], 'running')
+                (root / 'finish').touch()
+                self.assertTrue(manager.wait_for_job(job['job_id'], 3000))
+                self.assertTrue(manager.list_jobs()[0]['complete'])
+                self.assertTrue(manager.completion_blockers())
+                self.assertTrue(ui.run_action(lambda: agent.run(interactive=True), processes=manager))
+                self.assertFalse(manager.completion_blockers())
+                self.assertEqual((root / 'once').read_text(encoding='utf-8'), 'x')
+                self.assertIn('observed', client.requests[-1]['messages'][-1]['content'])
+                self.assertEqual([m['content'] for m in session.messages if m['role'] == 'user'], ['verify'])
+                self.assertEqual(validate_and_repair(session.messages), session.messages)
+
     def test_ctrl_c_cancels_worker_and_returns_to_next_input(self):
-        with self.terminal() as env:
+        from miniagent.processes import ProcessManager
+        from tests.test_processes import python_command
+        with self.terminal() as env, tempfile.TemporaryDirectory() as temp, ProcessManager(
+                Path(temp), lambda *args: True, env.ui.redact) as manager:
+            job = manager.run(python_command('import time; time.sleep(10)'), background=True)
             ready, cancelled = threading.Event(), threading.Event()
             self.observe(env.ui, lambda app, text: ready.set() if "Run waiting" in text else None)
 
@@ -708,10 +873,11 @@ class LiveTerminalTests(unittest.TestCase):
 
             def keys():
                 self.wait(ready)
-                env.pipe.send_text("\x03")
+                env.pipe.send_text("\x03\r")
             env.send(keys)
             with self.assertRaises(KeyboardInterrupt):
-                env.ui.run_action(action)
+                env.ui.run_action(action, processes=manager)
+            self.assertEqual(manager.display_status(job['job_id'])['status'], 'cancelled')
             self.assertTrue(cancelled.is_set())
             app = env.ui._app
             self.assertTrue(app.is_running)
@@ -793,7 +959,7 @@ class LiveTerminalTests(unittest.TestCase):
 
             def keys():
                 self.wait(ready)
-                env.pipe.send_text("\x03")
+                env.pipe.send_text("\x03y\r")
             env.send(keys)
             with self.assertRaises(KeyboardInterrupt):
                 env.ui.run_action(action)

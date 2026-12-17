@@ -83,6 +83,7 @@ class ReleaseBuildTests(unittest.TestCase):
                          "miniagent/tools/regex_worker.py",
                          "miniagent/tools/bing.py",
                          "miniagent/tools/web.py",
+                         "miniagent/prompts/exploration.md",
                          "miniagent/web_assets/index.html", "miniagent/web_assets/style.css", "miniagent/web_assets/app.js",
                          "agent.py", "miniagent/prompts/instructions.md", "miniagent/_installer.py", "prompt_toolkit/__init__.py",
                          "ruamel/yaml/__init__.py", "wcwidth/__init__.py", "wcwidth-0.9.1.dist-info/licenses/LICENSE"):

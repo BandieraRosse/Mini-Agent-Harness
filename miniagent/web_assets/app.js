@@ -243,7 +243,7 @@ input.onpaste=e=>{if(e.clipboardData.files.length){e.preventDefault();add(e.clip
 $("#allow").onclick=()=>control("approve",{id:state.approval.id,allow:true});
 $("#deny").onclick=()=>control("approve",{id:state.approval.id,allow:false});
 $("#commands").onclick=()=>$("#actions").hidden=!$("#actions").hidden;
-for(const cmd of ["/status","/logs","/stats","/stats turns","/compact","/skills","/save","/sessions","/continue"]){
+for(const cmd of ["/status","/logs","/stats","/stats turns","/jobs","/compact","/skills","/save","/sessions","/continue"]){
   $("#actions").append(button(cmd,()=>{if(input.value==="/")input.value="";run(cmd)}));
 }
 document.querySelectorAll("[data-task]").forEach(b=>b.onclick=()=>run(b.dataset.task));

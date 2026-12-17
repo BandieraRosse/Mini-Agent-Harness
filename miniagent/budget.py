@@ -236,7 +236,8 @@ def model_history(messages, preview_count=0, limit=None):
     for index, item in enumerate(messages):
         if item["role"] != "tool":
             names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
-            private = {"reasoning_summary", "summary_seconds", "reply_seconds", "deepseek_thinking", "images", "input_images"}
+            private = {"reasoning_summary", "summary_seconds", "reply_seconds", "deepseek_thinking",
+                       "images", "input_images", "runtime_notice"}
             yield {k: v for k, v in item.items() if k not in private}
         else:
             name = names.get(item["tool_call_id"])

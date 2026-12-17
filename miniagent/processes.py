@@ -164,6 +164,7 @@ class _Job:
         self.output = bytearray()
         self.tail = bytearray()
         self.total_bytes = 0
+        self.command = ""
         self.purpose = "task"
         self.observed_complete = False
         self.poll_offset = 0
@@ -230,7 +231,11 @@ class ProcessManager:
         while True:
             event = getattr(self, "cancel_event", None)
             if event is not None and event.is_set():
-                self._cancel(job)
+                if getattr(event, "keep_jobs", False):
+                    return  # Record the job ID and output before pausing the turn.
+                scope = getattr(event, 'job_ids', None)
+                if scope is None or job.job_id in scope:
+                    self._cancel(job)
                 raise KeyboardInterrupt()
             if followup is not None and followup():
                 return
@@ -350,6 +355,7 @@ class ProcessManager:
             job_id = uuid.uuid4().hex[:12]
             job = _Job(job_id, process, directory, float(timeout), windows_job)
             job.purpose = purpose
+            job.command = " ".join(self._safe(command).split())[:120]
             self._jobs[job_id] = job
             job.reader = threading.Thread(target=self._capture, args=(job,), daemon=True)
             job.monitor = threading.Thread(target=self._watch, args=(job,), daemon=True)
@@ -363,8 +369,6 @@ class ProcessManager:
             # observation window so short commands need no synthetic poll.
             self._wait(job, 0 if background or purpose == "launch" else yield_time_ms,
                        budgeted=not (purpose == "task" and self.turn_wait_ms == 0))
-            if cancel_event is not None and cancel_event.is_set():
-                raise KeyboardInterrupt()
             result = self._observe(job, 0, max_output_bytes, output_mode)
             job.poll_offset = result.get("output_tail_end_offset", result.get("next_offset", 0))
             return result
@@ -620,7 +624,15 @@ class ProcessManager:
         if wait_ms is not None:
             deadline = min(deadline, time.monotonic() + wait_ms / 1000)
         self._wait_until(job, deadline, None)
+        event = getattr(self, "cancel_event", None)
+        if event is not None and event.is_set():
+            raise KeyboardInterrupt()
         return job.done.is_set()
+
+    def list_jobs(self) -> list[dict]:
+        """Snapshot retained jobs without advancing output or observing exits."""
+        return [dict(self.display_status(job.job_id), purpose=job.purpose, command=job.command)
+                for job in reversed(self._jobs.values())]
 
     def display_status(self, job_id: str) -> dict:
         """UI-only snapshot: never consume output or acknowledge completion."""

@@ -7,6 +7,7 @@ is deliberately not a full implementation of Unicode text segmentation.
 
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
+import threading
 import unicodedata
 
 try:
@@ -36,6 +37,7 @@ COMMANDS = (
     Command("search", "查看或保存联网搜索和网页读取开关", "[on|off]", ("on", "off")),
     Command("stats", "查看工具统计或逐轮用量", "[工具名|turns]", ("turns",)),
     Command("continue", "恢复等待结果、中断或达到轮次上限的任务"),
+    Command("jobs", "查看当前进程及近期命令的状态"),
     Command("cancel", "停止指定的后台任务", "JOB_ID"),
     Command("new", "开始新会话，保留旧会话供恢复"),
     Command("settings", "配置 API 来源、URL、模型和密钥"),
@@ -69,10 +71,117 @@ def help_text():
         "Ctrl+T 切换工具摘要/详情；执行中即时切换，输入时可查看历史工具调用。",
         "Enter 提交；Alt+Enter 或 Ctrl+J 换行；支持直接粘贴多行。",
         "←/→、Backspace、Delete 按字符操作；Ctrl+W 删除一个英文单词或一个汉字。",
-        "Ctrl+C 中断当前工作或取消输入；Ctrl+D 在空输入时退出。",
+        "增强终端运行中按 Esc 暂停并保留进程。Ctrl+C 先清空草稿，空输入时打开任务菜单。Ctrl+D 在空输入时退出。",
         "普通输入：行末反斜杠续行，或 /paste 后单独输入 /end 提交。",
     ])
     return "\n".join(lines)
+
+
+def register_approval(bindings, terminal, approving, shown_approval):
+    @bindings.add('y', filter=approving, eager=True)
+    @bindings.add('Y', filter=approving, eager=True)
+    @bindings.add('n', filter=approving, eager=True)
+    @bindings.add('N', filter=approving, eager=True)
+    @bindings.add('a', filter=approving, eager=True)
+    @bindings.add('A', filter=approving, eager=True)
+    def approve(event):
+        with terminal._lock:
+            pending = terminal._approval
+            if pending is None or pending is not shown_approval():
+                return
+            answer = event.data.lower()
+            if answer == 'a' and pending.get('rule') is None:
+                return
+            pending['allowed'] = answer in {'y', 'a'} and not terminal._stopping
+            if pending['allowed'] and answer == 'a':
+                terminal.approval_rules.add(pending['rule'])
+            terminal._approval = None
+            terminal._changed()
+            pending['event'].set()
+
+
+class ActionEvent(threading.Event):
+    keep_jobs = False
+    job_ids = None
+
+    def cancel_jobs(self, manager):
+        if self.job_ids is None:
+            manager.cancel_all()
+        else:
+            for identifier in self.job_ids:
+                manager.cancel(identifier, observe=False)
+
+
+class TurnPaused(KeyboardInterrupt):
+    """Escape stopped the current action without cancelling shell jobs."""
+
+
+class TaskMenu:
+    """A nonblocking picker tied to one running action, never to the next one."""
+
+    options = (("stop", "1. 取消任务    停止当前任务，留在 MiniAgent"),
+               ("background", "2. 后台运行    退出界面，让当前任务继续运行"),
+               ("exit", "3. 退出        停止任务并退出 MiniAgent"))
+
+    def can_detach(self):
+        ui = self.terminal
+        return (ui.release and ui._accept_followups and not ui._pending_inputs
+                and ui._approval is None)
+
+    def __init__(self, terminal):
+        self.terminal = terminal
+        self.pending = None
+
+    def active(self):
+        return self.pending is not None and self.pending["action"] is self.terminal._cancel_event
+
+    def request(self):
+        request = self.pending if self.active() else self.terminal._request
+        return request if request and request['kind'] == 'choose' else None
+
+    def accepting_followups(self):
+        ui = self.terminal
+        return (ui._busy and ui._accept_followups and not ui._stopping and ui._request is None
+                and ui._approval is None and not self.active())
+
+    def handle_key(self, buffer, ctrl_c):
+        ui = self.terminal
+        with ui._lock:
+            if self.active():
+                self.pending = None
+            elif ctrl_c and buffer.text:
+                buffer.reset()
+            elif not ctrl_c and ui._cancel:
+                ui._cancel(keep_jobs=True)
+            elif not ui._stopping and ui._cancel_event is not None:
+                options = self.options if self.can_detach() else (
+                    self.options[0], ("exit", "2. 退出        停止任务并退出 MiniAgent"))
+                self.pending = dict(kind="choose", label="任务仍在运行，请选择如何处理", action=ui._cancel_event,
+                                    index=0, options=options, headings={}, lines=range(len(options)))
+            ui._changed()
+
+    def select(self, request, value):
+        ui = self.terminal
+        with ui._lock:
+            if not self.active() or self.pending is not request:
+                return
+            self.pending = None
+            if value == "background":
+                if self.can_detach():
+                    ui.detached = True
+                    ui._app.exit()
+            else:
+                ui.exit_requested = value == "exit"
+                ui._cancel()
+            ui._changed()
+
+
+def cancel_hint(terminal, buffer):
+    if terminal._busy:
+        return 'Esc 暂停 · Ctrl+C ' + ('清空输入' if buffer.text else '任务菜单')
+    if terminal._request and terminal._request['kind'] != 'read':
+        return 'Ctrl+C / Esc 取消'
+    return 'Ctrl+C 清空输入' if buffer.text else 'Ctrl+C 退出'
 
 
 class SlashCompleter(Completer):

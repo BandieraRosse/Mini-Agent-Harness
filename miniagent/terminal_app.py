@@ -27,7 +27,7 @@ from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
 from .compact_display import CompactMessage
-from .input import register_completion_bindings, register_editing_bindings
+from .input import register_approval, TaskMenu, cancel_hint, register_completion_bindings, register_editing_bindings
 from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
                               draw_collapse_bar, fold_rows, follow_frame, highlight_range, wrap_transcript)
 
@@ -66,16 +66,15 @@ def build_app(terminal, styles):
     bindings = KeyBindings()
     editing = KeyBindings()
     register_editing_bindings(editing)
-    following = Condition(lambda: terminal._busy and terminal._accept_followups
-                          and not terminal._stopping and terminal._request is None
-                          and terminal._approval is None)
+    task_menu = TaskMenu(terminal)
+    following = Condition(task_menu.accepting_followups)
     ready_for_input = Condition(lambda: not terminal._busy and terminal._request is None
                                 and terminal._approval is None)
     available = Condition(lambda: bool(terminal._request and
                           terminal._request['kind'] in {'read', 'ask'})) | following | ready_for_input
     secret = Condition(lambda: bool(terminal._request and terminal._request.get('secret')))
     reading = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'read')) | following | ready_for_input
-    choosing = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'choose'))
+    choosing = Condition(lambda: task_menu.request() is not None)
     completer = ConditionalCompleter(terminal.completer, reading)
     register_completion_bindings(editing, completer)
 
@@ -487,7 +486,7 @@ def build_app(terminal, styles):
             return
         clear_selection()
         if terminal._busy and terminal._cancel:
-            terminal._cancel()
+            task_menu.handle_key(buffer, event.key_sequence[-1].key == 'c-c')
         elif terminal._request and terminal._request['kind'] == 'read' and terminal.detailed and event.key_sequence[-1].key == 'escape':
             terminal.toggle_details()
         elif terminal._request and terminal._request['kind'] == 'read':
@@ -505,7 +504,9 @@ def build_app(terminal, styles):
             finish(error=EOFError())
 
     def move_menu(step):
-        request = terminal._request
+        request = task_menu.request()
+        if not request:
+            return
         previous = request['index']
         request['index'] = max(0, min(previous + step, len(request['options']) - 1))
         lines = request['lines']
@@ -514,47 +515,36 @@ def build_app(terminal, styles):
     @bindings.add('up', filter=choosing, eager=True)
     @bindings.add('down', filter=choosing, eager=True)
     def select(event):
-        request = terminal._request
+        request = task_menu.request()
+        if not request:
+            return
         step = -1 if event.key_sequence[-1].key == 'up' else 1
         request['index'] = (request['index'] + step) % len(request['options'])
 
     @bindings.add('enter', filter=choosing, eager=True)
     def choose(event):
-        request = terminal._request
-        finish(request['options'][request['index']][0])
+        request = task_menu.request()
+        if not request:
+            return
+        value = request['options'][request['index']][0]
+        if 'action' in request:
+            task_menu.select(request, value)
+        else:
+            finish(value)
 
-    approving = Condition(lambda: terminal._approval is not None)
+    approving = Condition(lambda: not task_menu.active() and terminal._approval is not None)
 
-    @bindings.add('y', filter=approving, eager=True)
-    @bindings.add('Y', filter=approving, eager=True)
-    @bindings.add('n', filter=approving, eager=True)
-    @bindings.add('N', filter=approving, eager=True)
-    @bindings.add('a', filter=approving, eager=True)
-    @bindings.add('A', filter=approving, eager=True)
-    def approve(event):
-        with terminal._lock:
-            pending = terminal._approval
-            if pending is None or pending is not shown_approval:
-                return
-            answer = event.data.lower()
-            if answer == 'a' and pending.get('rule') is None:
-                return
-            pending['allowed'] = answer in {'y', 'a'} and not terminal._stopping
-            if pending['allowed'] and answer == 'a':
-                terminal.approval_rules.add(pending['rule'])
-            terminal._approval = None
-            terminal._changed()
-            pending['event'].set()
+    register_approval(bindings, terminal, approving, lambda: shown_approval)
 
     def menu():
-        request = terminal._request
-        if not request or request['kind'] != 'choose':
+        request = task_menu.request()
+        if not request:
             return ''
         return terminal.menu_fragments(request)
 
     def menu_cursor():
-        request = terminal._request
-        return Point(0, request['lines'][request['index']]) if choosing() else Point(0, 0)
+        request = task_menu.request()
+        return Point(0, request['lines'][request['index']]) if request else Point(0, 0)
 
     menu_window = Window(FormattedTextControl(menu, get_cursor_position=menu_cursor, show_cursor=False),
                          height=lambda: Dimension(max=max(1, app.output.get_size().rows // 2)),
@@ -600,14 +590,11 @@ def build_app(terminal, styles):
         rendered_seconds = elapsed_seconds()
         if rendered_seconds is not None:
             state += f' · {rendered_seconds}s'
-        cancel_hint = ('Ctrl+C / Esc 中断' if terminal._busy else
-                       'Ctrl+C / Esc 取消' if terminal._request and terminal._request['kind'] != 'read' else
-                       'Ctrl+C 清空输入' if buffer.text else 'Ctrl+C 退出')
         queued = f' · 已排队 {len(terminal._pending_inputs)} 条' if terminal._pending_inputs else ''
         if withdrawable():
             queued += ' · Shift+← 撤回'
         follow_hint = ' · Enter 追加指令' if following() else ''
-        return f' {state}{queued}{follow_hint} · {cancel_hint} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
+        return f' {state}{queued}{follow_hint} · {cancel_hint(terminal, buffer)} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
     root = FloatContainer(HSplit([
         ConditionalContainer(Window(FormattedTextControl(terminal.header), height=Dimension(max=4),
@@ -615,7 +602,7 @@ def build_app(terminal, styles):
                              filter=Condition(lambda: terminal._header is not None)),
         body,
         ConditionalContainer(Window(FormattedTextControl(
-            lambda: terminal._safe((terminal._request or {}).get('label', ''))), height=1), filter=choosing),
+            lambda: terminal._safe((task_menu.request() or {}).get('label', ''))), height=1), filter=choosing),
         ConditionalContainer(menu_window, filter=choosing),
         ConditionalContainer(follow_frame(Frame(composer), activity, show_follow_control, last), filter=~choosing),
         Window(FormattedTextControl(terminal.statistics), dont_extend_height=True,
@@ -660,7 +647,9 @@ def ensure_app(terminal, styles):
                 if terminal._request:
                     terminal._request['error'] = terminal._ui_error or EOFError()
                     terminal._request['event'].set()
-                if terminal._cancel:
+                if terminal.detached and terminal.release:
+                    terminal.release()
+                elif terminal._cancel:
                     terminal._cancel()
 
     terminal._ui_thread = threading.Thread(target=run, name='miniagent-terminal', daemon=True)

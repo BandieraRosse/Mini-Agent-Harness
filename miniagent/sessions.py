@@ -346,6 +346,27 @@ class Session:
         refs.update((i, None) for i in range(self.data["context_start"] + 1, len(self.messages) + 1))
         return refs
 
+    def legacy_turn(self):
+        jobs = {}
+        messages = self.messages
+        start = 0
+        for index, message in enumerate(messages):
+            if message.get('phase') == 'final_answer' and not message.get('completion_deferred'):
+                start = index + 1
+        for message in messages[start:]:
+            if message['role'] != 'tool':
+                continue
+            try:
+                result = json.loads(message['content'])
+            except ValueError:
+                continue
+            if isinstance(result, dict) and isinstance(result.get('job_id'), str):
+                if result.get('complete') or result.get('error_code') == 'UNKNOWN_JOB':
+                    jobs.pop(result['job_id'], None)
+                elif result.get('purpose') == 'task' and result.get('complete') is False:
+                    jobs[result['job_id']] = None
+        return {'jobs': list(jobs), 'start': start}
+
     def active_messages(self):
         from .compaction import excerpt, failure_message
         history = [excerpt(self.messages[i-1], r) for i,r in self.active_refs().items()]

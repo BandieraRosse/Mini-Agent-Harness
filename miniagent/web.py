@@ -86,7 +86,7 @@ def attachments(data):
     return [base64.b64decode(item, validate=True) for item in batch]
 
 
-LOCAL = {"/new", "/logs", "/status", "/stats", "/skills", "/sessions", "/save", "/resume", "/cancel"}
+LOCAL = {"/new", "/logs", "/status", "/stats", "/skills", "/sessions", "/save", "/resume", "/cancel", "/jobs"}
 TASKS = {"/continue", "/compact"}
 
 

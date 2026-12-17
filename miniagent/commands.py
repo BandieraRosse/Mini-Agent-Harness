@@ -137,10 +137,29 @@ def work(app, command, argument):
             ui.notice("当前没有需要压缩的较早上下文。")
 
 
+def show_jobs(ui, jobs):
+    if not jobs:
+        ui.notice("当前没有进程记录。")
+        return
+    rows = [("ID", "用途", "状态", "耗时", "命令")]
+    for job in jobs:
+        status = {"running": "运行中", "cancelled": "已取消", "timed_out": "超时"}.get(
+            job["status"], "已完成" if job["ok"] else "失败")
+        if job["exit_code"] is not None:
+            status += f' ({job["exit_code"]})'
+        rows.append((job["job_id"], job["purpose"], status, f'{job["elapsed"]:.1f}s', job["command"]))
+    if ui.editor is not None:
+        ui.table(rows)
+    else:
+        ui.print("\n".join("  ".join(row) for row in rows))
+
+
 def inspect_session(app, command, argument):
     ui, session = app.ui, app.session
     if command == "/sessions":
         show_sessions(ui, session)
+    elif command == "/jobs":
+        show_jobs(ui, app.processes.list_jobs())
     elif command == "/logs":
         ui.print("\n".join(session.recent_logs()) or "当前工作目录暂无压缩诊断记录。")
     elif command == "/save":
@@ -203,7 +222,7 @@ def dispatch(app, prompt):
         resume(app, argument)
     elif command in {"/continue", "/cancel", "/compact"}:
         work(app, command, argument)
-    elif command in {"/sessions", "/logs", "/save", "/status", "/stats", "/skills", "/search"}:
+    elif command in {"/sessions", "/jobs", "/logs", "/save", "/status", "/stats", "/skills", "/search"}:
         inspect_session(app, command, argument)
     elif command in {"/permissions", "/approval"}:
         permissions(ui, argument)

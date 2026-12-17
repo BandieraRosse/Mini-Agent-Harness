@@ -471,6 +471,20 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertIsNotNone(job.process.poll())
         self.assertTrue(job.done.is_set())
 
+    def test_jobs_redacts_commands_and_does_not_consume_results(self):
+        from miniagent.commands import show_jobs
+        started = self.manager.run(f'echo {self.secret}', background=True)
+        self.assertTrue(self.manager.wait_for_job(started['job_id'], 3000))
+        ui = mock.Mock(editor=None)
+        show_jobs(ui, self.manager.list_jobs())
+        text = ui.print.call_args.args[0]
+        self.assertIn(started['job_id'], text)
+        self.assertIn("已完成 (0)", text)
+        self.assertIn("[REDACTED]", text)
+        self.assertNotIn(self.secret, text)
+        self.assertEqual(len(self.manager.completion_blockers()), int(not started['complete']))
+        self.assertTrue(self.manager.poll(started['job_id'])['ok'])
+
     def test_unknown_ids_report_uncertainty(self):
         for result in [self.manager.poll("old-session-id"), self.manager.cancel("old-session-id")]:
             self.assertFalse(result["ok"])

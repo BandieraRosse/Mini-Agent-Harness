@@ -196,6 +196,15 @@ class CLIInteractionTests(StorageCase):
         self.assertEqual(saved["status"], "complete")
         self.assertEqual([item["content"] for item in saved["messages"]], ["first task", "resumed answer"])
 
+    def test_new_input_after_interrupt_keeps_history_without_stale_continue(self):
+        status, output, requests, _ = self.invoke(
+            "first\nfinish quickly\n/continue\n/jobs\n/quit\n", [KeyboardInterrupt(), completion()])
+        self.assertEqual(status, 0)
+        self.assertIn("当前会话没有可继续的任务", output)
+        self.assertIn("当前没有进程记录", output)
+        users = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"]
+        self.assertEqual(users, ["first", "finish quickly"])
+
     def test_continue_after_limit_preserves_observed_tool_result(self):
         status, _, requests, _ = self.invoke(
             "write once\n继续\n/quit\n",

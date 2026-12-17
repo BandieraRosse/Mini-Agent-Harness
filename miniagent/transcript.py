@@ -1,10 +1,12 @@
 """Render history independently of the terminal input loop."""
+import json
 from dataclasses import dataclass, field
 
 from .budget import estimate_tokens
-from .compact_display import CompactMessage, CompactRecord, CompactSection
+from .compact_display import CompactMessage, CompactRecord, CompactSection, count_line
 from .markdown_display import markdown_fragments
 from .presentation import ToolRecord, tool_fragments, _clip
+from .prompts import runtime_notice
 from .tables import plain_table
 
 
@@ -72,6 +74,24 @@ class TableRecord:
 
 
 class Transcript:
+    def _restore_user(self, message, row):
+        if 'runtime_notice' in message:
+            self.events.append(TextRecord(f"· {self._safe(runtime_notice(message))}\n\n", 'notice'))
+            return
+        body = self._safe(message['content'])
+        self.events.append(TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body)))
+        if row:
+            totals = {k: row.get(k) if not row.get(k + "_missing") else None
+                      for k in ("prompt", "completion", "cached", "reasoning")}
+            self.events.append(TextRecord(f'  本轮合计 · {count_line(totals)}\n\n', 'usage'))
+
+    def _restore_result(self, record, content):
+        try:
+            result = json.loads(content)
+        except ValueError:
+            result = None
+        self._store_tool_result(record, result if isinstance(result, dict) else {'output': content}, content)
+
     def table(self, rows):
         self._append(TableRecord([[self._safe(str(v)) for v in row] for row in rows]))
 

@@ -108,6 +108,7 @@ class SkillTests(StorageCase):
         agent = Agent(ScriptedClient([completion()]), self.session, tools, [], self.ui)
         agent._select_turn("$review test")
         agent._append_user("$review test")
+        self.session.data["active_turn"]["jobs"].append("pending")
         self.session.data["status"] = "interrupted"
         self.assertTrue(agent.run("new task"))
         self.assertFalse(tools.skill_catalog())

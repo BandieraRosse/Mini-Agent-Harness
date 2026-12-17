@@ -19,7 +19,7 @@ from .security import Redactor
 from .sessions import Session
 from .skills import SkillLibrary
 from .tools import ToolRegistry
-from .ui import Terminal
+from .ui import Terminal, TurnPaused
 from . import commands, images
 
 
@@ -75,7 +75,7 @@ def parser(*, web=False):
     return result
 
 
-def main(argv=None):
+def main(argv=None, *, release=None):
     if os.name == "nt":
         for stream in (sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
@@ -90,9 +90,18 @@ def main(argv=None):
         from .web import main as web_main
         return web_main(arguments[1:])
     args = parse_options(arguments)
+    from .background import can_launch, launch
+    if argv is None and can_launch(args):
+        return launch(arguments)
+    return run_application(args, release)
+
+
+def run_application(args, release):
     ui = Terminal(Redactor(), approval="read-only" if args.read_only else "ask" if args.ask else "trust", plain=args.plain)
     ui.detailed = args.verbose
     app = Application(args, ui)
+    if release:
+        ui.release = lambda: release(app.session.data['id'])
     try:
         return app.start()
     except KeyboardInterrupt:
@@ -380,9 +389,24 @@ class Application:
         self.skills.refresh()
         return result
 
+    def _show_pause(self):
+        self.ui.end_stream()
+        running = sum(not row["complete"] for row in self.processes.list_jobs())
+        self.ui.notice("已暂停，可用 /continue 继续。" if self.agent.can_continue else "操作已中断。")
+        if running:
+            self.ui.notice(f"仍有 {running} 个进程在运行。用 /jobs 查看，/cancel ID 停止。")
+
+    def _show_interrupt(self):
+        ui = self.ui
+        ui.end_stream()
+        if ui.editor is None:
+            self.processes.cancel_all()
+        ui.notice("当前工作已中断；输入 /continue 可继续任务。" if self.agent.can_continue
+                  else "当前工作已中断；可以继续输入。")
+
     def interact(self):
         ui = self.ui
-        while True:
+        while not (ui.detached or ui.exit_requested):
             try:
                 try:
                     prompt = ui.read()
@@ -398,11 +422,13 @@ class Application:
                         break
                 else:
                     self.run_task(prompt)
+            except TurnPaused:
+                self._show_pause()
             except KeyboardInterrupt:
-                ui.end_stream()
-                self.processes.cancel_all()
-                ui.notice("当前工作已中断；输入 /continue 可继续任务。" if self.agent.can_continue
-                          else "当前工作已中断；可以继续输入。")
+                if ui.exit_requested:
+                    self.session.save()
+                    break
+                self._show_interrupt()
             except EOFError:
                 self.session.save()
                 ui.print()

@@ -19,12 +19,13 @@ from .tool_errors import tool_failure
 from .messages import classify, unapplied_marker
 from .reply import ReplyDisplay, discard_reply
 from .budget import CONTEXT_TOKENS, PromptCalibration, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
-from .prompts import instruction
+from .prompts import instruction, runtime_notice
 
 
 # A well-behaved turn continues with tool calls or a final answer; stop instead of
 # re-asking a model that keeps resending commentary text.
 COMMENTARY_LIMIT = 3
+EXPLORATION_LIMIT = 8
 INTERACTIVE_WAIT_MS = 30_000
 RESUMABLE = {'interrupted', 'limit', 'waiting_jobs', 'awaiting_model', 'stalled'}
 
@@ -337,37 +338,19 @@ class Agent:
     @property
     def can_continue(self):
         data = self.session.data
-        return bool(data.get('paused_turns') or self.session.messages and data['status'] in RESUMABLE)
+        return bool(self.session.messages and data['status'] in RESUMABLE or self._paused_jobs())
 
-    def _legacy_turn(self):
-        jobs = {}
-        messages = self.session.messages
-        start = 0
-        for index, message in enumerate(messages):
-            if message.get('phase') == 'final_answer' and not message.get('completion_deferred'):
-                start = index + 1
-        for message in messages[start:]:
-            if message['role'] != 'tool':
-                continue
-            try:
-                result = json.loads(message['content'])
-            except ValueError:
-                continue
-            if isinstance(result, dict) and isinstance(result.get('job_id'), str):
-                if result.get('complete') or result.get('error_code') == 'UNKNOWN_JOB':
-                    jobs.pop(result['job_id'], None)
-                elif result.get('purpose') == 'task' and result.get('complete') is False:
-                    jobs[result['job_id']] = None
-        return {'jobs': list(jobs), 'start': start}
+    def _paused_jobs(self):
+        return [turn for turn in self.session.data.get('paused_turns', []) if turn.get('jobs')]
 
     def _select_turn(self, prompt):
         data = self.session.data
-        paused = data.get('paused_turns', [])
+        paused = self._paused_jobs()
         prior = data.get('active_turn')
         if prior is None and data['status'] in RESUMABLE:
-            prior = self._legacy_turn()
+            prior = self.session.legacy_turn()
         if prompt is not None:
-            if prior is not None and data['status'] in RESUMABLE:
+            if prior and prior.get('jobs') and data['status'] in RESUMABLE:
                 paused = [*paused, {**prior, 'status': data['status']}]
             # Adopt processes started before the first turn (embedding API).
             jobs = [job['job_id'] for job in self.tools.completion_blockers()] if (
@@ -381,12 +364,6 @@ class Agent:
             turn = paused[-1]
             data.update(active_turn={k: v for k, v in turn.items() if k != 'status'},
                         paused_turns=paused[:-1], status=turn['status'])
-            original = next((message['content'] for message in self.session.messages[turn.get('start', 0):]
-                             if message['role'] == 'user' and
-                             not message['content'].startswith('MiniAgent runtime: ')), '')
-            self.session.append({'role': 'user', 'content': 'MiniAgent runtime: Resume the earlier unfinished task. '
-                                 'Use saved results and do not repeat operations already executed.\n'
-                                 + original})
         else:
             data['active_turn'] = prior or {'jobs': [], 'start': 0}
 
@@ -412,7 +389,7 @@ class Agent:
                     manager.turn_wait_ms = max(0, manager.turn_wait_ms - (time.monotonic() - started) * 1000)
                     if not done and not self.ui.has_pending_inputs():
                         self._wait_notice = True
-                        self.ui.notice('后台任务仍在等待；退出后会自动继续。可用 Ctrl+C 中断。')
+                        self.ui.notice('后台任务仍在等待；退出后会自动继续。增强终端按 Esc 暂停等待，空输入时按 Ctrl+C 打开任务菜单。')
                 if not manager.wait_for_job(job_id):
                     if self.ui.has_pending_inputs():
                         break
@@ -460,6 +437,7 @@ class Agent:
             self.ui.work_summary(time.monotonic() - started)
 
     def _append_user(self, prompt, refs=None):
+        self.session.data["active_turn"].pop("exploration_rounds", None)
         if refs:
             index = len(self.session.messages) + 1
             prompt += f"\n[附件 #{index} · {len(refs['hashes'])} 个]"
@@ -607,6 +585,25 @@ class Agent:
         finally:
             dispatch.close()
             self.ui.usage(usage)
+        self.ui.check_cancelled()
+        self._check_exploration(calls)
+
+    def _check_exploration(self, calls):
+        turn = self.session.data["active_turn"]
+        names = {call.get("function", {}).get("name") for call in calls}
+        # Shell commands are opaque. Count tool choices, never infer file state.
+        exploratory = set(getattr(self.tools, "parallel_safe", ())) | {"web_search", "web_fetch", "run_command"}
+        if (not names <= exploratory or turn.get("jobs")
+                or getattr(self.tools, "permission_mode", lambda: "ask")() == "read-only"):
+            turn.pop("exploration_rounds", None)
+            return
+        rounds = turn.get("exploration_rounds", 0) + 1
+        turn["exploration_rounds"] = rounds
+        if rounds == EXPLORATION_LIMIT:
+            notice = f"连续 {rounds} 轮仅调用查询工具或 Shell，已提醒模型检查进度，避免重复探索。"
+            self.session.append({"role": "user", "content": "MiniAgent runtime: " + instruction("exploration"),
+                                 "runtime_notice": notice})
+            self.ui.notice(runtime_notice(self.session.messages[-1]))
 
     def _begin_turn(self, prompt, refs):
         self.ui.check_cancelled()
@@ -614,6 +611,9 @@ class Agent:
             self.tools.bind_session(self.session)
         self._wait_notice = False
         self._select_turn(prompt)
+        event = getattr(self.ui, '_cancel_event', None)
+        if hasattr(event, 'job_ids'):
+            event.job_ids = set(self.session.data['active_turn']['jobs'])
         if self.session.data['status'] != 'awaiting_model':
             self.session.data['status'] = 'running'
         if prompt is not None:
@@ -638,6 +638,7 @@ class Agent:
                     self._dispatch_calls(calls, usage)
                     commentary_rounds = 0
                     continue
+                self.session.data["active_turn"].pop("exploration_rounds", None)
                 commentary_rounds = 0 if final else commentary_rounds + 1
                 if commentary_rounds >= COMMENTARY_LIMIT and number < self.max_rounds and self._append_pending_inputs():
                     commentary_rounds = 0
@@ -651,7 +652,7 @@ class Agent:
             if self.session.data['status'] != 'awaiting_model':
                 self.session.data["status"] = "limit"
             self.session.save()
-            self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可用 /continue 或补充指令继续；未自动重放任何操作。")
+            self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可用 /continue 继续；未自动重放任何操作。")
             return False
         except BaseException as error:
             self._repair_interruption(error, stage, prompt)
