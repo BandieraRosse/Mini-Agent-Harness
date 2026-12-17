@@ -58,10 +58,10 @@ miniagent --provider openai --base-url https://your-server:8443/v1 --model your-
 
 ## 分发到 Linux、Windows 和 Android Termux
 
-项目附带只依赖 Python 标准库的分发服务。先在本项目目录运行：
+在主服务器按[分发与安装](docs/distribution.md#4-发布更新)发布。已有正式包的主机在项目目录启动分发服务：
 
 ```bash
-python3 scripts/distribute.py --build --bind 0.0.0.0 --port 8765
+python3 scripts/distribute.py --bind 0.0.0.0 --port 8765
 ```
 
 新服务器只需 Python 3.10+，无需 Git、pip 或虚拟环境。将 `SERVER` 替换为分发机器地址：

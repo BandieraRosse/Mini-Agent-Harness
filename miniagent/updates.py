@@ -14,7 +14,19 @@ def _supported_version(version):
     # The release builder publishes numeric major.minor.patch versions.
     parts = version.split('.')
     return (all(part.isascii() and part.isdecimal() for part in parts)
-            and tuple(map(int, parts)) >= tuple(map(int, __version__.split('.'))))
+            and tuple(map(int, parts)) > tuple(map(int, __version__.split('.'))))
+
+
+def version_details():
+    root = Path(__file__).resolve().parent.parent
+    try:
+        from ._build import COMMIT
+    except ImportError:
+        return "Build: source or development installation"
+    marker = root / ".release-sha256"
+    digest = marker.read_text(encoding="ascii").strip() if marker.is_file() else ""
+    release = f"{__version__}-{digest[:16]}" if digest else "unpacked"
+    return f"Commit: {COMMIT}\nRelease: {release}\nSHA-256: {digest or 'unknown'}\nUpdate source: {UPDATE_SOURCE}"
 
 
 def check_for_update(ui):

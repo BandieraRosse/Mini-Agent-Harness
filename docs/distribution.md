@@ -2,20 +2,20 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
-分发端和使用端均只要求 **Python 3.10+ 标准安装**。使用端无需 Git、pip、虚拟环境或编译器。发布包附带纯 Python 的 `prompt-toolkit`、`wcwidth`、`ruamel.yaml` 及其许可证，保留完整终端交互。
+运行分发服务和使用客户端均只要求 **Python 3.10+ 标准安装**。使用端无需 Git、pip、虚拟环境或编译器。发布包附带纯 Python 的 `prompt-toolkit`、`wcwidth`、`ruamel.yaml` 及其许可证，保留完整终端交互。
 
 
 ## 1. 启动分发服务
 
-把本项目源码放在一台其他服务器可以访问的机器上，在项目根目录运行：
+以下命令仅用于在本机预览开发包，正式发布见[发布更新](#4-发布更新)。
 
 ```bash
-python3 scripts/distribute.py --build --bind 0.0.0.0 --port 8765
+python3 scripts/distribute.py --build --port 8766
 ```
 
-第一次构建需要访问 PyPI，下载固定版本的三个纯 Python wheel 并校验 SHA-256；不调用 pip、不安装到系统环境。依赖缓存在项目的 `dist/wheels/`，后续 `--build` 校验本地摘要后直接复用，不再联网。缺失、损坏或不完整的缓存会重新下载；依赖版本变化只下载缺少的新版本。构建时显示下载、缓存命中及完成进度。构建后发布文件位于 `dist/releases/`。服务默认监听 `127.0.0.1`，上面的 `--bind 0.0.0.0` 用于让其他机器访问。
+第一次构建需要访问 PyPI，下载固定版本的三个纯 Python wheel 并校验 SHA-256；不调用 pip、不安装到系统环境。依赖缓存在项目的 `dist/wheels/`，后续 `--build` 校验本地摘要后直接复用，不再联网。缺失、损坏或不完整的缓存会重新下载；依赖版本变化只下载缺少的新版本。构建时显示下载、缓存命中及完成进度。预览文件位于 `dist/preview/`，服务默认监听 `127.0.0.1`。
 
-以后启动已有发布包，不需要访问 PyPI：
+正式服务从 `dist/releases/` 读取已发布的清单和压缩包。迁移时同时保留 history 目录、Git 标签和对应提交。已有正式包的主机可直接启动服务：
 
 ```bash
 python3 scripts/distribute.py --bind 0.0.0.0 --port 8765
@@ -170,30 +170,29 @@ $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scr
 
 从 0.3.2 开始，通过分发安装器安装的便携版在交互启动时直连 `http://124.221.221.10:8765` 检查更新。可立即更新、稍后或跳过该构建。安装完成后重新运行 `miniagent`。网络不可达时照常启动，也可用 `--no-update-check` 跳过检查。源码和 pip 安装继续使用原安装方式更新。已有 0.3.1 便携版需先手动升级一次。
 
-检查同时比较版本号和 SHA-256，同版本新构建也会提示。默认更新源目前使用 HTTP，确认安装前请确保当前网络可信。发布记录见 [CHANGELOG.md](../CHANGELOG.md)。发布新版本时同步更新 `miniagent/__init__.py`、`pyproject.toml` 和版本记录，然后构建发布包。
+0.4.19 起，交互更新只接受更高版本。同版本不同摘要视为发布冲突。更新源使用 HTTP，请在可信网络中安装。SHA-256 能核对内容，无法单独认证服务身份。使用 `miniagent --version --verbose` 查看发行包对应的提交、摘要与默认更新源。
 
-更新 Termux 下载入口时，将新源码（尤其是 `scripts/install-termux.sh`、`scripts/install.py` 和 `scripts/distribute.py`）同步到云服务器。发布包不包含服务直接提供的安装脚本，仅重建压缩包不会更新这些入口。构建发布包后重启现有分发服务，让新版首页生效；不要额外启动第二个占用相同端口的服务。若使用本文的 systemd 用户服务，可执行：
+### 发布流程
 
-```bash
-python3 scripts/build_release.py
-systemctl --user restart miniagent-distribute.service
-systemctl --user status miniagent-distribute.service --no-pager
-curl -fsS http://127.0.0.1:8765/
-curl -fsS http://127.0.0.1:8765/manifest.json
-curl -fsS http://127.0.0.1:8765/install-termux.sh
-```
-
-其他托管方式按现有部署重启；监听地址、端口和反向代理保持实际配置。从公网确认首页、manifest 和安装脚本已更新，再从手机执行安装。重复安装同一构建时，应看到跳过 apt 的提示，服务也不应收到压缩包请求。同版本源码变更若生成不同摘要，安装器会创建新的发布目录。实测范围见 [验收记录](validation.md)。
-
-在分发机器上更新源码，再构建一次：
+在 Linux 主服务器上使用 Git、Make、Python 3.10+ 和已安装开发依赖的 .venv。分发服务应在本机 8765 端口运行。先将功能分支合入 main，同步 `miniagent/__init__.py`、`pyproject.toml` 和 [CHANGELOG](../CHANGELOG.md)，提交修改。以 0.4.19 为例：
 
 ```bash
-python3 scripts/build_release.py
+make release VERSION=0.4.19
+miniagent --version --verbose
+git push --atomic origin main refs/tags/v0.4.19
 ```
 
-运行中的分发服务会读取新的 manifest，无需重启。客户端重新执行同一条安装命令即可升级；程序放到新的版本目录，最后替换启动命令。下载、校验或解包失败时旧命令保留；不会覆盖同名的非 MiniAgent 命令。旧版本目录保留，已运行的会话不受启动命令切换影响。
+发布命令检查工作树、提交与版本，执行 make check，构建一次并通过临时回环服务独立试装。随后保存压缩包与 `dist/releases/history/<版本>.json`，原子切换清单，从正在运行的 8765 服务回读清单和压缩包，校验后更新本机启动器。失败时恢复先前的清单和启动器，保留已归档包。成功后创建带摘要的本地标签。Git 推送是独立步骤，失败时核实远端后重试，禁止强推。
 
-构建步骤仅打包源码白名单与三个依赖，版本来自 `miniagent/__init__.py`。`manifest.json` 记录版本、最低 Python 版本、文件名、大小和 SHA-256。发布包不包含本地 `.venv` 或操作系统相关的原生扩展。
+同一提交、版本和摘要可重复部署。已有记录或标签与新包不符时需递增版本。构建时间只写入历史记录。服务每次请求重新读取清单，切换版本无需重启。修改服务路由时再重启 `miniagent-distribute.service`。从外部地址下载清单和压缩包并核对摘要。
+
+### 回滚
+
+```bash
+make rollback VERSION=0.4.17
+```
+
+回滚依赖已归档清单及摘要匹配的原包，不重新打包。它切换更新源与服务器启动器，保留用户配置、历史会话和旧安装目录。其他机器需重新运行安装器才能显式降级。恢复最新版本时，在对应 main 提交上再次运行 release。不要重写标签。
 
 ## 5. 离线构建或安装
 
@@ -206,7 +205,7 @@ python3 scripts/build_release.py
 - `ruamel_yaml-0.19.1-py3-none-any.whl`
 
 ```bash
-python3 scripts/distribute.py --build --wheel-dir /path/to/wheels --bind 0.0.0.0
+python3 scripts/distribute.py --build --wheel-dir /path/to/wheels --port 8766
 ```
 
 使用端只需能访问分发服务；使用模型仍需能访问相应 API。完全通过文件传输安装时，可复制生成的 `miniagent-<版本>.tar.gz`，用系统 Python 解包官方生成的包后直接运行：

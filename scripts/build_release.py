@@ -175,8 +175,11 @@ def _atomic_write(path, data):
         temporary.unlink(missing_ok=True)
 
 
-def build_release(output, wheel_dir=None):
+def build_release(output, wheel_dir=None, *, commit=None):
     """Publish archive then manifest; reuse verified wheels or accept offline inputs."""
+    output = Path(output).resolve()
+    if output == (ROOT / "dist/releases").resolve():
+        raise ValueError("Use make release VERSION=x.y.z to publish")
     print("Building MiniAgent release...", file=sys.stderr, flush=True)
     version_text = (ROOT / "miniagent" / "__init__.py").read_text(encoding="utf-8")
     match = re.search(r'^__version__\s*=\s*[\'"]([0-9]+\.[0-9]+\.[0-9]+)[\'"]', version_text, re.M)
@@ -184,6 +187,10 @@ def build_release(output, wheel_dir=None):
         raise ValueError("Cannot read MiniAgent version")
     version = match.group(1)
     files = _source_files()
+    if commit is not None:
+        if not re.fullmatch("[0-9a-f]{40}", commit):
+            raise ValueError("Invalid Git commit")
+        files["miniagent/_build.py"] = f'COMMIT = "{commit}"\n'.encode("ascii")
     files['miniagent/_installer.py'] = files.pop('scripts/install.py')
     for name, dependency_version in DEPENDENCIES.items():
         files.update(_wheel_files(_wheel(name, dependency_version, wheel_dir), name, dependency_version))
@@ -198,7 +205,6 @@ def build_release(output, wheel_dir=None):
     data = buffer.getvalue()
     manifest = {"version": version, "python_min": PYTHON_MIN, "filename": f"{prefix}.tar.gz",
                 "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
-    output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     _atomic_write(output / manifest["filename"], data)
     _atomic_write(output / "manifest.json", (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
@@ -208,7 +214,7 @@ def build_release(output, wheel_dir=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "dist" / "releases")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist" / "preview")
     parser.add_argument("--wheel-dir", type=Path, help="Offline directory of the pinned py3-none-any wheels")
     args = parser.parse_args(argv)
     try:

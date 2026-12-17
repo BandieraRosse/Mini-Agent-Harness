@@ -144,10 +144,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind", default="127.0.0.1", help="listen address (default: local machine only)")
     parser.add_argument("--port", default=8765, type=int)
-    parser.add_argument("--directory", default="dist/releases", type=Path)
+    parser.add_argument("--directory", type=Path)
     parser.add_argument("--build", action="store_true", help="build a release before serving")
     parser.add_argument("--wheel-dir", type=Path, help="use already downloaded dependency wheels when building")
     args = parser.parse_args(argv)
+    if args.directory is None:
+        args.directory = Path("dist/preview" if args.build else "dist/releases")
     if args.wheel_dir and not args.build:
         parser.error("--wheel-dir requires --build")
     if args.build:

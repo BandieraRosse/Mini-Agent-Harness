@@ -81,6 +81,11 @@ def main(argv=None, *, release=None):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="replace")
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if sorted(arguments) == ["--verbose", "--version"]:
+        from .updates import version_details
+        print(f"MiniAgent {__version__}")
+        print(version_details())
+        return 0
     if arguments[:1] == ["skill"] and len(arguments) > 1:
         from .skill_admin import main as skill_main
         return skill_main(arguments[1:])

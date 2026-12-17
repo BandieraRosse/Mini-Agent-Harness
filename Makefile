@@ -33,3 +33,8 @@ complexity:
 coverage:
 	$(DEV_PYTHON) -m coverage run -m unittest discover -s tests -q
 	$(DEV_PYTHON) -m coverage report
+
+.PHONY: release rollback
+export VERSION
+release rollback:
+	$(PYTHON) -m scripts.release $@

@@ -8,7 +8,7 @@ from miniagent import updates
 
 
 class StartupUpdateTests(unittest.TestCase):
-    def test_same_version_build_can_be_skipped_or_installed(self):
+    def test_only_newer_versions_can_be_skipped_or_installed(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             release = root / 'releases' / 'installed'
@@ -27,6 +27,8 @@ class StartupUpdateTests(unittest.TestCase):
                 installer.download.assert_called_once_with(updates.UPDATE_SOURCE + '/manifest.json', 16_384,
                                                            timeout=2, direct=True, quiet=True)
                 installer.install.assert_not_called()
+                ui.choose.assert_not_called()
+                manifest['version'] = '999.0.0'
                 ui.choose.return_value = 'skip'
                 self.assertFalse(updates.check_for_update(ui))
                 ui.choose.reset_mock()

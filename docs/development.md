@@ -22,6 +22,10 @@ python -m miniagent --help
 3. 行为变化补充或调整相关测试，尤其注意工具调用结果配对、审批、密钥脱敏、编辑冲突和恢复不重放。
 4. 更新对应文档，运行与改动相关的检查，交付时说明实际结果及未验证范围。
 
+## 发布
+
+日常调试用 `make` 或 `python -m miniagent`。临时分支合入 main 后再发布。开发包用 `python3 scripts/build_release.py` 生成到 `dist/preview/`。正式发布和回滚只使用[分发指南](distribution.md#4-发布更新)中的 Make 目标。不要用开发包替换服务器的已安装命令。
+
 ## 验证
 
 可先运行相关模块，例如修改会话逻辑时：

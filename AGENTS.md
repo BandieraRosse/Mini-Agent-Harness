@@ -37,6 +37,11 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 - 开发质量检查见 [开发指南](docs/development.md#质量检查)。运行 `make check`，新增或变差的复杂度超标项应先按职责重构，必要例外交代原因并审查基线差异。
 - 根据改动运行相关测试。完整回归使用 `python -m unittest discover -s tests -q`，需要查看每项测试名称时使用 `-v`。提交前检查 `git diff --check`。
 
+## 正式发布
+
+- 主仓库只从干净的 `main` 执行 `make release VERSION=x.y.z`，服务器也从正式源安装。一个版本对应一个提交和一个 SHA-256。开发包仅用于预览，禁止手动覆盖 `dist/releases/`。
+- 先同步版本号和 CHANGELOG，提交后按 [分发指南](docs/distribution.md#4-发布更新) 发布并核对标签。已发布版本有变动时递增版本号。回滚用 `make rollback VERSION=x.y.z`。
+
 ## Windows / PowerShell 文本编辑
 
 - 本仓库主要在原生 Windows / PowerShell 下开发，以下约定供 Codex 等开发 Agent 遵循。源码、Markdown、JSON、TOML 等文本按 UTF-8 处理，不依赖 Windows PowerShell 5.1 的默认编码。
