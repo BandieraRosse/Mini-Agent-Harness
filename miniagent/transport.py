@@ -42,8 +42,9 @@ class APIError(RuntimeError):
     """A safe, user-facing API failure. Never attach an unredacted HTTP exception."""
 
     def __init__(self, message: str, status: int | None = None, retryable: bool = False,
-                 request_id: str | None = None):
+                 request_id: str | None = None, *, provider_error=False):
         super().__init__(message)
+        self.provider_error = provider_error
         self.status = status
         self.retryable = retryable
         self.request_id = request_id

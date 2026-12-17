@@ -48,7 +48,64 @@ def payload(config, messages, tools, stream):
         payload["tool_choice"] = "auto"
     return payload
 
+
+def _empty_trailer(choice, finish):
+    """Some gateways emit a final null-filled choice before [DONE]."""
+    if choice.keys() - {"index", "delta", "finish_reason", "native_finish_reason", "logprobs"}:
+        return False
+    if choice.get("finish_reason") not in (None, finish) or choice.get("logprobs") is not None:
+        return False
+    for key, value in choice["delta"].items():
+        if key in ("role", "tool_calls"):
+            if value is not None:
+                return False
+        elif key not in ("content", "reasoning_content", "reasoning_summary", "refusal") or value not in (None, ""):
+            return False
+    return True
+
+
+def _safe_reason(value):
+    known = (None, "", "stop", "STOP", "tool_calls", "length", "max_tokens", "content_filter")
+    return value if value in known else "unknown"
+
+
+def _event_shape(event, chunk):
+    choices = chunk.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    choice = choice if isinstance(choice, dict) else {}
+    delta = choice.get("delta")
+    delta = delta if isinstance(delta, dict) else {}
+    known = ("role", "content", "reasoning_content", "reasoning_summary", "refusal", "tool_calls")
+
+    def chars(key):
+        return len(delta[key]) if isinstance(delta.get(key), str) else 0
+
+    calls = delta.get("tool_calls")
+    index = choice.get("index")
+    return {
+        "index": index if type(index) is int and 0 <= index < 128 else None,
+        "bytes": len(event.encode("utf-8")), "choices": len(choices) if isinstance(choices, list) else None,
+        "fields": [key for key in known if key in delta], "field_count": len(delta),
+        "finish": _safe_reason(choice.get("finish_reason")), "native": _safe_reason(choice.get("native_finish_reason")),
+        "content_chars": chars("content"), "reasoning_chars": chars("reasoning_content") + chars("reasoning_summary"),
+        "tool_calls": len(calls) if isinstance(calls, list) else 0,
+        "usage": isinstance(chunk.get("usage"), dict), "error": bool(chunk.get("error")),
+    }
+
+
 def stream(client, response, callbacks, progress, phase_fields):
+    trace = {"event_count": 0, "received_done": False}
+    if phase_fields is not None:
+        trace["recent"] = []
+    try:
+        return _assemble(client, response, callbacks, progress, phase_fields, trace)
+    except APIError as error:
+        trace["generated"] = progress["generated"]
+        error.stream = trace
+        raise
+
+
+def _assemble(client, response, callbacks, progress, phase_fields, trace):
     on_text, on_tool = callbacks.text, callbacks.tool
     on_summary, on_thinking, on_reasoning = callbacks.summary, callbacks.thinking, callbacks.reasoning
     content: list[str] = []
@@ -80,8 +137,11 @@ def stream(client, response, callbacks, progress, phase_fields):
             raise APIError("API stream contains invalid JSON") from None
         if not isinstance(chunk, dict):
             raise APIError("API stream contains an invalid event")
+        if "recent" in trace:
+            trace["recent"].append(_event_shape(event, chunk))
+            del trace["recent"][:-5]
         if chunk.get("error"):
-            raise APIError(client._error_body(event.encode("utf-8")))
+            raise APIError(client._error_body(event.encode("utf-8")), provider_error=True)
         if isinstance(chunk.get("usage"), dict):
             usage = chunk["usage"]
         choices = chunk.get("choices")
@@ -93,12 +153,14 @@ def stream(client, response, callbacks, progress, phase_fields):
 
     def parse_choice(choice):
         nonlocal phase, end_turn
-        if not isinstance(choice, dict) or choice.get("index", 0) != 0:
+        if not isinstance(choice, dict) or type(choice.get("index", 0)) is not int or choice.get("index", 0) != 0:
             raise APIError("API stream contains an unexpected choice index")
         delta = choice.get("delta")
         if not isinstance(delta, dict):
             raise APIError("API stream contains an invalid delta")
-        if finish is not None:
+        if finish is not None and not _empty_trailer(choice, finish):
+            trace["trailing_choice"] = {"delta_fields": len(delta), "has_tool_calls": "tool_calls" in delta,
+                                        "conflicting_finish": choice.get("finish_reason") not in (None, finish)}
             raise APIError("API stream continued after its finish reason")
         if delta.get("role") not in (None, "assistant"):
             raise APIError("API stream contains an unexpected role")
@@ -192,13 +254,17 @@ def stream(client, response, callbacks, progress, phase_fields):
     for event in events():
         client.check_cancelled()
         if event == "[DONE]":
+            trace["received_done"] = True
             break
+        trace["event_count"] += 1
         for choice in parse_event(event):
             delta = parse_choice(choice)
             append_text(delta)
             append_tools(delta)
+            trace["tool_calls"] = len(calls)
             if choice.get("finish_reason") is not None:
                 finish = choice["finish_reason"]
+                trace["finish_reason"] = _safe_reason(finish)
             if choice.get("native_finish_reason") is not None:
                 if native_finish is not None and native_finish != choice["native_finish_reason"]:
                     raise APIError("API stream changed native finish reason")

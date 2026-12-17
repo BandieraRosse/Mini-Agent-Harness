@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import tempfile
 import unittest
@@ -7,7 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from miniagent.api import APIError
+from miniagent.api import APIError, ChatClient
+from miniagent.config import Config
 from miniagent.budget import estimate_tokens
 from miniagent.core import Agent
 from miniagent.security import Redactor
@@ -230,11 +232,64 @@ class AgentTests(StorageCase):
         self.assertLess(names.index('discard_tool_stream'), names.index('end_stream'))
         self.assertEqual(self.session.data['status'], 'interrupted')
 
+    def test_initial_model_failure_is_saved_and_cleared_on_success(self):
+        for kind in (ValueError, OSError, APIError):
+            with self.subTest(kind=kind), self.assertRaises(kind):
+                self.agent(kind('bad test-secret-key')).run('work')
+            data = read_checkpoint(self.session.path)
+            self.assertEqual(data['status'], 'interrupted')
+            failure = data['last_failure']
+            self.assertEqual(failure['stage'], 'model_request')
+            self.assertEqual(failure['error_type'], kind.__name__)
+            self.assertEqual((failure['provider'], failure['model']), ('deepseek', 'fake-model'))
+            self.assertNotIn('test-secret-key', failure['error'])
+        self.agent(completion()).run('next')
+        self.assertNotIn('last_failure', read_checkpoint(self.session.path))
+
+    def test_stream_error_diagnostics_omit_provider_body_and_limit_events(self):
+        raw = (b'data: {"choices":[{"delta":{"content":"private","private-key":"private"}}]}\n\n' * 7
+               + b'data: {"error":{"message":"private test-secret-key"}}\n\n')
+        for enabled in (False, True):
+            agent = self.agent(phase_diagnostics=enabled)
+            client = ChatClient(Config(model='deepseek-chat', max_retries=0), 'test-secret-key')
+            response = io.BytesIO(raw)
+            response.headers = {'x-request-id': 'req-123'}
+            response.status = 200
+            client._opener = Mock(open=Mock(return_value=response))
+            agent.client = client
+            with self.assertRaises(APIError):
+                agent.run('work')
+            data = read_checkpoint(self.session.path)
+            failure = data['last_failure']
+            self.assertNotIn('private', json.dumps(failure))
+            self.assertNotIn('test-secret-key', json.dumps(failure))
+            self.assertEqual((failure['http_status'], failure['request_id']), (200, 'req-123'))
+            self.assertEqual(failure['stream']['event_count'], 8)
+            self.assertFalse(failure['stream']['received_done'])
+            self.assertEqual(len(failure['stream'].get('recent', [])), 5 if enabled else 0)
+            self.tools.execute.assert_not_called()
+
+    def test_tool_finish_with_null_trailer_executes_once(self):
+        agent = self.agent()
+        client = ChatClient(Config(model='deepseek-chat', max_retries=0), 'test-secret-key')
+        def event(delta, finish=None):
+            return ('data: ' + json.dumps({'choices': [{'delta': delta, 'finish_reason': finish}]}) + '\n\n').encode()
+        done = b'data: [DONE]\n\n'
+        first = (event({'tool_calls': [dict(call('once'), index=0)]}, 'tool_calls')
+                 + event({}, 'tool_calls') + event({'tool_calls': None, 'role': None}) + done)
+        second = event({'content': '[final_answer]\ndone'}, 'stop') + done
+        client._opener = Mock(open=Mock(side_effect=[io.BytesIO(first), io.BytesIO(second)]))
+        agent.client = client
+        self.assertTrue(agent.run('work'))
+        self.tools.execute.assert_called_once()
+        self.assertEqual([m['role'] for m in self.session.messages], ['user', 'assistant', 'tool', 'assistant'])
+
     def test_interrupted_request_still_gets_work_summary(self):
         agent = self.agent(KeyboardInterrupt())
         with self.assertRaises(KeyboardInterrupt):
             agent.run('work')
         self.ui.work_summary.assert_called_once()
+        self.assertNotIn("last_failure", read_checkpoint(self.session.path))
 
     def test_multiple_tools_are_checkpointed_before_action_then_all_observed(self):
         ids_seen_on_disk = []

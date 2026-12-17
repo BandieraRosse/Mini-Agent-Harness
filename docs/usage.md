@@ -66,7 +66,9 @@ miniagent --no-save --plain
 
 官方 DeepSeek 地址上的 `deepseek-flash` 和 `deepseek-v4-pro` 默认使用 Responses。现有 API key 可以直接使用。可通过 `--base-url https://api.deepseek.com/chat/completions` 显式选择 Chat Completions。自定义 DeepSeek 网关及其他模型继续使用 Chat Completions。 [DeepSeek Responses 指南](https://api-docs.deepseek.com/guides/responses_api/)
 
-排查模型是否提供阶段信号时，可运行 `miniagent --provider openai --model gpt-6.2-sol --phase-diagnostics`。该选项默认关闭；启用后，终端在收到无阶段正文时显示诊断，包括接口类型、结束原因、常见位置是否出现阶段字段，以及正文标记是否被采纳。诊断不显示字段原值、正文、请求头或密钥，也不写入会话文件。它只反映客户端看到的响应，不能单独判断是模型还是网关漏发。
+排查模型是否提供阶段信号时，可运行 `miniagent --provider openai --model gpt-6.2-sol --phase-diagnostics`。该选项默认关闭；启用后，终端在收到无阶段正文时显示诊断，包括接口类型、结束原因、常见位置是否出现阶段字段，以及正文标记是否被采纳。成功回复的阶段诊断不写入会话文件。它只反映客户端看到的响应，不能单独判断是模型还是网关漏发。
+
+Chat Completions 流解析失败时，会话 `last_failure.stream` 记录事件计数、生成状态、是否读到 [DONE] 等信息。启用 `--phase-diagnostics` 后还保存最近五个 JSON 事件的结构摘要，包括已知字段名、文本长度、工具数量、结束原因及用量标记。摘要不记录正文、工具参数、未知字段名或请求头。
 
 提供 `deepseek` 和 `openai` 两种来源，后者使用 OpenAI 兼容接口及服务 API key。默认模型分别为 `deepseek-flash` 和 `gpt-6-astra`。`login`、`logout`、`login-status` 和 `--account` 已移除。
 

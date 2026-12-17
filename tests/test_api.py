@@ -142,6 +142,58 @@ class APITests(unittest.TestCase):
             'index': 0, 'delta': delta, 'finish_reason': finish, **choice_fields,
         }]}) + '\n\n').encode()
 
+    def test_chat_empty_trailers_preserve_text_and_usage(self):
+        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        finish = self.stream_chunk({'content': 'hello'}, 'stop', native_finish_reason='stop')
+        nulls = dict(role=None, content=None, reasoning_content=None, tool_calls=None)
+        for trailer in (self.stream_chunk(nulls, native_finish_reason=None), self.stream_chunk({}),
+                        self.stream_chunk({'content': None}, logprobs=None),
+                        self.stream_chunk(dict(content='', reasoning_summary='', refusal=None)),
+                        self.stream_chunk({}, 'stop', native_finish_reason='stop')):
+            for before in (True, False):
+                usage = b'data: {"choices":[],"usage":{"total_tokens":25}}\n\n'
+                raw = finish + (usage + trailer if before else trailer + usage) + b'data: [DONE]\n\n'
+                with self.subTest(trailer=trailer, before=before), patch.object(
+                        client._opener, 'open', return_value=io.BytesIO(raw)):
+                    text = []
+                    result = client.complete([], on_text=text.append)
+                    self.assertEqual(text, ['hello'])
+                    self.assertEqual(result['choices'][0]['message']['content'], 'hello')
+                    self.assertEqual(result['usage']['total_tokens'], 25)
+
+    def test_chat_duplicate_finish_with_usage_and_tool_validation(self):
+        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        call = {'index': 0, 'id': 'one', 'type': 'function', 'function': {'name': 'example', 'arguments': '{}'}}
+        trailer = (b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],'
+                   b'"usage":{"total_tokens":25}}\n\ndata: [DONE]\n\n')
+        for calls in ([call], [dict(call, id='')], [call, dict(call, index=1)]):
+            raw = self.stream_chunk({'tool_calls': calls}, 'tool_calls') + trailer
+            with self.subTest(calls=calls), patch.object(client._opener, 'open', return_value=io.BytesIO(raw)):
+                if calls == [call]:
+                    result = client.complete([])
+                    self.assertEqual(result['usage']['total_tokens'], 25)
+                    self.assertEqual(len(result['choices'][0]['message']['tool_calls']), 1)
+                else:
+                    with self.assertRaisesRegex(APIError, 'incomplete or duplicate'):
+                        client.complete([])
+
+    def test_chat_trailers_fail_closed(self):
+        client = ChatClient(Config(provider='openai'), 'secret-token')
+        finish = self.stream_chunk({'content': 'private'}, 'stop', native_finish_reason='stop')
+        chunk = self.stream_chunk
+        bad = [chunk({key: 'private'}) for key in (
+            'content', 'reasoning_content', 'reasoning_summary', 'refusal', 'thought_signature', 'role')]
+        bad.extend([chunk({'tool_calls': [{'index': 0}]}), chunk({'tool_calls': []}),
+                    chunk({}, 'tool_calls'), chunk({}, ''), chunk({}, native_finish_reason='other'),
+                    chunk({}, extra=None), chunk({}, logprobs={}), chunk(None), chunk({}, index=1),
+                    b'data: {"error":{"message":"gateway"}}\n\n'])
+        for tail in [item + b'data: [DONE]\n\n' for item in bad] + [chunk({})]:
+            with self.subTest(tail=tail), patch.object(client._opener, 'open',
+                    return_value=io.BytesIO(finish + tail)) as opened:
+                with self.assertRaises(APIError):
+                    client.complete([])
+                opened.assert_called_once()
+
     def test_chat_phase_diagnostic_reports_wire_locations_without_using_ignored_fields(self):
         client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
         text = 'Private body with an inline [final_answer] marker'

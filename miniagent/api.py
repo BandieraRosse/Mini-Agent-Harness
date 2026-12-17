@@ -91,7 +91,7 @@ class ChatClient(Transport):
         except (ValueError, UnicodeError):
             raise APIError("API response is not valid JSON") from None
         if isinstance(result, dict) and result.get("error"):
-            raise APIError(self._error_body(raw))
+            raise APIError(self._error_body(raw), provider_error=True)
         if self.config.uses_responses:
             result = self._responses_completion(result, phase_fields, "responses/json")
         else:
@@ -104,6 +104,26 @@ class ChatClient(Transport):
             on_text(visible)
         self.check_cancelled()
         return result
+
+    def _http_failure(self, error):
+        retry_after = 0
+        request_id = self._response_request_id(error)
+        try:
+            detail = self._error_body(error.read(16384))
+        except (OSError, http.client.HTTPException):
+            detail = "Unable to read the provider error"
+        finally:
+            error.close()
+        failure = APIError(f"API HTTP {error.code}: {detail}", error.code,
+                           error.code in TRANSIENT_STATUSES)
+        if error.code in (429, 503) and error.headers:
+            retry_after = _retry_after(error.headers.get("Retry-After", ""))
+            if retry_after > MAX_RETRY_AFTER:
+                failure = APIError(f"{failure} (Retry-After exceeds {MAX_RETRY_AFTER}s, try later)",
+                                   error.code)
+        failure.provider_error = True
+        missing_reasoning = error.code == 400 and MISSING_REASONING.fullmatch(detail)
+        return failure, request_id, retry_after, missing_reasoning
 
     def complete(
         self,
@@ -151,7 +171,7 @@ class ChatClient(Transport):
             progress = {"generated": False}
             retry_after = 0
             missing_reasoning = False
-            request_id = None
+            request_id = status = None
             phase_fields = set() if phase_diagnostics else None
             request = urllib.request.Request(
                 self.config.endpoint,
@@ -163,33 +183,21 @@ class ChatClient(Transport):
             )
             try:
                 with self._opener.open(request, timeout=self.config.timeout) as response:
+                    status = getattr(response, "status", None)
                     request_id = self._response_request_id(response)
                     self.check_cancelled()
                     if stream:
                         return decoder.stream(self, response, callbacks, progress, phase_fields)
                     return self._read_json(response, phase_fields, progress, on_text)
             except urllib.error.HTTPError as error:
-                request_id = self._response_request_id(error)
-                try:
-                    detail = self._error_body(error.read(16384))
-                except (OSError, http.client.HTTPException):
-                    detail = "Unable to read the provider error"
-                finally:
-                    error.close()
-                failure = APIError(f"API HTTP {error.code}: {detail}", error.code,
-                                   error.code in TRANSIENT_STATUSES)
-                if error.code in (429, 503) and error.headers:
-                    retry_after = _retry_after(error.headers.get("Retry-After", ""))
-                    if retry_after > MAX_RETRY_AFTER:
-                        failure = APIError(f"{failure} (Retry-After exceeds {MAX_RETRY_AFTER}s, try later)",
-                                           error.code)
-                missing_reasoning = error.code == 400 and MISSING_REASONING.fullmatch(detail)
+                failure, request_id, retry_after, missing_reasoning = self._http_failure(error)
             except (TimeoutError, socket.timeout):
                 failure = APIError("API request timed out; try again or increase --timeout", retryable=True)
             except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
                 failure = APIError("API connection failed: " + _connection_failure(error), retryable=True)
             except APIError as error:
                 failure = error
+                failure.status = failure.status or status
             finally:
                 self._release_socket()
             self.check_cancelled()

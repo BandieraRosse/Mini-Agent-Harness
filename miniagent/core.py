@@ -7,6 +7,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from . import images
+from .sessions import now
 from .compaction import Budgets, compact_tool, CompactionError, check_view, excerpt, failure_details, failure_message
 from .compaction import history_index, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, validated
 from .compaction import compact_observation, checked_memory, timed_request, repair_keep, selection_status
@@ -513,6 +514,7 @@ class Agent:
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
         message, calls, final, ids = self._validate_reply(response["choices"][0])
+        self.session.data.pop("last_failure", None)
         display.finish_summary(message, ids)
         blockers = self._completion_blockers() if not calls else []
         if final and blockers:
@@ -568,14 +570,21 @@ class Agent:
                                  "The incomplete reply was discarded and no calls from it ran. "
                                  "Split large edits into smaller calls and keep each reply short."})
         awaiting = self.session.data['status'] == 'awaiting_model'
-        if isinstance(error, (APIError, OSError, ValueError)) and (prompt is None or awaiting or isinstance(error, OutputLimitError)):
+        if isinstance(error, KeyboardInterrupt):
+            self.session.data.pop("last_failure", None)
+        if isinstance(error, (APIError, OSError, ValueError)) and (
+                stage == "model_request" or prompt is None or awaiting or isinstance(error, OutputLimitError)):
+            detail = "Provider returned an error" if getattr(error, "provider_error", False) else str(error)
             diagnostic = self.session.redact.value({
                 'session_id': self.session.data['id'], 'stage': stage,
+                'provider': self.session.data['provider'], 'model': self.session.data['model'],
+                'error_type': type(error).__name__, 'time': now(),
                 'request_id': getattr(error, 'request_id', None), 'http_status': getattr(error, 'status', None),
-                'error': self.session.redact(' '.join(str(error).split()))[:1000],
+                'error': self.session.redact(' '.join(detail.split()))[:1000],
+                **({'transport': 'chat/sse', 'stream': error.stream} if hasattr(error, 'stream') else {}),
             })
             self.session.data['last_failure'] = diagnostic
-            self.ui.notice('续跑诊断：' + json.dumps(diagnostic, ensure_ascii=False))
+            self.ui.notice('请求诊断：' + json.dumps(diagnostic, ensure_ascii=False))
         self.session.repair('awaiting_model' if awaiting else 'interrupted')
 
     def _dispatch_calls(self, calls, usage):
