@@ -106,9 +106,10 @@ class SettingsTests(unittest.TestCase):
                 client.assert_any_call(config, "gateway-key")
                 self.assertEqual([value for value, _ in choose.call_args.args[1]], [
                     "partner-model", "gpt-6.2-astra", "gpt-6.2-sol", "gemini-4-neon-xhigh",
-                    opus, "gpt-5.6-sol", "gemini-3-flash",
+                    opus, "gpt-5.6-sol", "gemini-3-flash", config.model,
                     "__miniagent_manual_model__",
                 ])
+                self.assertEqual(choose.call_args.kwargs["default"], config.model)
                 self.assertEqual(Preferences().config().model, opus)
 
     def test_fixed_groups_and_new_ids(self):
@@ -146,6 +147,18 @@ class SettingsTests(unittest.TestCase):
             menu = model_menu(source, ["z", "a", "gpt-6.3-astra", "a"])
             self.assertEqual(list(menu), ["z", "a", "gpt-6.3-astra"])
             self.assertEqual(set(menu.values()), {""})
+
+    def test_default_model_works_in_both_menus(self):
+        config = Config(model="custom-model")
+        ui = Terminal(Redactor(), plain=True)
+        ui.tty = True
+        menu = {"first": "", config.model: ""}
+        with redirect_stdout(io.StringIO()), patch("builtins.input", return_value=""):
+            self.assertEqual(choose_model(ui, config, menu), config.model)
+        ui.editor = object()
+        with patch("miniagent.terminal_app.request_input", return_value=config.model) as picker:
+            choose_model(ui, config, menu)
+            self.assertEqual(picker.call_args.kwargs["index"], 1)
 
     def test_model_headings_are_not_choices(self):
         config = Config(provider="openai", model="claude-sonnet-5-5")

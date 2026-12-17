@@ -564,7 +564,7 @@ class TurnLifecycleTests(StorageCase):
     def test_unicode_output_reserve_is_counted_in_token_budget(self):
         from miniagent.budget import estimate_tokens
         agent = self.agent()
-        self.assertEqual(agent.input_budget, 256000 - 8192 - 4096)
+        self.assertEqual(agent.input_budget, 256000 - 32768 - 4096)
         self.assertGreater(estimate_tokens('\u4e2d' * 500), estimate_tokens('a' * 500))
 
 

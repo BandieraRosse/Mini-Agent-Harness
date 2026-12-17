@@ -133,20 +133,21 @@ class CompressionTests(StorageCase):
         self.assertEqual(events[0]["keep_duplicates"], 499)
         self.assertIn("old", events[-1])
 
-    def test_calibration_only_discounts_measured_prefix(self):
+    def test_calibration_uses_first_measurement_and_only_matching_prefix(self):
         c = self.agent.calibration
         config = self.client.config
-        messages = [dict(role="user", content="中"*10000)]
-        for _ in range(2):
-            c.observe(messages, [], config, {"prompt_tokens": 4400})
-        self.assertEqual(c.adjust(12000, messages, config), 12000)
-        c.observe(messages, [], config, {"prompt_tokens": 4400})
-        adjusted = c.adjust(12000, messages, config)
-        self.assertTrue(7000 < adjusted < 8000)
-        self.assertEqual(c.adjust(13000, messages + [{}], config), adjusted+1000)
-        self.assertEqual(c.adjust(12000, [{}], config), 12000)
+        messages = [dict(role="user", content="中"*100)]
+        schemas = [{"name": "read"}]
+        size = estimate_tokens([*messages, schemas])
+        c.observe(messages, schemas, config, {"prompt_tokens": 44})
+        self.assertEqual(c.adjust(size, messages, config, schemas), 44)
+        self.assertEqual(c.adjust(size + 100, messages + [{}], config, schemas), 144)
+        self.assertEqual(c.adjust(size, [{}], config, schemas), size)
+        self.assertEqual(c.adjust(size, messages, config, []), size)
+        c.observe(messages, schemas, config, {"input_tokens": 700})
+        self.assertEqual(c.adjust(size, messages, config, schemas), 700)
         config.model = "other"
-        self.assertEqual(c.adjust(12000, messages, config), 12000)
+        self.assertEqual(c.adjust(size, messages, config, schemas), size)
 
     def setUp(self):
         super().setUp()

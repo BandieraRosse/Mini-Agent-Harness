@@ -59,7 +59,7 @@ def model_menu(config, available=None):
 
 def choose_model(ui, config, menu):
     manual = "__miniagent_manual_model__"
-    if manual in menu:
+    if manual in menu or manual == config.model:
         manual = object()
     options, headings = [], {}
     previous = ""
@@ -69,8 +69,12 @@ def choose_model(ui, config, menu):
             previous = group
         label = name + ("  NEW" if group == NEW else "") + ("（当前）" if name == config.model else "")
         options.append((name, label))
+    if config.model not in menu:
+        if headings:
+            headings[len(options)] = "其他"
+        options.append((config.model, config.model + "（当前，列表未返回）"))
     if headings:
         headings[len(options)] = "手动选择"
     options.append((manual, "输入其他模型名称…"))
-    choice = ui.choose(f"模型 · {config.provider}", options, headings=headings)
+    choice = ui.choose(f"模型 · {config.provider}", options, headings=headings, default=config.model)
     return ui.ask("模型名称") if choice == manual else choice

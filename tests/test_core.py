@@ -135,6 +135,36 @@ class AgentTests(StorageCase):
         self.assertEqual(agent.context_usage(),
                          (estimate_tokens([*agent.request_messages(), self.tools.schemas]), 256000))
 
+    def test_context_and_request_counts_survive_resume(self):
+        from miniagent.ui import Terminal
+        reply = completion("done")
+        reply["usage"] = dict(input_tokens=800, output_tokens=90,
+                              output_tokens_details={"reasoning_tokens": 40},
+                              input_tokens_details={"cached_tokens": 500})
+        self.tools.schemas = [{"name": "read"}]
+        agent = self.agent(reply)
+        self.assertTrue(agent.run("work"))
+        self.assertEqual(agent.context_usage()[0], 850)
+        restored = Session(self.workspace, "deepseek", "fake-model", save=False).load("latest")
+        ui = Terminal(Redactor(), plain=True)
+        ui.restore(restored.messages, restored.data)
+        shown = "".join(t for _, t in ui.fragments())
+        self.assertIn("本次请求用量 · 输入 800（缓存 500） · 输出 90（推理 40）", shown)
+        resumed = Agent(agent.client, restored, self.tools, [], ui)
+        self.assertEqual(resumed.context_usage()[0], 850)
+        self.assertNotIn("message_usage", json.dumps(resumed.request_messages()))
+        restored.append({"role": "user", "content": "next"})
+        self.assertGreater(resumed.context_usage()[0], 850)
+
+    def test_output_limit_continuation_reduces_size_without_replaying_calls(self):
+        from miniagent.transport import OutputLimitError
+        agent = self.agent(completion(None, [call("one")]), OutputLimitError(), completion())
+        with self.assertRaises(OutputLimitError):
+            agent.run("work")
+        self.assertTrue(agent.run())
+        self.tools.execute.assert_called_once()
+        self.assertIn("Split large edits", agent.client.requests[-1]["messages"][-1]["content"])
+
     def test_usage_is_shown_once_after_each_reply_and_its_tool_results(self):
         response = completion('working', [call('a'), call('b')])
         response['usage'] = {'prompt_tokens': 100, 'completion_tokens': 20}

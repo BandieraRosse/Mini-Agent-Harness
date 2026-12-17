@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .transport import APIError
+from .transport import APIError, OutputLimitError
 from .messages import MARKERS, classify
 
 
@@ -41,7 +41,7 @@ def _validate_finish(choice):
         raise APIError("API returned an invalid native finish reason")
     native_reason = (native_reason or "").strip().lower()
     if reason in ("length", "max_tokens") or native_reason in ("length", "max_tokens"):
-        raise APIError("Model output reached its token limit; no tool calls were accepted")
+        raise OutputLimitError()
     if reason not in ("stop", "tool_calls") or native_reason in _NATIVE_FAILURE_REASONS:
         raise APIError("Model response did not finish successfully; no tool calls were accepted")
 

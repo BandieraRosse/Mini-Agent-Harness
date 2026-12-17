@@ -93,12 +93,14 @@ def status(app):
         ui.table([("项目", "当前设置"), ("目录", workspace), ("模型", f"{config.provider}/{config.model}"),
                   ("权限", ui.approval), ("会话", session.data["id"]), ("状态", session.data["status"]),
                   ("消息数", len(session.messages)), ("保存", "开启" if session.enabled else "关闭"),
+                  ("输出上限", f"{config.max_tokens:,} tokens"),
                   ("上下文窗口", f"{args.context_tokens:,} tokens"), ("输入预算", f"{agent.input_budget:,} {unit}")])
         ui.print(ui.statistics(include_compression=True))
         return
     ui.print(f"目录: {workspace}\n模型: {config.provider}/{config.model}\n权限: {ui.approval}\n"
              f"会话: {session.data['id']}\n状态: {session.data['status']}\n"
              f"消息数: {len(session.messages)}\n保存: {session.enabled}")
+    ui.print(f"输出上限: {config.max_tokens} tokens")
     ui.print(f"上下文窗口: {args.context_tokens} estimated tokens | 输入预算: {agent.input_budget}" +
              (' chars (legacy override)' if args.context_chars is not None else ' estimated tokens'))
     ui.print(ui.statistics(include_compression=True))

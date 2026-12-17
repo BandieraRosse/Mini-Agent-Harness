@@ -22,6 +22,14 @@ DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
 
 
 class APITests(unittest.TestCase):
+    def test_large_output_limits_on_all_protocols(self):
+        for config, key in ((Config(), "max_output_tokens"),
+                            (Config(model="deepseek-chat"), "max_tokens"),
+                            (Config(provider="openai", max_tokens=65536), "max_completion_tokens")):
+            payload = ChatClient(config, "test")._payload([{"role": "user", "content": "work"}], [], True)
+            self.assertEqual(payload[key], config.max_tokens)
+            self.assertGreaterEqual(config.max_tokens, 32768)
+
     def test_responses_ordered_preview_and_authoritative_completion(self):
         client = ChatClient(Config(max_retries=0), "test-token")
         events = [

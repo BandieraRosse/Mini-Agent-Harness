@@ -129,6 +129,18 @@ class CLITests(StorageCase):
         self.assertEqual((self.workspace / "new.txt").read_text(encoding="utf-8"), "data")
         self.assertIn("new.txt", output)
 
+    def test_resume_selects_credentials_before_request_and_honors_overrides(self):
+        saved = Session(self.workspace, "openai", "old-model")
+        saved.append({"role": "user", "content": "work"})
+        saved.close()
+        for extra, model in (([], "old-model"), (["--model", "override"], "override")):
+            with patch("miniagent.cli.load_api_key", return_value="key") as load, \
+                    redirect_stdout(io.StringIO()), patch("sys.stdin", io.StringIO("/exit\n")):
+                self.assertEqual(main(["-C", str(self.workspace), "--plain", "--resume", "latest",
+                                       "--no-save", "--max-output-tokens", "65536", *extra]), 0)
+            config = load.call_args.args[0]
+            self.assertEqual((config.provider, config.model, config.max_tokens), ("openai", model, 65536))
+
     def test_resume_repairs_pending_call_and_waits_for_new_prompt(self):
         saved = Session(self.workspace, "deepseek", "fake-model")
         saved.append({"role": "user", "content": "old work"})

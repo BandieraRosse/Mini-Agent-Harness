@@ -169,13 +169,14 @@ class CLIInteractionTests(StorageCase):
                 self.assertTrue(any("system:skill-creator" in m["content"] for m in requests[0]["messages"] if m["role"] == "system"))
 
     def test_resume_latest_resolves_saved_session_before_saving_current(self):
-        saved = Session(self.workspace, "deepseek", "model-before")
+        saved = Session(self.workspace, "deepseek", "session-model")
         saved.append({"role": "user", "content": "older task to resume"})
         saved.append({"role": "assistant", "content": "older answer"})
         saved.close()
         status, output, requests, _ = self.invoke("/resume latest\ncontinue older work\n/quit\n", [completion()])
         self.assertEqual(status, 0)
         self.assertIn(f"已恢复 {saved.data['id']}", output)
+        self.assertEqual(requests[0]["model"], "session-model")
         self.assertEqual([item["content"] for item in requests[0]["messages"] if item["role"] != "system"],
                          ["older task to resume", "older answer", "continue older work"])
 

@@ -145,7 +145,7 @@ class ImageTests(StorageCase):
 
     def test_cli_attaches_clears_and_restores(self):
         (self.root / "a b.png").write_bytes(png())
-        options = ["--model", "deepseek-flash"]
+        options = ["--provider", "deepseek", "--model", "deepseek-flash"]
         invoke = test_cli_interaction.CLIInteractionTests.invoke
         self.workspace = self.root
         with patch("miniagent.commands.capture", return_value=png()):

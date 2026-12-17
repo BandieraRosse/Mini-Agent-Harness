@@ -50,6 +50,17 @@ class SessionTests(StorageCase):
         self.assertEqual(totals["compression"]["prompt"], 100)
         self.assertTrue(totals["cached_missing"])
 
+    def test_per_message_usage_journal_and_validation(self):
+        self.session.append({"role": "user", "content": "work"})
+        counts = dict(prompt=10, completion=2, cached=0, reasoning=None)
+        self.session.append({"role": "assistant", "content": "done"}, counts=counts)
+        restored = self.reopen()
+        self.assertEqual(restored.data["message_usage"], {"1": counts})
+        restored.data["message_usage"]["1"]["prompt"] = -1
+        restored.save()
+        with self.assertRaisesRegex(ValueError, "message usage"):
+            Session(self.workspace, "deepseek", "test", save=False).load("latest")
+
     def test_old_session_marks_historical_usage_unknown(self):
         del self.session.data["usage"]
         self.session.append({"role": "user", "content": "old"})

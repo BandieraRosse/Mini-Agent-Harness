@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import __version__
 from .api import APIError, ChatClient
-from .config import PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
+from .config import DEFAULT_OUTPUT_TOKENS, PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
 from .model_menu import choose_model, model_menu
 from .settings import select_source, credentials, DisconnectedClient
 from .context import fixed_messages
@@ -59,6 +59,8 @@ def parser(*, web=False):
     result.add_argument("--base-url", help=f"Model API base URL (OpenAI-compatible default: {PROVIDERS['openai'][0]})")
     result.add_argument("--timeout", type=positive_int, default=120, help="HTTP timeout in seconds")
     result.add_argument("--max-rounds", type=positive_int, default=40)
+    result.add_argument("--max-output-tokens", type=positive_int,
+                        help="Output limit per request (default up to 32768, capped at half the context by default)")
     result.add_argument("--context-tokens", type=positive_int, default=CONTEXT_TOKENS, help="Context window in estimated tokens, default 256000")
     result.add_argument("--context-chars", type=positive_int, default=None, help="Legacy character-budget override; prefer --context-tokens")
     permissions = result.add_mutually_exclusive_group()
@@ -113,6 +115,10 @@ def parse_options(arguments, argparser=None):
         argparser.error("--context-chars must be at least 16000")
     if args.context_tokens < 16_384:
         argparser.error("--context-tokens must be at least 16384")
+    if args.max_output_tokens is None:
+        args.max_output_tokens = min(DEFAULT_OUTPUT_TOKENS, args.context_tokens // 2)
+    if args.max_output_tokens + 4096 >= args.context_tokens:
+        argparser.error("--max-output-tokens must leave room for input and 4096 reserved tokens")
     workspace = args.workspace.resolve()
     if not workspace.is_dir():
         argparser.error("workspace must be an existing directory")
@@ -160,6 +166,7 @@ class Application:
         args.search = self.preferences.search_enabled(args.search)
         self.config = self.preferences.config(provider=args.provider, model=args.model,
                                               base_url=args.base_url, timeout=args.timeout)
+        self.config = replace(self.config, max_tokens=args.max_output_tokens)
         self.session = Session(self.workspace, self.config.provider, self.config.model, save=not args.no_save)
 
     def start_terminal(self):
@@ -172,7 +179,7 @@ class Application:
             from .updates import check_for_update
             if check_for_update(ui):
                 return 0
-        selected = self.initial_source() if interactive else None
+        selected = self.initial_source() if interactive and not args.resume else None
         self.initialize(interactive)
         commands.search(self, "")
         if selected:
@@ -204,7 +211,7 @@ class Application:
         selected = select_source(self.ui, self.preferences, self.config)
         if selected:
             self.preferences.save(selected)
-            self.config = selected
+            self.config = replace(selected, max_tokens=args.max_output_tokens)
             self.session.data.update(provider=selected.provider, model=selected.model)
             self.update_header()
         return selected
@@ -221,6 +228,9 @@ class Application:
             self.exa_key = None
             ui.notice("无法读取 Exa 密钥，请检查 EXA_API_KEY 或在 /settings 重新设置。")
         self.redact = ui.redact = self.session.redact = Redactor(self.exa_key)
+        self.saved_only = saved_only
+        if args.resume:
+            self.load(args.resume, initial=True)
         if saved_only:
             self.key = load_saved_api_key(self.config, self.workspace, import_legacy=False)
             self.connected = self.key is not None
@@ -234,9 +244,9 @@ class Application:
             ui.completer.skill_choices = self.skills.list
             ui.completer.choices["model"] = lambda: self.known_models
             ui.completer.choices["resume"] = lambda: ["latest", *[item["id"] for item in self.session.list_saved()[:30]]]
-        if args.resume:
-            self.load(args.resume, initial=True)
         self.bind_agent()
+        if args.resume:
+            self._show_restored(initial=True)
 
     def bind_agent(self):
         args, ui = self.args, self.ui
@@ -258,12 +268,41 @@ class Application:
         ui.turn_usage_provider = lambda: self.session.data.get("turn_usage", {}).get(
             str((self.session.data.get("active_turn") or {}).get("start")))
 
+    def _session_config(self, initial):
+        data, args = self.session.data, self.args
+        provider = data.get("provider")
+        if provider == "custom":
+            provider = "openai"
+        if not isinstance(provider, str) or provider not in PROVIDERS:
+            return self.config
+        if initial and args.provider and args.provider != provider:
+            return self.config
+        model = args.model if initial and args.model else data.get("model")
+        if not isinstance(model, str) or not model or any(c.isspace() for c in model):
+            return self.config
+        if provider == self.config.provider:
+            return replace(self.config, model=model)
+        config = self.preferences.config(provider=provider, model=model, timeout=args.timeout,
+                                         base_url=args.base_url if initial else None)
+        return replace(config, max_tokens=args.max_output_tokens)
+
     def load(self, name, *, initial=False):
         self.session.load(name, save_current=not initial)
+        config = self._session_config(initial)
+        if config.provider != self.config.provider:
+            self.key, self.connected = None, False
+        self.config = config
+        self.update_header()
         self.session.data.update(provider=self.config.provider, model=self.config.model)
         self.session.save()
         if not initial:
+            self.known_models = model_menu(config)
             self.bind_agent()
+            if self.saved_only and not self.connected:
+                self.connect(saved_only=True)
+            self._show_restored(initial=False)
+
+    def _show_restored(self, *, initial):
         self.ui.restore(self.session.messages, self.session.data)
         note = "后台任务不跨进程恢复。" if initial else "等待新指令，不自动执行历史操作。"
         self.ui.notice(f"已恢复 {self.session.data['id']}；{note}")
@@ -272,7 +311,7 @@ class Application:
         self.session.save()
         self.session.close()
         if provider:
-            self.config, self.key, self.connected = provider, None, False
+            self.config, self.key, self.connected = replace(provider, max_tokens=self.args.max_output_tokens), None, False
             self.known_models = model_menu(provider)
             self.update_header()
         self.session = Session(self.workspace, self.config.provider, self.config.model,
@@ -291,7 +330,7 @@ class Application:
         if self.connected and not edit:
             return
         if saved_only:
-            key = load_saved_api_key(self.config, self.workspace)
+            key = load_saved_api_key(self.config, self.workspace, import_legacy=not self.saved_only)
             if key is None:
                 return
             self.redact.add(key)

@@ -10,7 +10,7 @@ from time import monotonic
 
 from . import __version__
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
-from .compact_display import restore_reports, usage_line
+from .compact_display import restore_reports, count_line
 from .input import SlashCompleter, help_text
 from .transcript import SummaryRecord, TextRecord, Transcript
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
@@ -551,7 +551,7 @@ class Terminal(Transcript):
             note = ' · 未收到公开摘要' if counts['reasoning'] and not self._had_summary else ''
             self._had_summary = False
             label = '压缩请求用量' if compact else '本次请求用量'
-            text = f'  {label} · {usage_line(usage)}{note}\n\n'
+            text = f'  {label} · {count_line(counts)}{note}\n\n'
             self._append(TextRecord(text, 'notice' if compact else 'usage'))
         if self.editor is None:
             self._write([('class:notice', text)])
@@ -741,35 +741,47 @@ class Terminal(Transcript):
             records[call['id']] = record
             self.events.append(record)
 
+    def _restore_reply(self, message, records, counts):
+        self._group += 1
+        deepseek = message.get('deepseek_thinking') is True
+        summary = message.get('reasoning_content' if deepseek else 'reasoning_summary')
+        if isinstance(summary, str) and summary.strip():
+            record = SummaryRecord(self._safe(summary), deepseek=deepseek)
+            record.elapsed = message.get('summary_seconds')
+            self.events.append(record)
+        if message.get('completion_deferred'):
+            self.events.append(TextRecord('必需任务结果未齐，曾暂缓最终答复。\n', 'notice'))
+        elif message.get('phase_confirmation'):
+            self.events.append(TextRecord(PHASE_CONFIRMED_NOTICE + '\n', 'notice'))
+        elif message.get('content'):
+            body = self._safe(message['content'])
+            self.events.append(TextRecord(body + '\n\n', markdown=True, body_tokens=estimate_tokens(body),
+                                          elapsed=message.get('reply_seconds')))
+        if message.get('phase_missing'):
+            self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
+        self._restore_calls(message, records)
+        if counts:
+            note = ' · 未收到公开摘要' if counts['reasoning'] and not summary else ''
+            self.events.append(TextRecord(f'  本次请求用量 · {count_line(counts)}{note}\n\n', 'usage'))
+
     def restore(self, messages, session_data=None):
         self.clear_history()
         records = {}
-        reports = restore_reports(session_data or {}, self._safe)
+        data = session_data or {}
+        reports = restore_reports(data, self._safe)
+        usage = data.get("message_usage", {})
         for pos, message in enumerate(messages):
             self.events.extend(reports.get(pos, ()))
             role = message.get('role')
             if role == 'user':
                 body = self._safe(message['content'])
                 self.events.append(TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body)))
+                if row := data.get("turn_usage", {}).get(str(pos)):
+                    totals = {k: row.get(k) if not row.get(k + "_missing") else None
+                              for k in ("prompt", "completion", "cached", "reasoning")}
+                    self.events.append(TextRecord(f'  本轮合计 · {count_line(totals)}\n\n', 'usage'))
             elif role == 'assistant':
-                self._group += 1
-                deepseek = message.get('deepseek_thinking') is True
-                summary = message.get('reasoning_content' if deepseek else 'reasoning_summary')
-                if isinstance(summary, str) and summary.strip():
-                    record = SummaryRecord(self._safe(summary), deepseek=deepseek)
-                    record.elapsed = message.get('summary_seconds')
-                    self.events.append(record)
-                if message.get('completion_deferred'):
-                    self.events.append(TextRecord('必需任务结果未齐，曾暂缓最终答复。\n', 'notice'))
-                elif message.get('phase_confirmation'):
-                    self.events.append(TextRecord(PHASE_CONFIRMED_NOTICE + '\n', 'notice'))
-                elif message.get('content'):
-                    body = self._safe(message['content'])
-                    self.events.append(TextRecord(body + '\n\n', markdown=True, body_tokens=estimate_tokens(body),
-                                                  elapsed=message.get('reply_seconds')))
-                if message.get('phase_missing'):
-                    self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
-                self._restore_calls(message, records)
+                self._restore_reply(message, records, usage.get(str(pos)))
             elif role == 'tool' and message.get('tool_call_id') in records:
                 try:
                     result = json.loads(message['content'])
@@ -780,6 +792,8 @@ class Terminal(Transcript):
                 self._store_tool_result(records[message['tool_call_id']], result, message['content'])
         self.events.extend(reports.get(len(messages), ()))
         self._changed()
+        if self.tty and self.editor is None:
+            self._write(self.fragments())
 
     def menu_fragments(self, request):
         rows = []
@@ -791,25 +805,32 @@ class Terminal(Transcript):
             rows.append(('', prefix + label + end))
         return rows
 
-    def choose(self, title, options, *, headings=None):
+    def _choose_plain(self, title, options, headings, selected, default):
+        self.print(title)
+        for index, (_, label) in enumerate(options):
+            if index in headings:
+                self._write([('class:notice', headings[index] + '\n')])
+            self._write([('', f'  {index + 1}. {label}\n')])
+        if not self.tty:
+            return None
+        hint = '留空取消' if selected is None else f'默认 {selected + 1}，输入 0 取消'
+        answer = input(f'编号（{hint}） › ').strip()
+        if not answer:
+            return default if selected is not None else None
+        if answer == "0" and selected is not None:
+            return None
+        if answer.isdecimal() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1][0]
+        raise ValueError('请输入菜单中的编号')
+
+    def choose(self, title, options, *, headings=None, default=None):
         """Small no-side-effect picker; values are explicit choices, Escape cancels."""
         if not options:
             return None
+        selected = next((i for i, (value, _) in enumerate(options) if value == default), None)
         headings = {i: self._safe(f'── {text} ──') for i, text in (headings or {}).items()}
         if self.editor is None:
-            self.print(title)
-            for index, (_, label) in enumerate(options):
-                if index in headings:
-                    self._write([('class:notice', headings[index] + '\n')])
-                self._write([('', f'  {index + 1}. {label}\n')])
-            if not self.tty:
-                return None
-            answer = input('编号（留空取消） › ').strip()
-            if not answer:
-                return None
-            if answer.isdecimal() and 1 <= int(answer) <= len(options):
-                return options[int(answer) - 1][0]
-            raise ValueError('请输入菜单中的编号')
+            return self._choose_plain(title, options, headings, selected, default)
         from .terminal_app import request_input
         options = [(value, self._safe(label)) for value, label in options]
         lines = []
@@ -818,7 +839,7 @@ class Terminal(Transcript):
             offset += i in headings
             lines.append(i + offset)
         return request_input(self, STYLES if self.color else {}, 'choose',
-                             title, options=options, index=0, headings=headings, lines=lines)
+                             title, options=options, index=selected or 0, headings=headings, lines=lines)
 
     def ask(self, label, *, secret=False):
         # Configuration values never enter conversation or input history.

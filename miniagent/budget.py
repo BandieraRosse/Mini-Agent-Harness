@@ -231,43 +231,58 @@ def tool_statistics(messages):
     return calls
 
 
+def model_history(messages, preview_count=0, limit=None):
+    names = {}
+    for index, item in enumerate(messages):
+        if item["role"] != "tool":
+            names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
+            private = {"reasoning_summary", "summary_seconds", "reply_seconds", "deepseek_thinking", "images", "input_images"}
+            yield {k: v for k, v in item.items() if k not in private}
+        else:
+            name = names.get(item["tool_call_id"])
+            projected = model_observation(item, name)
+            cap = limit
+            if index < preview_count:
+                old_limit = 600 if name == "poll_command" else 2000
+                cap = old_limit if cap is None else min(cap, old_limit)
+            yield preview_result(projected, cap) if cap is not None else projected
+
+
 class PromptCalibration:
-    """Adjust only an unchanged text prefix measured by this client's last request."""
-    def __init__(self):
-        self.samples = 0
+    """Reuse a measured input and its reply only while the replay prefix matches."""
+    def __init__(self, measurement=None):
+        self.measurement = measurement if isinstance(measurement, dict) else {}
 
     @staticmethod
-    def _key(config):
-        return tuple(getattr(config, k, None) for k in ("provider", "base_url", "model", "uses_responses"))
-
-    @staticmethod
-    def _digest(messages):
+    def _digest(messages, schemas, config):
         import hashlib
-        return hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode()).digest()
+        key = [getattr(config, k, None) for k in ("provider", "base_url", "model", "uses_responses")]
+        return hashlib.sha256(json.dumps([key, messages, schemas], ensure_ascii=False).encode()).hexdigest()
 
-    def observe(self, messages, schemas, config, usage):
-        actual = usage_counts(usage)["prompt"]
+    def observe(self, messages, schemas, config, usage, reply=None):
+        counts = usage_counts(usage)
+        actual = counts["prompt"]
         if not actual:
             return
-        total = request_size(messages, schemas, config)
-        if total < 4096:
-            return
-        ratio = actual / total
-        if self.samples and self.key == self._key(config):
-            self.ema = 0.8 * self.ema + 0.2 * ratio
-        else:
-            self.samples, self.ema = 0, ratio
-        self.samples += 1
-        self.key = self._key(config)
-        self.count, self.digest = len(messages), self._digest(messages)
-        self.prefix = request_size(messages, [], config)
-        # Charge the entire previous prompt (including tools) against the prefix.
-        self.measured = max(actual, math.ceil(total * self.ema))
+        if reply is not None and counts["completion"] is not None:
+            messages = [*messages, reply]
+            output = counts["completion"]
+            replays_reasoning = getattr(config, "uses_responses", False) or getattr(config, "provider", None) == "deepseek"
+            if not (reply.get("reasoning_content") and replays_reasoning):
+                output -= counts["reasoning"] or 0
+            actual += max(0, output)
+        self.measurement = dict(count=len(messages), digest=self._digest(messages, schemas, config),
+                                measured=actual, local=request_size(messages, schemas, config))
 
-    def adjust(self, size, messages, config):
-        if self.samples < 3 or self.key != self._key(config) or len(messages) < self.count:
+    def adjust(self, size, messages, config, schemas=(), *, compact=False):
+        row = self.measurement
+        count = row.get("count")
+        if type(count) is not int or not 0 < count <= len(messages):
             return size
-        if self.digest != self._digest(messages[:self.count]):
+        if row.get("digest") != self._digest(messages[:count], schemas, config):
             return size
-        # Keep 15% headroom and never discount more than half the prefix.
-        return size - self.prefix + max(self.prefix // 2, math.ceil(self.measured * 1.15))
+        if any(type(row.get(k)) is not int or row[k] <= 0 for k in ("local", "measured")):
+            return size
+        # A compact request replaces the tools. Reserve its own schema in full.
+        local = request_size(messages[:count], [], config) if compact else row["local"]
+        return row["measured"] + max(0, size - local)

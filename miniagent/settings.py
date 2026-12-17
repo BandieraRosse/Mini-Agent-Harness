@@ -17,7 +17,7 @@ class DisconnectedClient:
 def select_source(ui, preferences, current, argument=""):
     provider = argument or ui.choose("选择模型来源", [
         ("deepseek", "DeepSeek API"), ("openai", "OpenAI 兼容 API（GPT、Claude、Gemini 等）"),
-    ])
+    ], default=current.provider)
     if not provider:
         return None
     if provider not in PROVIDERS:

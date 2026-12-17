@@ -13,10 +13,12 @@ from .compaction import compact_observation, checked_memory, timed_request, repa
 from .compact_display import CompactRecord
 from .user_history import UserHistory
 from .api import APIError
+from .transport import OutputLimitError
+from .config import DEFAULT_OUTPUT_TOKENS
 from .tool_errors import tool_failure
 from .messages import classify, unapplied_marker
 from .reply import ReplyDisplay, discard_reply
-from .budget import CONTEXT_TOKENS, PromptCalibration, estimate_tokens, model_observation, preview_result, request_size, tool_statistics, usage_counts
+from .budget import CONTEXT_TOKENS, PromptCalibration, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
 from .prompts import instruction
 
 
@@ -33,7 +35,7 @@ class Agent:
         self.client, self.session, self.tools = client, session, tools
         self.fixed, self.ui = fixed, ui
         self.max_rounds, self.context_chars = max_rounds, context_chars
-        self.calibration = PromptCalibration()
+        self.calibration = PromptCalibration(session.data.get("context_measurement"))
         self.compaction_budgets = Budgets()
         self.context_tokens = context_tokens
         self.phase_diagnostics = phase_diagnostics
@@ -45,7 +47,7 @@ class Agent:
     def input_budget(self):
         if self.context_chars is not None:
             return self.context_chars
-        return self.context_tokens - getattr(self.client.config, "max_tokens", 8192) - 4096
+        return self.context_tokens - getattr(self.client.config, "max_tokens", DEFAULT_OUTPUT_TOKENS) - 4096
 
     def _size(self, value):
         return len(json.dumps(value, ensure_ascii=False)) if self.context_chars is not None else estimate_tokens(value)
@@ -61,26 +63,10 @@ class Agent:
     def tool_statistics(self):
         return tool_statistics(self.session.messages)
 
-    def _model_history(self, messages, preview_count=0, limit=None):
-        names = {}
-        for index, item in enumerate(messages):
-            if item["role"] != "tool":
-                names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
-                private = {"reasoning_summary", "summary_seconds", "reply_seconds", "deepseek_thinking", "images", "input_images"}
-                yield {k: v for k, v in item.items() if k not in private}
-            else:
-                name = names.get(item["tool_call_id"])
-                projected = model_observation(item, name)
-                cap = limit
-                if index < preview_count:
-                    old_limit = 600 if name == "poll_command" else 2000
-                    cap = old_limit if cap is None else min(cap, old_limit)
-                yield preview_result(projected, cap) if cap is not None else projected
-
     def _request_size(self, messages, *, tokens=False):
         size = request_size(messages, self.tools.schemas, self.client.config, chars=not tokens and self.context_chars is not None)
         if self.context_chars is None and not images.reserve(self.session):
-            size = self.calibration.adjust(size, messages, self.client.config)
+            size = self.calibration.adjust(size, messages, self.client.config, self.tools.schemas)
         return size + images.reserve(self.session)
 
     def _preview_count(self, until, start):
@@ -98,13 +84,13 @@ class Agent:
             catalog = self.tools.skill_catalog()
             if catalog:
                 fixed.append({"role": "system", "content": "Available Skills (metadata only): " + catalog})
-        messages = [*fixed, *self._model_history(active, preview_count)]
+        messages = [*fixed, *model_history(active, preview_count)]
         if not fit or self._request_size(messages) <= self.input_budget:
             return messages
         # Full observations stay in the archive. Bound the batch as a whole,
         # retaining call pairing and a reference for on-demand result reads.
         for limit in (16000, 8000, 4000, 2000, 1000, 512):
-            bounded = [*fixed, *self._model_history(active, preview_count, limit)]
+            bounded = [*fixed, *model_history(active, preview_count, limit)]
             if self._request_size(bounded) <= self.input_budget:
                 return bounded
         return bounded
@@ -157,7 +143,7 @@ class Agent:
         tool = compact_tool(b)
         estimate = request_size(request, [tool], self.client.config)
         report.diagnostics.update(request_estimate=estimate, index_tokens=estimate_tokens(index))
-        guarded = self.calibration.adjust(estimate, prefix, self.client.config)
+        guarded = self.calibration.adjust(estimate, prefix, self.client.config, self.tools.schemas, compact=True)
         report.diagnostics["guard_estimate"] = guarded
         if guarded + b.output + b.margin > self.context_tokens:
             raise CompactionError("压缩请求超过窗口")
@@ -279,7 +265,7 @@ class Agent:
             return False
         self.ui.notice("正在压缩较早上下文；完整记录保留在会话中。")
         source = {"previous_summary": self.session.data["summary"],
-                  "messages": list(self._model_history(history[start:cut], cut - start, 4000))}
+                  "messages": list(model_history(history[start:cut], cut - start, 4000))}
         summary_messages = [
             {"role": "system", "content": instruction("legacy_compact")},
             {"role": "user", "content": json.dumps(source, ensure_ascii=False)},
@@ -546,8 +532,6 @@ class Agent:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
         response = self.client.complete(request, self.tools.schemas, **callbacks)
-        if request is messages:
-            self.calibration.observe(messages, self.tools.schemas, self.client.config, response.get("usage"))
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
         message, calls, final, ids = self._validate_reply(response["choices"][0])
@@ -556,7 +540,11 @@ class Agent:
         if final and blockers:
             message["completion_deferred"] = True
         self.session.data["status"] = "running"
-        self.session.append(message)
+        if request is messages:
+            reply = next(model_history([message]))
+            self.calibration.observe(messages, self.tools.schemas, self.client.config, response.get("usage"), reply)
+            self.session.data["context_measurement"] = self.calibration.measurement
+        self.session.append(message, counts=usage_counts(response.get("usage")))
         display.reconcile(message, admitted=not (final and blockers))
         phase = message.get("phase")
         if not calls:
@@ -596,8 +584,13 @@ class Agent:
         discard_reply(self.ui, self.client.config, stage == "model_request")
         if stage == 'model_request':
             self.ui.notice('模型请求已中断。')
+        if isinstance(error, OutputLimitError):
+            self.ui.notice("已达到输出上限。可用 /continue 分段继续，或调整 --max-output-tokens。")
+            self.session.append({"role": "user", "content": "MiniAgent runtime: Output limit reached. "
+                                 "The incomplete reply was discarded and no calls from it ran. "
+                                 "Split large edits into smaller calls and keep each reply short."})
         awaiting = self.session.data['status'] == 'awaiting_model'
-        if isinstance(error, (APIError, OSError, ValueError)) and (prompt is None or awaiting):
+        if isinstance(error, (APIError, OSError, ValueError)) and (prompt is None or awaiting or isinstance(error, OutputLimitError)):
             diagnostic = self.session.redact.value({
                 'session_id': self.session.data['id'], 'stage': stage,
                 'request_id': getattr(error, 'request_id', None), 'http_status': getattr(error, 'status', None),

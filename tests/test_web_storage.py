@@ -98,6 +98,20 @@ class WorkspaceTests(StorageCase):
             images.parts("inspect", urls, responses=True)
         self.assertNotIn("base64", session.path.read_text(encoding="utf-8"))
 
+    def test_browser_resume_changes_model_and_drops_previous_provider_key(self):
+        saved = self.session(self.root)
+        saved.append(dict(role="user", content="work"))
+        saved.close()
+        with patch("miniagent.cli.load_saved_api_key", side_effect=["first-key", None]) as keys:
+            web = Workspace(parse_options(["-C", str(self.root), "--provider", "deepseek", "--no-save"]))
+            self.addCleanup(web.close)
+            web.app.load(saved.data["id"])
+        self.assertEqual(keys.call_args.args[0].provider, "openai")
+        self.assertFalse(keys.call_args.kwargs["import_legacy"])
+        self.assertFalse(web.app.connected)
+        self.assertIsNone(web.app.key)
+        self.assertEqual(web.app.agent.client.config.model, "test")
+
     def test_browser_local_controls_without_credentials(self):
         with patch("miniagent.cli.load_saved_api_key", return_value=None):
             web = Workspace(parse_options(["-C", str(self.root), "--no-save"]))

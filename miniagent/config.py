@@ -15,6 +15,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+DEFAULT_OUTPUT_TOKENS = 32_768
+
 PROVIDERS = {
     "deepseek": ("https://api.deepseek.com", "deepseek-flash", ".deepseek_api_key"),
     "openai": ("https://124.221.221.10:8443/v1", "gpt-6-astra", ".openai_api_key"),
@@ -166,7 +168,7 @@ class Config:
     base_url: str | None = None
     timeout: float = 120.0
     max_retries: int = 2
-    max_tokens: int = 8192
+    max_tokens: int = DEFAULT_OUTPUT_TOKENS
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:

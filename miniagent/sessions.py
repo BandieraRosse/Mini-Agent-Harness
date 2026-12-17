@@ -49,6 +49,19 @@ def journal_path(path):
     return journal
 
 
+def _merge_usage(data, event):
+    if 'turn_usage' in event:
+        row = event['turn_usage']
+        if not isinstance(row, dict) or not isinstance(data.setdefault('turn_usage', {}), dict):
+            raise ValueError('Invalid session journal usage')
+        data['turn_usage'].update(row)
+    if 'message_usage' in event:
+        rows = data.setdefault("message_usage", {})
+        if not isinstance(rows, dict):
+            raise ValueError("Invalid message usage")
+        rows[str(len(data["messages"]))] = event["message_usage"]
+
+
 def read_checkpoint(path):
     if path.is_symlink() or path.stat().st_size > 32_000_000:
         raise ValueError('Unsafe or oversized session file')
@@ -76,18 +89,25 @@ def read_checkpoint(path):
         if sequence != last + 1 or not isinstance(event.get('state'), dict) or not isinstance(event.get('message'), dict):
             raise ValueError('Invalid or out-of-order session journal')
         if set(event['state']) - {'provider', 'model', 'updated_at', 'summary', 'context_start', 'status',
-                                  'active_turn', 'paused_turns', 'usage'}:
+                                  'active_turn', 'paused_turns', 'usage', 'context_measurement'}:
             raise ValueError('Invalid session journal state')
         data.update(event['state'])
-        if 'turn_usage' in event:
-            row = event['turn_usage']
-            if not isinstance(row, dict) or not isinstance(data.setdefault('turn_usage', {}), dict):
-                raise ValueError('Invalid session journal usage')
-            data['turn_usage'].update(row)
+        _merge_usage(data, event)
         data['messages'].append(event['message'])
         last = sequence
     data['_journal_seq'] = last
     return data
+
+
+def _validate_message_usage(rows, messages):
+    if not isinstance(rows, dict):
+        raise ValueError("Invalid message usage")
+    for key, row in rows.items():
+        if (not re.fullmatch(r"0|[1-9][0-9]{0,8}", key) or int(key) >= len(messages)
+                or messages[int(key)]["role"] != "assistant" or not isinstance(row, dict)
+                or set(row) != {"prompt", "completion", "cached", "reasoning"}
+                or any(v is not None and (type(v) is not int or v < 0) for v in row.values())):
+            raise ValueError("Invalid message usage entry")
 
 
 def _validate_message(message):
@@ -269,9 +289,11 @@ class Session:
             # A busy or unavailable diagnostic log must not disrupt a checkpoint.
             pass
 
-    def append(self, message):
+    def append(self, message, *, counts=None):
         self._ensure_writer()
         self.messages.append(self.redact.value(message))
+        if counts is not None:
+            self.data.setdefault("message_usage", {})[str(len(self.messages) - 1)] = counts
         if message.get("images") and "active_turn" in self.data:
             self.data["active_turn"]["image_id"] = len(self.messages)
         if not self.enabled:
@@ -282,8 +304,10 @@ class Session:
         sequence = self.data.get('_journal_seq', 0) + 1
         self.data.update(_journal_seq=sequence, updated_at=now())
         state = {key: self.data[key] for key in ('provider', 'model', 'updated_at', 'summary', 'context_start',
-                                               'status', 'active_turn', 'paused_turns', 'usage') if key in self.data}
+                                               'status', 'active_turn', 'paused_turns', 'usage', 'context_measurement') if key in self.data}
         event = {'seq': sequence, 'message': self.messages[-1], 'state': state}
+        if counts is not None:
+            event["message_usage"] = counts
         # Only the active turn can change between appends.
         key = str((self.data.get("active_turn") or {}).get("start"))
         if key in self.data.get("turn_usage", {}):
@@ -439,6 +463,7 @@ class Session:
         usage = data.setdefault("usage", {"partial_history": bool(messages)})
         if not isinstance(usage, dict) or type(usage.get("partial_history", False)) is not bool:
             raise ValueError("Invalid session usage")
+        _validate_message_usage(data.get("message_usage", {}), messages)
         turns = data.get("turn_usage", {})
         if not isinstance(turns, dict):
             raise ValueError("Invalid turn usage")

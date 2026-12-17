@@ -49,6 +49,11 @@ class APIError(RuntimeError):
         self.request_id = request_id
 
 
+class OutputLimitError(APIError):
+    def __init__(self):
+        super().__init__("Model output reached its token limit; no tool calls were accepted")
+
+
 class _StreamEnded(APIError):
     """EOF without a terminal event; contains protocol metadata only."""
 

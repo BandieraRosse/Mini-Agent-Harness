@@ -67,6 +67,8 @@ Start with a narrow search and small results. Combine related terms in one scan.
 Use list_symbols to locate Python definitions, then read the relevant ranges.
 Batch independent file reads and searches in one response so they can run in
 parallel. Keep dependent operations, edits and commands ordered.
+Split large edits across several requests with complete, focused patches.
+For long deliverables, write sections incrementally and verify the assembled file.
 
 Use syntax appropriate to the stated OS and shell. Set the working directory
 when needed. Prefer concise command output and inspect more detail on failure.

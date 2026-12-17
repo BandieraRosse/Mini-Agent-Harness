@@ -5,7 +5,7 @@ import json
 from .messages import PHASES
 from .images import parts
 from .protocol import _phase_fields, _validate_completion
-from .transport import APIError, _events
+from .transport import APIError, OutputLimitError, _events
 
 
 PHASE_INSTRUCTION = (
@@ -147,7 +147,7 @@ def completion(result, phase_fields=None, transport=None):
     if result.get("status") != "completed":
         details = result.get("incomplete_details")
         if isinstance(details, dict) and details.get("reason") == "max_output_tokens":
-            raise APIError("Model output reached its token limit; no tool calls were accepted")
+            raise OutputLimitError()
         raise APIError("Responses API did not finish successfully; no tool calls were accepted")
     try:
         message, items = project_items(result.get("output"))
