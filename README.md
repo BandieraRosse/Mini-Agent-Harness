@@ -126,3 +126,7 @@ python -m unittest discover -s tests -q
 ```
 
 源码集中于 `miniagent/`；`agent.py` 保留兼容入口。会话按工作目录隔离，集中保存在用户状态目录下的 `workspaces/<目录名-摘要>/sessions/`，由 JSON 检查点和 JSONL 增量组成。
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)。
