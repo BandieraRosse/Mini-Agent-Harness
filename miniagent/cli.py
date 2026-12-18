@@ -314,12 +314,16 @@ class Application:
             return self.config
         return self._restore_model(provider, model, initial)
 
+    def model_config(self, model, effort=None):
+        if not effort:
+            effort = (self.config.reasoning_effort if model == self.config.model
+                      else self.preferences.effort(self.config.provider, model))
+        return replace(self.config, model=model, reasoning_effort=effort)
+
     def _restore_model(self, provider, model, initial):
         args = self.args
         if provider == self.config.provider:
-            return replace(self.config, model=model, reasoning_effort=(
-                self.config.reasoning_effort if model == self.config.model or initial and args.reasoning_effort
-                else self.preferences.effort(provider, model)))
+            return self.model_config(model, args.reasoning_effort if initial else None)
         config = self.preferences.config(provider=provider, model=model, timeout=args.timeout,
                                          base_url=args.base_url if initial else None)
         return self.overrides(config) if initial else replace(config, max_tokens=args.max_output_tokens)
@@ -401,13 +405,12 @@ class Application:
             model = choose_model(self.ui, self.config, self.known_models)
             if not model:
                 return
-        current = (self.config.reasoning_effort if model == self.config.model
-                   else self.preferences.effort(self.config.provider, model))
+        config = self.model_config(model, effort.strip())
         if interactive:
-            effort = choose_effort(self.ui, self.config, model, current)
+            effort = choose_effort(self.ui, self.config, model, config.reasoning_effort)
             if not effort:
                 return
-        config = replace(self.config, model=model, reasoning_effort=effort.strip() or current)
+            config = replace(config, reasoning_effort=effort)
         client = self.make_client(config)
         self.preferences.save(config)
         self.config, self.agent.client = config, client

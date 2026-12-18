@@ -131,6 +131,35 @@ class WorkspaceTests(StorageCase):
         self.assertIn(str(self.root), web.state(None)["events"][0]["text"])
         self.assertFalse(storage.workspace_root(self.root).exists())
 
+    def test_browser_profile_effort_and_tools_after_resume(self):
+        with (patch("miniagent.config.user_directory", return_value=self.root / "config"),
+              patch("miniagent.cli.load_saved_api_key", return_value=None)):
+            web = Workspace(parse_options(["-C", str(self.root), "--trust", "--search"]))
+        self.addCleanup(web.close)
+
+        def run(text):
+            web.request("/run", dict(session=web.meta["session"], text=text))
+            web.worker.join(5)
+            self.assertFalse(web.busy)
+            return web.state(None)
+
+        web.app.change_model("target low")
+        web.app.change_model("previous high")
+        run("/agent create review description prompt target read_file")
+        state = run("/agent use review")
+        self.assertEqual((state["agent"], state["model"], state["effort"]), ("review", "target", "low"))
+        run("/api responses")
+        run("/search native")
+        self.assertIsNone(run("/new")["agent"])
+        web.app.change_model("previous")
+        restored = run("/resume " + state["session"])
+        self.assertEqual((restored["agent"], restored["effort"], restored["search"]), ("review", "low", "native"))
+        self.assertEqual(web.app.agent.client.config.api_mode, "responses")
+        self.assertEqual(web.app.agent.fixed[-1]["content"], "prompt")
+        tools = web.app.agent.tools
+        self.assertEqual([item["function"]["name"] for item in tools.schemas], ["read_file"])
+        self.assertEqual(tools.execute("web_search", {"query": "test"})["error_code"], "PERMISSION_DENIED")
+
     def test_approval_bound_to_one_request(self):
         ui = BrowserUI("ask")
         ready = threading.Event()

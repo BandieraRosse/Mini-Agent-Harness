@@ -1,6 +1,5 @@
 """User-managed workspace profiles and local Skill resources."""
 
-from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -43,7 +42,7 @@ def select(app, name, profile):
     else:
         app.session.data.pop("agent_profile", None)
     if model := profile.get("model"):
-        app.config = replace(app.config, model=model)
+        app.config = app.model_config(model)
         app.agent.client = app.make_client(app.config)
         app.session.data["model"] = model
         app.update_header()

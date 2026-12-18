@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
-运行分发服务和使用客户端均只要求 **Python 3.10+ 标准安装**。使用端无需 Git、pip、虚拟环境或编译器。发布包附带纯 Python 的 `prompt-toolkit`、`wcwidth`、`ruamel.yaml` 及其许可证，保留完整终端交互。
+运行分发服务和使用客户端均只要求 **Python 3.10+ 标准安装**。使用端无需 Git、pip、虚拟环境或编译器。发布包根目录包含项目的 [MIT 许可证](../LICENSE)，并附带纯 Python 的 `prompt-toolkit`、`wcwidth`、`ruamel.yaml` 及其许可证，保留完整终端交互。
 
 
 ## 1. 启动分发服务

@@ -78,6 +78,7 @@ class ReleaseBuildTests(unittest.TestCase):
         unpacked = self.root / "unpacked"
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             names = archive.getnames()
+            self.assertEqual(archive.extractfile(prefix + "LICENSE").read(), (release.ROOT / "LICENSE").read_bytes())
             for name in ("miniagent/system_skills/skill-creator/SKILL.md",
                          "miniagent/system_skills/skill-installer/SKILL.md", "miniagent/skill_admin.py",
                          "miniagent/tools/regex_worker.py",

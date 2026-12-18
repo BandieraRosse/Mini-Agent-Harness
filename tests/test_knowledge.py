@@ -103,6 +103,30 @@ class KnowledgeTests(StorageCase):
         self.assertEqual(self.act("/corpus search 资料 asyncio")["mode"], "keyword")
         self.assertFalse(self.act("/corpus status 资料")["indexes"])
 
+    def test_profile_model_effort_survives_protocol_change(self):
+        self.app.change_model("target low")
+        self.app.change_model("previous high")
+        self.act("/agent create demo description prompt target")
+        self.act("/agent use demo")
+        self.assertEqual(self.app.agent.client.config.reasoning_effort, "low")
+        commands.dispatch(self.app, "/api chat")
+        self.assertEqual(self.app.preferences.effort(self.app.config.provider, "target"), "low")
+        self.assertEqual(self.app.preferences.effort(self.app.config.provider, "previous"), "high")
+
+    def test_profile_preserves_current_effort_but_defaults_new_model_to_auto(self):
+        self.app.change_model("current high")
+        self.app.set_mode(reasoning_effort="low", search_mode="bing")
+        self.act("/agent create same description prompt current")
+        self.act("/agent create fresh description prompt unseen")
+        self.act("/agent use same")
+        self.assertEqual(self.app.config.reasoning_effort, "low")
+        self.act("/agent use fresh")
+        self.assertEqual(self.app.config.reasoning_effort, "auto")
+        self.assertEqual(self.app.config.search_mode, "bing")
+        self.act("/agent off")
+        self.assertEqual(self.app.config.model, "unseen")
+        self.assertEqual(self.app.config.reasoning_effort, "auto")
+
     def test_profiles(self):
         self.seed()
         self.app.session.data.update(active_turn={"start": 0}, status="complete")
