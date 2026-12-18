@@ -129,6 +129,10 @@ def _heading(record, width):
     name = record.name
     if record.streaming and not args:
         return _short(name), "", ""
+    if name in {"search_corpus", "read_document"}:
+        count = len(result.get("results", []))
+        return "Corpus", _short(str(args.get("corpus", "")) + " " + str(args.get("query", ""))), (
+            f" · {result.get('mode', 'read')} · {count} 个片段" if result.get("ok") else "")
     if name in {"web_search", "web_fetch"}:
         return _web_heading(name, args, result)
     if name == "read_file":
@@ -214,6 +218,11 @@ def _block(title, text, *, diff=False, style=""):
 
 def _tool_details(record, result):
     name, args = record.name, record.args
+    if name in {"search_corpus", "read_document"}:
+        from .documents import citation
+        for row in result.get("results", []):
+            yield from _block(citation(row), row["text"])
+        return
     if name in ("web_search", "web_fetch"):
         yield from _block("联网请求", record.review or args.get("query") or args.get("url", ""))
         for row in result.get("results", []):

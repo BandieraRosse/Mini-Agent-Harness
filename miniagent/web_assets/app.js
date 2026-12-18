@@ -154,7 +154,8 @@ function render(s) {
   $("#status").textContent=s.approval?"等待审批":s.busy?(s.thinking?"思考中":"执行中"):s.resume?"可继续":s.connected?"就绪":"未配置密钥";
   $("#permission").textContent=({ask:"逐次审批",trust:"信任执行","read-only":"只读"})[s.permission]+" · "+(s.search||"联网关闭");
   $("#saving").textContent=s.save?"保存开启":"仅内存";
-  $("#model").textContent=s.provider+" / "+s.model;
+  $("#model").textContent=(s.agent?s.agent+" · ":"")+s.provider+" / "+s.model;
+  $("#manage").disabled=s.busy;
   const [used,total]=s.context;
   $("#budget").textContent="上下文 ≈ "+used.toLocaleString()+" / "+total.toLocaleString();
   $("#details pre").textContent=[s.workspace,s.session,s.status,s.stats].join("\n\n");
@@ -250,6 +251,86 @@ document.querySelectorAll("[data-task]").forEach(b=>b.onclick=()=>run(b.dataset.
 $("#budget").onclick=$("#info").onclick=()=>$("#details").showModal();
 document.querySelectorAll(".x").forEach(b=>b.onclick=()=>b.closest("dialog").close());
 $("#menu").onclick=$("#close").onclick=()=>document.body.classList.toggle("open");
+const tabs={"/corpus":"语料库","/embedding":"向量模型","/agent":"Agent","/skills":"Skill"};
+const operations={list:"查看列表",create:"创建",edit:"重新配置",delete:"删除",rename:"重命名",
+  docs:"文档列表",read:"阅读原文",search:"检索测试",status:"索引状态",index:"重建向量索引",
+  unindex:"移除索引",use:"切换",export:"导出带引用的摘录",publish:"导出上一轮回答及来源",set:"配置接口",off:"退出 Agent",
+  show:"查看详情",enable:"启用",disable:"禁用",link:"关联语料库",attach:"附加到下一条消息",
+  add:"导入",remove:"移除",update:"更新快照",copy:"复制"};
+let inventory, group="/corpus";
+const operation=$("#operation");
+function fields(){
+  const spec=inventory.actions[group][operation.value];
+  const names=spec?spec.split(" "):[];
+  $("#fields").replaceChildren(...names.map(name=>{
+    const label=el("label",name);
+    const field=el(["正文","提示词"].includes(name)?"textarea":"input");
+    field.required=!name.startsWith("[");
+    field.placeholder=field.required?"必填":"可选";
+    if(name==="库名" && inventory.corpora.length===1 && operation.value!=="create")
+      field.value=inventory.corpora[0].name;
+    label.append(field);
+    return label;
+  }));
+  $("#hint").textContent=({
+    "/corpus":"路径相对于工作目录。检索模式支持 auto、keyword、hybrid 和 vector。导出请指定新文件。删除库不会删除源文件。",
+    "/embedding":"填写完整的 /embeddings 或 /api/embed 地址。密钥仅在终端设置。更换配置会清除该别名的索引。",
+    "/agent":"列表用英文逗号分隔，留空使用默认配置，[] 表示不启用。重新配置会替换原有字段。",
+    "/skills":"管理工作区 Skill 时省略 workspace: 前缀。资源路径以 assets/、references/ 或 templates/ 开头。"
+  })[group];
+}
+async function browse(corpus,doc,offset=0){
+  const panel=$("#inventory"),step=doc?4:20;
+  try{
+    const data=await api("documents",{corpus,doc,offset});
+    if(group!=="/corpus" || !$("#library").open)return;
+    panel.replaceChildren(button("‹ "+corpus,()=>doc?browse(corpus):switchGroup(group)));
+    if(!doc)panel.append(el("small",data.status.chunks+" 个片段 · "+data.status.indexes.length+" 个向量索引"));
+    for(const row of data.rows){
+      if(doc){
+        panel.append(el("small",row.path+" · p."+row.page+" · L"+row.first+"–"+row.last),
+                     el("pre",row.text));
+      }else panel.append(button("#"+row.id+"  "+row.path+" · "+row.chars+" 字符",()=>browse(corpus,row.id)));
+    }
+    if(!data.rows.length)panel.append(el("small","暂无文档"));
+    if(offset)panel.append(button("上一页",()=>browse(corpus,doc,offset-step)));
+    if(data.more)panel.append(button("下一页",()=>browse(corpus,doc,offset+step)));
+    panel.scrollTop=0;
+  }catch(e){panel.textContent=e.message}
+}
+function switchGroup(key){
+  group=key;
+  $("#tabs").replaceChildren(...Object.entries(tabs).map(([k,v])=>{
+    const b=button(v,()=>switchGroup(k));b.classList.toggle("chosen",k===key);return b;
+  }));
+  const rows=({"/corpus":inventory.corpora.map(c=>[c.name,c.documents+" 份文档 · "+c.chars+" 字符"]),
+    "/agent":Object.entries(inventory.agents).map(([k,v])=>[k,(inventory.active===k?"当前 · ":"")+v.description]),
+    "/skills":Object.entries(inventory.skills).map(([k,v])=>[k,(v.enabled?"":"已停用 · ")+v.description]),
+    "/embedding":Object.entries(inventory.embeddings).map(([k,v])=>[k,v.model+" · "+v.url])})[key];
+  $("#inventory").replaceChildren(...rows.map(([k,v])=>{
+    const row=el("div");
+    row.append(key==="/corpus"?button(k,()=>browse(k)):el("b",k),el("small",v));return row;
+  }));
+  if(!rows.length)$("#inventory").textContent="当前工作区暂无记录";
+  operation.replaceChildren(...Object.keys(inventory.actions[key]).filter(k=>k!=="key")
+    .map(k=>new Option(operations[k],k)));
+  fields();
+}
+operation.onchange=fields;
+$("#manage").onclick=async()=>{
+  try{inventory=await api("management");switchGroup(group);$("#library").showModal()}
+  catch(e){error(e.message)}
+};
+$("#apply").onclick=()=>{
+  const args=[];
+  for(const field of document.querySelectorAll("#fields input,#fields textarea")){
+    if(!field.reportValidity())return;
+    args.push(field.value.trim());
+  }
+  while(args.at(-1)==="")args.pop();
+  $("#library").close();
+  run(group+" "+JSON.stringify([operation.value,...args.map(x=>x||"-")]));
+};
 (async function watch(){
   await poll();
   setTimeout(watch,state.busy?240:1200);

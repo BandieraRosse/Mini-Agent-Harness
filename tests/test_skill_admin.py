@@ -22,6 +22,11 @@ def archive(extra=None):
         output.writestr("project-main/skills/other/SKILL.md", "ignored")
         output.writestr("project-main/skills/.curated/demo/SKILL.md", TEXT)
         if extra is not None:
+            if isinstance(extra, str) and "\\" in extra:
+                # Windows ZipInfo normalizes backslashes on construction. Preserve the malformed member.
+                member = zipfile.ZipInfo()
+                member.filename = extra
+                extra = member
             output.writestr(extra, "test")
     return data.getvalue()
 

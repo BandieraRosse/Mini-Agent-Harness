@@ -143,8 +143,9 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertIn("done", self.manager.poll(job_id, output_mode="tail")["output"])
 
     def test_quiet_default_poll_does_not_repeat_a_delivered_log(self):
+        # Keep the fixture byte-identical on Windows and POSIX for exact paging assertions.
         started = self.manager.run(python_command(
-            "from pathlib import Path;import time;print('ready',flush=True);"
+            "from pathlib import Path;import sys,time;sys.stdout.reconfigure(newline=chr(10));print('ready',flush=True);"
             "\nwhile not Path('finish').exists(): time.sleep(.01)\nprint('done')"), yield_time_ms=0)
         job_id = started["job_id"]
         self.wait_for(job_id, lambda result: 'ready' in result['output'], output_mode='tail')

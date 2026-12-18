@@ -12,6 +12,7 @@ dependencies = ["prompt-toolkit>=3.0.43,<4", "ruamel.yaml==0.19.1"]
 
 [project.optional-dependencies]
 terminal = []
+pdf = ["pypdf>=5"]
 dev = ["lizard==1.26.1", "ruff==0.12.12", "coverage==7.10.6"]
 
 [project.scripts]

@@ -1,5 +1,7 @@
 # 终端交互
 
+输入 `/corpus help`、`/embedding help`、`/agent help` 或 `/skills help` 查看[工作区管理命令](knowledge.md)。展开 Corpus 工具记录可见命中的原文、路径、页码和行号。
+
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
 安装后运行 `miniagent`，或在项目目录运行 `python agent.py`。增强终端使用 `prompt-toolkit`，它已列为默认依赖：

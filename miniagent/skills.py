@@ -97,6 +97,8 @@ def instructions(directory, path="SKILL.md"):
 
 class SkillLibrary:
     def __init__(self, workspace, *, auto=True):
+        self.disabled = set()
+        self.allowed = None
         self.auto = auto
         self.workspace = Path(workspace).resolve()
         self.refresh()
@@ -125,7 +127,10 @@ class SkillLibrary:
                 except (OSError, RuntimeError, ValueError):
                     errors.append(f"{scope}:{name}")
 
-        self.entries, self.errors = entries, errors
+        self.discovered = entries
+        self.entries = {k: v for k, v in entries.items() if k not in self.disabled
+                        and (self.allowed is None or k in self.allowed)}
+        self.errors = errors
 
     def list(self, scope=None):
         seen = set()
@@ -174,8 +179,8 @@ class SkillLibrary:
         skill = self.available(selected).get(key)
         if not skill:
             raise ValueError("Skill unavailable for this task")
-        if path != "SKILL.md" and path.split("/")[0] not in {"references", "scripts", "assets"}:
-            raise ValueError("Expected SKILL.md or a resource under references/, scripts/ or assets/")
+        if path != "SKILL.md" and path.split("/")[0] not in {"references", "scripts", "assets", "templates"}:
+            raise ValueError("Expected SKILL.md or a resource under references/, scripts/, templates/ or assets/")
         text = instructions(skill.directory, path)
         if offset > len(text):
             raise ValueError("Invalid offset or empty Skill instructions")

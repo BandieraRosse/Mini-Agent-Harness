@@ -86,7 +86,7 @@ def attachments(data):
     return [base64.b64decode(item, validate=True) for item in batch]
 
 
-LOCAL = {"/new", "/logs", "/status", "/stats", "/skills", "/sessions", "/save", "/resume", "/cancel", "/jobs"}
+LOCAL = {"/new", "/logs", "/status", "/stats", "/sessions", "/save", "/resume", "/cancel", "/jobs"} | set(commands.management.ACTIONS)
 TASKS = {"/continue", "/compact"}
 
 
@@ -110,6 +110,7 @@ class Workspace:
         app = self.app
         session = app.session
         self.meta = dict(workspace=str(app.workspace), model=app.config.model, provider=app.config.provider,
+                         agent=session.data.get("agent_profile"),
                          permission=self.ui.approval, save=session.enabled, connected=app.connected,
                          search=("Exa" if app.exa_key else "Bing") if app.args.search else None,
                          session=session.data["id"], status=session.data["status"], sessions=session.list_saved(),
@@ -155,7 +156,8 @@ class Workspace:
             if text.startswith("/"):
                 commands.dispatch(self.app, text)
             else:
-                self.app.pending_images = batch
+                if batch:
+                    self.app.add_images(batch)
                 self.app.run_task(text, interactive=False)
         except KeyboardInterrupt:
             self.ui.notice("任务已中断")
@@ -194,6 +196,10 @@ class Workspace:
                 raise ValueError("任务正在执行或会话已切换，请刷新")
             elif route == "/run":
                 self.start(data)
+            elif route == "/management":
+                return commands.management.overview(self.app)
+            elif route == "/documents":
+                return commands.management.browse(self.app, data)
             elif route == "/media":
                 return self.media(data)
             else:

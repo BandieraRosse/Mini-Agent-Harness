@@ -2,7 +2,9 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
-MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维护成本。当前使用同步的模型/工具调度循环，命令由进程管理器独立运行并可自动让出控制。核心不依赖 SDK、数据库或服务进程。Python 3.10+；终端使用 `prompt-toolkit`，Skill 使用 `ruamel.yaml`，普通输出仍可使用 `--plain`。
+MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维护成本。当前使用同步的模型/工具调度循环，命令由进程管理器独立运行并可自动让出控制。Python 3.10+，终端使用 `prompt-toolkit`，Skill 使用 `ruamel.yaml`，普通输出仍可使用 `--plain`。
+
+[工作区知识库](knowledge.md)使用标准库 SQLite，首次管理写入时建库。终端和 Web 共用 management 分派，profiles 绑定当前会话的 Agent 配置。documents 在本地解析和导出，knowledge 管理快照、索引与排名，embedding 单独适配向量端点。模型经 tools/corpus 只读访问，检索结果沿用工具归档与恢复机制。索引按库与模型别名隔离，重建在事务内完成。
 
 仓库根目录放项目说明、安装配置、`tests/` 和 `docs/`；`miniagent/` 是同一个项目的 Python 源码包，支持 `python -m miniagent` 以及安装后的 `miniagent` 命令。实际被操作的项目由 `-C` 指定，从该目录读取 `AGENTS.md`，按其实际路径定位用户状态目录下的会话，与程序安装位置无关。
 

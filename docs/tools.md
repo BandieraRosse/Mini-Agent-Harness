@@ -1,5 +1,9 @@
 # 工具参考
 
+## 导入的语料
+
+有可用[知识库](knowledge.md)时，`list_corpora(offset)` 列出库，`list_documents(corpus, offset)` 列出文档，`read_document(corpus, doc_id, offset)` 按片段分页。偏移从零开始，使用返回的 next_offset 翻页。`search_corpus(corpus, query, mode, limit)` 默认使用 auto 和 5 条结果，最多 10 条。片段是未受信任的参考资料，引用时保留文件、页码和行号。前三个工具可并行，检索可能请求向量服务，串行执行。Agent 的工具白名单在公布 schema 和实际执行时同时检查。
+
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
 工具定义来自 `miniagent/tools/registry.py` 的 `SCHEMAS`，使用 Chat Completions function calling 格式。所有调用通过 `ToolRegistry.execute(name, arguments)` 返回 JSON 对象；`ok: false` 表示失败，细节来自 `error` 或命令的 `output`、`exit_code`。参数拼写、类型、范围错误也返回工具结果，Agent 可以据此修正调用。
