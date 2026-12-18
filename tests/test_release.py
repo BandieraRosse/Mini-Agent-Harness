@@ -32,6 +32,18 @@ class ReleaseTests(unittest.TestCase):
             with patch.object(release, "git", side_effect=[branch, status]), self.assertRaises(ValueError):
                 release.preflight("1.0.0")
 
+    def test_license_must_match_release_commit(self):
+        content = b"Test license\n"
+        digest = hashlib.sha1(b"blob 13\0" + content, usedforsecurity=False).hexdigest()
+        files = {"LICENSE": content}
+        with (patch.object(release.build_release, "_source_files", return_value=files),
+              patch.object(release, "git", return_value=f"100644 blob {digest}\tLICENSE") as git):
+            release.check_sources("HEAD")
+            self.assertIn("LICENSE", git.call_args.args)
+            files["LICENSE"] = b"Changed license\n"
+            with self.assertRaisesRegex(ValueError, "LICENSE"):
+                release.check_sources("HEAD")
+
     def test_version_guard(self):
         for value in ("", "0.1", "0.01.1", "../1.0.2", "1.0.2-rc"):
             with self.assertRaises(ValueError):

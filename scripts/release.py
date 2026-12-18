@@ -160,7 +160,7 @@ def activate(manifest, commit, prefix, bin_dir):
 def check_sources(commit):
     # Ignore rules and assume-unchanged flags must not hide extra or edited inputs.
     tracked = {}
-    for row in git("ls-tree", "-r", commit, "--", "agent.py", "miniagent", "scripts/install.py").splitlines():
+    for row in git("ls-tree", "-r", commit, "--", "LICENSE", "agent.py", "miniagent", "scripts/install.py").splitlines():
         metadata, name = row.split("\t", 1)
         tracked[name] = metadata.split()[-1]
     for name, data in build_release._source_files().items():
