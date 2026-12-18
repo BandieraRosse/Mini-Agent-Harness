@@ -21,7 +21,7 @@ class SkillTests(StorageCase):
         super().setUp()
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.home = self.root / "home"
         home = patch("pathlib.Path.home", return_value=self.home)
         home.start()

@@ -10,7 +10,7 @@ from miniagent import updates
 class StartupUpdateTests(unittest.TestCase):
     def test_only_newer_versions_can_be_skipped_or_installed(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
             release = root / 'releases' / 'installed'
             release.mkdir(parents=True)
             (release / '.release-sha256').write_text('a' * 64, encoding='ascii')

@@ -117,6 +117,7 @@ class InstallerTests(unittest.TestCase):
                         release.symlink_to(outside, target_is_directory=True)
                     except (OSError, NotImplementedError):
                         continue  # Some Windows environments cannot create symlinks.
+                    original_target = release.readlink()
                 else:
                     (release / "miniagent").mkdir(parents=True)
                     (release / ".release-sha256").write_text("0" * 64 if invalid == "wrong digest" else digest)
@@ -131,7 +132,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertFalse((release / ".launcher-directory").exists())
                 self.assertFalse(self.bin_dir.exists())
                 if "symlink" in invalid:
-                    self.assertEqual(release.readlink(), outside)
+                    self.assertEqual(release.readlink(), original_target)
 
     def test_windows_refuses_to_overwrite_unmanaged_command(self):
         self.bin_dir.mkdir()
@@ -146,11 +147,11 @@ class InstallerTests(unittest.TestCase):
     def test_posix_install_still_generates_shell_launcher(self):
         manifest, data = self.bundle()
         with patch.object(self.installer, "WINDOWS", False), \
+                patch.object(self.installer.shutil, "which", return_value="/bin/sh"), \
                 patch.object(self.installer, "download", side_effect=[manifest, data]):
             _, launcher = self.installer.install("https://example.test", self.root / "app", self.bin_dir)
         self.assertEqual(launcher.name, "miniagent")
-        shell = self.installer.shutil.which("sh") or "/bin/sh"
-        self.assertTrue(launcher.read_text(encoding="utf-8").startswith("#!" + shell + "\n"))
+        self.assertTrue(launcher.read_text(encoding="utf-8").startswith("#!/bin/sh\n"))
 
     def test_termux_launcher_shell(self):
         shell = "/data/data/com.termux/files/usr/bin/sh"

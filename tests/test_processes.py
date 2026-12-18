@@ -40,7 +40,7 @@ class ShellSelectionTests(unittest.TestCase):
 class ProcessManagerTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
-        self.workspace = Path(self.temporary.name)
+        self.workspace = Path(self.temporary.name).resolve()
         self.approvals = []
         self.secret = "test-only-secret-123456789"
         self.manager = ProcessManager(self.workspace, self.approve, lambda value: value,
