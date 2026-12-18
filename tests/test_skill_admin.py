@@ -22,11 +22,26 @@ def archive(extra=None):
         output.writestr("project-main/skills/other/SKILL.md", "ignored")
         output.writestr("project-main/skills/.curated/demo/SKILL.md", TEXT)
         if extra is not None:
+            if isinstance(extra, str) and "\\" in extra:
+                # Windows ZipInfo normalizes backslashes on construction. Preserve the malformed member.
+                member = zipfile.ZipInfo()
+                member.filename = extra
+                extra = member
             output.writestr(extra, "test")
     return data.getvalue()
 
 
 class SkillAdminTests(unittest.TestCase):
+    def test_windows_device_names_are_rejected_on_every_host(self):
+        from miniagent.skill_admin import _name, _parts
+
+        for name in ("con", "aux", "com1", "lpt9"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                _name(name)
+            with self.subTest(path=name), self.assertRaises(ValueError):
+                _parts(f"assets/{name.upper()}.txt")
+        self.assertEqual(_name("console"), "console")
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

@@ -66,6 +66,16 @@ API 阻塞读取取消测试需要本地 socket pair 和 `socket.shutdown`。测
 
 ## 质量检查
 
+Windows 未安装 Make 时，可在已安装开发依赖的虚拟环境中逐项运行检查，并用 UTF-8 模式复测。先用第一条命令确认当前输出编码，若要覆盖默认编码，请确保没有设置 `PYTHONUTF8` 和 `PYTHONIOENCODING`。
+
+```powershell
+python -c "import sys; print(sys.version, sys.stdout.encoding)"
+python scripts/check_complexity.py
+python -m ruff check miniagent scripts tests agent.py
+python -m unittest discover -s tests -q
+python -X utf8 -m unittest discover -s tests -q
+```
+
 Linux/macOS 用 `make dev` 安装开发工具。Windows 在虚拟环境中执行 `python -m pip install -e ".[dev]"`。发布包不包含这些工具。
 
 - `make check` 依次运行 `python scripts/check_complexity.py`、`python -m ruff check miniagent scripts tests agent.py` 和完整单测。

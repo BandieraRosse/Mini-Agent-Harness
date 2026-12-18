@@ -1,5 +1,18 @@
 :root{color-scheme:dark;--bg:#101318;--panel:#171b22;--line:#2a303a;--dim:#9aa6b6;--ink:#e4ebf2;--mint:#75e1c0;font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg)}
 *{box-sizing:border-box}
+#library{width:min(680px,95%);max-height:90dvh;overflow:auto}
+#library h2{margin:0 0 14px}
+#library #tabs{display:flex;gap:6px;flex-wrap:wrap}
+#tabs .chosen{color:var(--mint);background:#253b3b}
+#inventory{max-height:23vh;overflow:auto;margin:14px 0;padding:12px;background:var(--bg);border-radius:8px}
+#inventory>div{display:grid;grid-template-columns:36% 1fr;gap:10px;padding:7px;overflow-wrap:anywhere}
+#inventory button{display:block;color:var(--mint);overflow-wrap:anywhere}
+#inventory pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#library label{display:grid;grid-template-columns:25% 1fr;align-items:center;margin:9px 0}
+#library input,#library textarea,#library select{display:block;min-width:0;width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px}
+#library textarea{min-height:82px}
+#library #hint{display:block;margin:14px 0;color:var(--dim)}
+#manage{color:var(--mint);margin:8px 0}
 body{margin:0;height:100dvh;display:grid;grid-template-columns:264px minmax(0,1fr)}
 button,textarea{font:inherit;color:inherit;background:none;border:0}
 button{cursor:pointer;padding:7px 11px;border-radius:8px;text-align:left}

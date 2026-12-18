@@ -131,7 +131,7 @@ class SearchTools:
                 and entry.name.lower() not in IGNORED_DIRS
                 and (entry.is_dir() or entry.suffix.lower() not in BINARY_SUFFIXES))
 
-    def _walk(self, base: Path, scan: _ScanState, directory_prefix: tuple[str, ...], check):
+    def _walk(self, base: Path, scan: _ScanState, directory_prefix: tuple[str, ...], check, excluded=BINARY_SUFFIXES):
         """Discover files in name order within each directory."""
         keys = _credential_directory()
         workspace_depth = len(self.workspace.parts) if directory_prefix else 0
@@ -179,7 +179,7 @@ class SearchTools:
                             if parts[:depth] != directory_prefix[:depth]:
                                 continue
                         directories.append(entry)
-                    elif entry.suffix.lower() not in BINARY_SUFFIXES and item.is_file(follow_symlinks=False):
+                    elif entry.suffix.lower() not in excluded and item.is_file(follow_symlinks=False):
                         found += 1
                         if found > MAX_SCAN_FILES:
                             scan.truncated = True

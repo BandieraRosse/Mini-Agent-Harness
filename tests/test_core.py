@@ -35,7 +35,8 @@ class ScriptedClient:
         self.responses = iter(responses)
         self.requests = []
 
-    def complete(self, messages, tools=None, on_text=None, stream=True, on_tool=None, *, on_summary=None, on_reasoning=None, on_thinking=None, phase_diagnostics=False, compaction_limit=None):
+    def complete(self, messages, tools=None, on_text=None, stream=True, on_tool=None, *,
+                 on_summary=None, on_thinking=None, on_reasoning=None, phase_diagnostics=False, compaction_limit=None):
         self.requests.append({"messages": copy.deepcopy(messages), "tools": tools, "stream": stream})
         if phase_diagnostics:
             self.requests[-1]["phase_diagnostics"] = True

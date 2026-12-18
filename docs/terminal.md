@@ -1,5 +1,7 @@
 # 终端交互
 
+输入 `/corpus help`、`/embedding help`、`/agent help` 或 `/skills help` 查看[工作区管理命令](knowledge.md)。展开 Corpus 工具记录可见命中的原文、路径、页码和行号。
+
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
 安装后运行 `miniagent`，或在项目目录运行 `python agent.py`。增强终端使用 `prompt-toolkit`，它已列为默认依赖：
@@ -8,6 +10,8 @@
 python -m pip install -e .
 python agent.py
 ```
+
+Windows 命令行入口会将支持重新配置的标准输出和错误流设为 UTF-8。直接使用普通终端组件或重定向到 GBK 等严格编码的文本流时，若写入失败，终端仅转义无法编码的字符（例如 › 显示为 `\u203a`），会话原文保持不变。
 
 输入 `/skills` 刷新并列出 [Agent Skills](usage.md#agent-skills)。增强终端在任务开头输入 `$`、`$system:`、`$global:` 或 `$workspace:` 后可按 Tab 补全。
 

@@ -3,7 +3,6 @@
 from datetime import datetime
 import json
 import os
-import re
 import sys
 import threading
 from time import monotonic
@@ -14,7 +13,7 @@ from .compact_display import restore_reports, count_line
 from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
 from .transcript import TextRecord, Transcript
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
-from .presentation import ToolRecord, tool_fragments
+from .presentation import ToolRecord, terminal_text, tool_fragments
 from .security import StreamRedactor
 from .reply import thought
 
@@ -38,12 +37,6 @@ ANSI = {'tool.running': '33', 'tool.success': '32', 'tool.error': '31',
         'diff.remove': '31', 'diff.header': '36', 'user': '36',
         'notice': '2', 'error': '31', 'heading': '1', 'path': '36',
         'md.code': '36', 'md.link': '4;34'}
-
-
-def terminal_text(value):
-    value = re.sub(r'\x1b\][^\x07]*(?:\x07|\x1b\\)', '', str(value))
-    value = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', value)
-    return ''.join(c for c in value if c in '\n\t' or ord(c) >= 32 and not 127 <= ord(c) <= 159)
 
 
 class Terminal(Transcript):
@@ -194,7 +187,13 @@ class Terminal(Transcript):
             color = ANSI.get(style.removeprefix('class:'))
             if color and self.color:
                 text = f'\033[{color}m{text}\033[0m'
-            print(text, end='', flush=True)
+            try:
+                print(text, end='', flush=True)
+            except UnicodeEncodeError as error:
+                # Respect the caller's stream encoding, including redirected output.
+                encoding = getattr(sys.stdout, 'encoding', None) or error.encoding
+                safe = text.encode(encoding, 'backslashreplace').decode(encoding)
+                print(safe, end='', flush=True)
 
     def print(self, text='', color=None):
         style = {'2': 'notice', '31': 'error', '36': 'user', '33': 'tool.running'}.get(color, '')

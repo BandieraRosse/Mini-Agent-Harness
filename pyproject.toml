@@ -7,11 +7,13 @@ name = "mini-agent-harness"
 version = "0.5.1"
 description = "A lightweight, inspectable terminal coding agent"
 readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.10"
 dependencies = ["prompt-toolkit>=3.0.43,<4", "ruamel.yaml==0.19.1"]
 
 [project.optional-dependencies]
 terminal = []
+pdf = ["pypdf>=5"]
 dev = ["lizard==1.26.1", "ruff==0.12.12", "coverage==7.10.6"]
 
 [project.scripts]

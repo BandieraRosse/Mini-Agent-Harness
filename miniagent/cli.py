@@ -6,7 +6,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import __version__
+from . import __version__, profiles
 from .api import APIError, ChatClient
 from .config import DEFAULT_OUTPUT_TOKENS, PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
 from .config import API_MODES, EFFORTS, DISPLAYS, SEARCH_MODES
@@ -293,6 +293,7 @@ class Application:
                            ui, args.max_rounds, args.context_chars, args.context_tokens,
                            phase_diagnostics=args.phase_diagnostics)
         self.agent.vision = self.args.vision
+        profiles.bind(self)
         ui.context_provider = self.agent.context_usage
         ui.threshold_provider = lambda: self.agent.compaction_threshold() if self.agent.context_chars is None else None
         ui.usage_provider = lambda: self.session.data["usage"]
@@ -378,7 +379,7 @@ class Application:
             key = credentials(self.ui, self.config, self.workspace, self.redact, edit=edit)
         self.key = key
         self.agent.client = self.make_client(self.config)
-        self.agent.fixed = self.redact.value(self.fixed)
+        self.agent.fixed = profiles.fixed(self)
         self.connected = True
 
     def refresh_models(self):

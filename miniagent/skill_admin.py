@@ -3,7 +3,7 @@ import argparse
 import hashlib
 import io
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import re
 import stat
 import sys
@@ -26,8 +26,18 @@ RECEIPT = ".miniagent-source"
 GITHUB = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/tree/([\w.-]+)/([\w./-]+)/?", re.ASCII)
 
 
+try:
+    # Apply Windows device-name rules on every host.
+    from ntpath import isreserved as _reserved
+except ImportError:  # Python 3.10–3.12
+    from pathlib import PureWindowsPath
+
+    def _reserved(name):
+        return PureWindowsPath(name).is_reserved()
+
+
 def _name(name):
-    if len(name) > 64 or not re.fullmatch(NAME, name) or PureWindowsPath(name).is_reserved():
+    if len(name) > 64 or not re.fullmatch(NAME, name) or _reserved(name):
         raise ValueError("Use 1-64 lowercase letters and digits separated by single hyphens")
     return name
 
@@ -41,7 +51,7 @@ def validate(directory):
 def _parts(path):
     parts = path.split("/")
     if len(parts) > 32 or any(
-        not part or part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+        not part or part.endswith((" ", ".")) or _reserved(part)
         or any(c in '<>:"\\|?*' or ord(c) < 32 for c in part)
         for part in parts
     ):

@@ -4,6 +4,8 @@
 
 官方 DeepSeek、OpenAI 和内置 CLIProxy 默认使用 Responses。其他兼容网关默认使用 Chat Completions。可通过 `/api chat` 切换协议，`/api auto` 恢复自动选择。两种协议共用工具执行和审批逻辑。
 
+使用 `/corpus` 导入项目资料、检索原文和导出来源，用 `/agent` 管理工作区配置。终端与本地 Web 均可使用，详见[知识库、Agent 和 Skill](docs/knowledge.md)。
+
 支持[本地图片和截图](docs/usage.md#图片输入)。可用 `miniagent --provider deepseek --model deepseek-flash -i error.png "解释这张截图"`，也可在交互模式输入 `/image paste` 后提交问题。图片原件会发送到所选模型接口。
 
 浏览器模式运行 `miniagent web -C ./project`，打开终端打印的本机链接。支持会话恢复、流式回复、工具详情、逐次审批和附件预览。见[浏览器与集中存储](docs/usage.md#本地浏览器)。音视频发送需兼容 Chat 网关和 `--vision on`。
@@ -124,3 +126,7 @@ python -m unittest discover -s tests -q
 ```
 
 源码集中于 `miniagent/`；`agent.py` 保留兼容入口。会话按工作目录隔离，集中保存在用户状态目录下的 `workspaces/<目录名-摘要>/sessions/`，由 JSON 检查点和 JSONL 增量组成。
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)。

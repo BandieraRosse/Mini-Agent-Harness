@@ -6,6 +6,7 @@
 <aside>
   <div class="brand"><b class="mark">›_</b>MiniAgent<button id="close" aria-label="关闭侧栏">×</button></div>
   <button class="new" data-task="/new">＋　新建会话</button>
+  <button id="manage">▤　知识库与 Agent 管理</button>
   <h3>工作目录</h3><div id="folder"></div><small id="path"></small>
   <h3>历史会话 <span id="count"></span></h3><nav></nav>
   <div class="sidefoot"><button data-task="/skills">◇　Skills</button><button data-task="/stats">工具统计</button></div>
@@ -37,4 +38,14 @@
 </main>
 <dialog id="details"><button class="x" aria-label="关闭">×</button><h2>会话详情</h2><pre></pre><progress></progress><div><button data-task="/compact">压缩上下文</button><button data-task="/stats turns">逐轮用量</button></div></dialog>
 <dialog id="preview"><button class="x" aria-label="关闭">×</button><div></div></dialog>
+<dialog id="library">
+  <button class="x" aria-label="关闭">×</button>
+  <h2>工作区管理</h2>
+  <div id="tabs"></div>
+  <div id="inventory"></div>
+  <label>操作<select id="operation"></select></label>
+  <div id="fields"></div>
+  <small id="hint"></small>
+  <button class="primary" id="apply">执行</button>
+</dialog>
 </body></html>

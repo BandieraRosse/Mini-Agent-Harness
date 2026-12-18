@@ -1,5 +1,5 @@
 """Interactive slash commands. Application owns session transitions."""
-from . import images
+from . import images, management, profiles
 from .capture import capture
 from .config import _clean_key, key_path, user_directory, write_private
 from .settings import select_source
@@ -93,7 +93,7 @@ def settings(app, command, argument):
     elif action == "exa":
         key = _clean_key(ui.ask("Exa API key (hidden)", secret=True))
         app.redact.add(key)
-        app.agent.fixed = app.redact.value(app.fixed)
+        app.agent.fixed = profiles.fixed(app)
         app.exa_key = app.agent.tools.exa_key = key
         if ui.choose("保存 Exa API key", [("memory", "仅本次使用"), ("save", "保存到用户目录")]) == "save":
             write_private(user_directory() / "keys" / "exa.key", key + "\n")
@@ -105,6 +105,8 @@ def settings(app, command, argument):
 def status(app):
     ui, workspace, config, args = app.ui, app.workspace, app.config, app.args
     session, agent = app.session, app.agent
+    if profile := session.data.get("agent_profile"):
+        ui.notice(f"Agent {profile}")
     protocol = "Responses" if agent.client.config.uses_responses else "Chat Completions"
     detail = f"{protocol} · 思考 {config.reasoning_effort} · 显示 {config.thinking_display}"
     if ui.editor is not None:
@@ -228,12 +230,18 @@ def image_command(app, argument):
 
 def dispatch(app, prompt):
     """Return True only when the interactive loop should exit."""
-    ui = app.ui
     parts = prompt.split(maxsplit=1)
     command, argument = parts[0], parts[1].strip() if len(parts) == 2 else ""
     if command in {"/exit", "/quit"}:
         app.session.save()
         return True
+    if not management.handle(app, command, argument):
+        local(app, command, argument)
+    return False
+
+
+def local(app, command, argument):
+    ui = app.ui
     if command in {"/new", "/clear"}:
         app.new_session(clear=command == "/clear")
     elif command == "/workspaces":
@@ -258,7 +266,6 @@ def dispatch(app, prompt):
         ui.notice("增强输入支持 Alt+Enter/Ctrl+J 换行，也可直接粘贴多行。")
     else:
         ui.error("未知命令或参数；输入 /help 查看帮助。")
-    return False
 
 
 def show_turn_statistics(ui, session):

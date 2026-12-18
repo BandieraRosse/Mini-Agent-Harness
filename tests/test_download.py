@@ -22,6 +22,16 @@ def response(*chunks, length="", url=URL):
 
 
 class DownloadTests(unittest.TestCase):
+    def test_http_error_response_is_closed_before_retry(self):
+        body = io.BytesIO(b"unavailable")
+        error = HTTPError(URL, 503, "unavailable", {}, body)
+
+        with patch.object(install, "urlopen", side_effect=[error, response(b"ok")]), \
+                patch.object(install.time, "sleep", side_effect=lambda _: self.assertTrue(body.closed)), \
+                patch("sys.stderr", io.StringIO()):
+            self.assertEqual(install.download(URL, 3), b"ok")
+        self.assertTrue(body.closed)
+
     def test_progress_adapts_to_width_and_unknown_size(self):
         wide = install._progress(1024, 2048, 512, 2, 80)
         for field in ("#", "50%", "1.0 KiB/2.0 KiB", "512 B/s", "ETA 2s"):
@@ -50,6 +60,8 @@ class DownloadTests(unittest.TestCase):
                 with self.assertRaisesRegex((OSError, ValueError), reason):
                     install.download(URL, 3)
                 fetch.assert_called_once()
+                if isinstance(reply, HTTPError):
+                    self.assertTrue(reply.closed)
 
     def test_stalled_connection_and_body_show_warning_then_stop(self):
         for total, seconds, message in [(None, 10, "Connection timed out"), (5, 15, "No data")]:

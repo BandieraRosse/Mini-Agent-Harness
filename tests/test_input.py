@@ -86,7 +86,7 @@ class EnhancedInputTests(unittest.TestCase):
 
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        workspace = Path(temporary.name)
+        workspace = Path(temporary.name).resolve()
         from unittest.mock import patch
         for base in (workspace, workspace / "profile"):
             directory = base / ".agents/skills/document-review"

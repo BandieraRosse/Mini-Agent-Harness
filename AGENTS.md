@@ -14,6 +14,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 
 | 任务 | 先读文档 | 主要代码 |
 | --- | --- | --- |
+| 语料库、向量检索、Agent 和 Skill 管理 | [知识库与配置](docs/knowledge.md) | `miniagent/knowledge.py`、`documents.py`、`embedding.py`、`profiles.py`、`management.py`、`tools/corpus.py` |
 | 理解 Agent 循环、上下文、会话和恢复 | [架构](docs/architecture.md) | `miniagent/context.py`、`prompts/`、`core.py`、`reply.py`、`messages.py`、`budget.py`、`api.py`、`sessions.py` |
 | 配置模型、API key、启动与排错 | [使用指南](docs/usage.md)、[Gemini 接入运维记录](docs/gemini-integration-runbook.md) | `miniagent/config.py`、`settings.py`、`cli.py`、`model_menu.py`、`commands.py`、`capabilities.py`、`api.py`、`transport.py` |
 | 浏览器与集中存储 | [使用指南](docs/usage.md#本地浏览器)、[架构](docs/architecture.md#会话与恢复) | `miniagent/web.py`、`web_assets/`、`storage.py`、`sessions.py` |

@@ -16,7 +16,7 @@ from miniagent.processes import ProcessManager
 from miniagent.sessions import Session, validate_and_repair
 from miniagent.tools import ToolRegistry
 from tests.test_core import ScriptedClient, call, completion
-from tests.test_processes import python_command
+from tests.test_processes import STARTUP_TIMEOUT, python_command
 
 
 class TurnLifecycleTests(StorageCase):
@@ -205,7 +205,7 @@ class TurnLifecycleTests(StorageCase):
 
     def test_untagged_replies_wait_for_required_job_result(self):
         job = self.manager.run(python_command("raise SystemExit(3)"), yield_time_ms=0)
-        self.assertTrue(self.manager._jobs[job["job_id"]].done.wait(5))
+        self.assertTrue(self.manager._jobs[job["job_id"]].done.wait(STARTUP_TIMEOUT))
         draft = completion('The required job still needs checking')
         draft['choices'][0]['message'].pop('phase')
         poll = call("poll", json.dumps({"job_id": job["job_id"]}), "poll_command")
@@ -230,7 +230,7 @@ class TurnLifecycleTests(StorageCase):
 
     def test_finished_but_unobserved_job_blocks_final_until_poll(self):
         job = self.manager.run(python_command("raise SystemExit(3)"), yield_time_ms=0)
-        self.assertTrue(self.manager._jobs[job["job_id"]].done.wait(5))
+        self.assertTrue(self.manager._jobs[job["job_id"]].done.wait(STARTUP_TIMEOUT))
         poll = call("poll", json.dumps({"job_id": job["job_id"]}), "poll_command")
         agent = self.agent(completion("Premature success"), completion(None, [poll]), completion("Verification failed with exit 3"))
         self.assertTrue(agent.run("verify"))
