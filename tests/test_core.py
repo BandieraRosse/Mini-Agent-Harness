@@ -161,11 +161,26 @@ class AgentTests(StorageCase):
     def test_output_limit_continuation_reduces_size_without_replaying_calls(self):
         from miniagent.transport import OutputLimitError
         agent = self.agent(completion(None, [call("one")]), OutputLimitError(), completion())
-        with self.assertRaises(OutputLimitError):
-            agent.run("work")
-        self.assertTrue(agent.run())
+        self.assertTrue(agent.run("work"))
         self.tools.execute.assert_called_once()
         self.assertIn("Split large edits", agent.client.requests[-1]["messages"][-1]["content"])
+        self.ui.discard_tool_stream.assert_any_call(interrupted=True)
+        self.assertNotIn("last_failure", self.session.data)
+
+    def test_output_limit_retry_is_once_per_run_and_respects_round_limit(self):
+        from miniagent.transport import OutputLimitError
+        for rounds in (1, 4):
+            with self.subTest(rounds=rounds):
+                replies = [OutputLimitError()]
+                if rounds > 1:
+                    replies.extend([completion(None, [call("one")]), OutputLimitError()])
+                agent = self.agent(*replies, completion(), max_rounds=rounds)
+                with self.assertRaises(OutputLimitError):
+                    agent.run("work")
+                self.assertEqual(len(agent.client.requests), len(replies))
+                self.assertEqual(self.session.data["last_failure"]["error_type"], "OutputLimitError")
+                self.assertTrue(agent.run())
+        self.tools.execute.assert_called_once()
 
     def test_usage_is_shown_once_after_each_reply_and_its_tool_results(self):
         response = completion('working', [call('a'), call('b')])

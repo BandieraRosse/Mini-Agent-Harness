@@ -17,8 +17,8 @@ from .api import APIError
 from .transport import OutputLimitError
 from .config import DEFAULT_OUTPUT_TOKENS
 from .tool_errors import tool_failure
-from .messages import classify, unapplied_marker
-from .reply import ReplyDisplay, discard_reply
+from .messages import unapplied_marker
+from .reply import ReplyDisplay, discard_reply, validate_reply
 from .budget import CONTEXT_TOKENS, PromptCalibration, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
 from .prompts import instruction, runtime_notice
 
@@ -476,28 +476,6 @@ class Agent:
             pending_jobs = self._completion_blockers()
         return pending_jobs, followup
 
-    def _validate_reply(self, choice):
-        if choice.get("finish_reason") not in ("stop", "tool_calls"):
-            raise APIError("Incomplete model response; no tools executed")
-        message = classify(choice["message"], choice.get("end_turn"))
-        calls = message.get("tool_calls") or []
-        phase = message.get("phase")
-        if bool(calls) != (choice["finish_reason"] == "tool_calls"):
-            raise APIError("Tool calls do not match the completion finish reason")
-        # Keep an absent phase absent in history. Only a complete, nonempty
-        # reply can reach the same completion checks as an explicit answer.
-        final = not calls and phase != "commentary"
-        if final and not any((message.get(key) or "").strip() for key in ("content", "refusal")):
-            raise APIError("Model returned an empty answer")
-        return message, calls, final, self._check_call_ids(calls)
-
-    def _check_call_ids(self, calls):
-        ids = [call.get("id") for call in calls]
-        previous_ids = {call["id"] for item in self.session.messages for call in item.get("tool_calls", [])}
-        if len(ids) != len(set(ids)) or any(not item or item in previous_ids for item in ids):
-            raise APIError("Duplicate/missing tool call IDs; no tools executed")
-        return ids
-
     def _request_reply(self, pending_jobs, number):
         if images.reserve(self.session) >= self.input_budget:
             raise ValueError("请减少附件数量或增加上下文窗口。")
@@ -513,7 +491,7 @@ class Agent:
         response = self.client.complete(request, self.tools.schemas, **callbacks)
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
-        message, calls, final, ids = self._validate_reply(response["choices"][0])
+        message, calls, final, ids = validate_reply(response["choices"][0], self.session.messages)
         self.session.data.pop("last_failure", None)
         display.finish_summary(message, ids)
         blockers = self._completion_blockers() if not calls else []
@@ -560,15 +538,19 @@ class Agent:
         self.session.append({"role": "user", "content": "MiniAgent runtime: " + continuation})
         return None
 
+    def _prompt_short_reply(self):
+        self.session.append({"role": "user", "content": "MiniAgent runtime: Output limit reached. "
+                             "The incomplete reply was discarded and no calls from it ran. "
+                             "Use less reasoning and answer concisely. Reuse existing tool results. "
+                             "Split large edits into smaller calls and keep each reply short."})
+
     def _repair_interruption(self, error, stage, prompt):
         discard_reply(self.ui, self.client.config, stage == "model_request")
         if stage == 'model_request':
             self.ui.notice('模型请求已中断。')
         if isinstance(error, OutputLimitError):
             self.ui.notice("已达到输出上限。可用 /continue 分段继续，或调整 --max-output-tokens。")
-            self.session.append({"role": "user", "content": "MiniAgent runtime: Output limit reached. "
-                                 "The incomplete reply was discarded and no calls from it ran. "
-                                 "Split large edits into smaller calls and keep each reply short."})
+            self._prompt_short_reply()
         awaiting = self.session.data['status'] == 'awaiting_model'
         if isinstance(error, KeyboardInterrupt):
             self.session.data.pop("last_failure", None)
@@ -632,6 +614,7 @@ class Agent:
         self._begin_turn(prompt, refs)
         commentary_rounds = 0
         stage = 'waiting_jobs'
+        retried_output = False
         wait_before_request = prompt is None
         try:
             for number in range(1, self.max_rounds + 1):
@@ -640,7 +623,16 @@ class Agent:
                 if followup:
                     commentary_rounds = 0
                 stage = "model_request"
-                message, calls, final, blockers, usage = self._request_reply(pending, number)
+                try:
+                    message, calls, final, blockers, usage = self._request_reply(pending, number)
+                except OutputLimitError:
+                    if retried_output or number == self.max_rounds:
+                        raise
+                    retried_output = True
+                    discard_reply(self.ui, self.client.config, True)
+                    self._prompt_short_reply()
+                    self.ui.notice("已达到输出上限，已丢弃未完成的回复。自动重试一次，请模型精简并分段处理。")
+                    continue
                 wait_before_request = managed_wait and final and bool(blockers)
                 if calls:
                     stage = "tool_execution"
@@ -655,17 +647,20 @@ class Agent:
                 outcome = self._finish_or_continue(message, final, blockers, commentary_rounds, number)
                 if outcome is not None:
                     return outcome
-            if managed_wait and (jobs := self._completion_blockers()):
-                stage = 'waiting_jobs'
-                self._wait_for_jobs(jobs)
-            if self.session.data['status'] != 'awaiting_model':
-                self.session.data["status"] = "limit"
-            self.session.save()
-            self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可用 /continue 继续；未自动重放任何操作。")
-            return False
+            stage = "waiting_jobs"
+            return self._round_limit(managed_wait)
         except BaseException as error:
             self._repair_interruption(error, stage, prompt)
             raise
+
+    def _round_limit(self, managed_wait):
+        if managed_wait and (jobs := self._completion_blockers()):
+            self._wait_for_jobs(jobs)
+        if self.session.data['status'] != 'awaiting_model':
+            self.session.data["status"] = "limit"
+        self.session.save()
+        self.ui.notice(f"已达到 {self.max_rounds} 轮上限。可用 /continue 继续；未自动重放任何操作。")
+        return False
 
     def _observe_calls(self, dispatch):
         for call, future in dispatch:

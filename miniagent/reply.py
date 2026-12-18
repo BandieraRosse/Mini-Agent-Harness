@@ -1,6 +1,31 @@
 """Display a provisional response and reconcile it after validation."""
 
-from .messages import MessageDisplay
+from .messages import MessageDisplay, classify
+from .transport import APIError
+
+
+def validate_reply(choice, history):
+    if choice.get("finish_reason") not in ("stop", "tool_calls"):
+        raise APIError("Incomplete model response; no tools executed")
+    message = classify(choice["message"], choice.get("end_turn"))
+    calls = message.get("tool_calls") or []
+    phase = message.get("phase")
+    if bool(calls) != (choice["finish_reason"] == "tool_calls"):
+        raise APIError("Tool calls do not match the completion finish reason")
+    # Keep an absent phase absent in history. Only a complete, nonempty
+    # reply can reach the same completion checks as an explicit answer.
+    final = not calls and phase != "commentary"
+    if final and not any((message.get(key) or "").strip() for key in ("content", "refusal")):
+        raise APIError("Model returned an empty answer")
+    return message, calls, final, _check_call_ids(calls, history)
+
+
+def _check_call_ids(calls, history):
+    ids = [call.get("id") for call in calls]
+    previous_ids = {call["id"] for item in history for call in item.get("tool_calls", [])}
+    if len(ids) != len(set(ids)) or any(not item or item in previous_ids for item in ids):
+        raise APIError("Duplicate/missing tool call IDs; no tools executed")
+    return ids
 
 
 def _preview_enabled(ui):
