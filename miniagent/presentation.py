@@ -21,6 +21,7 @@ class ToolRecord:
     status_provider: object = None
     latest_result: dict | None = None
     compact_hidden: bool = False
+    linked_poll: bool = False
     call_id: str | None = None
     preview_arguments: str = ""
     interrupted: bool = False
@@ -399,6 +400,15 @@ def _tool_body(record, result, detailed, failed, width, interactive):
     if hint and (detailed or not generic_exit):
         fragments.extend(_block("提示", hint))
     return fragments
+
+
+def poll_summary(record, width):
+    """Show the poll outcome when the original command already displays its output."""
+    result, failed, running, state = _tool_state(record, False)
+    yield from _tool_heading(record, width, state, failed, running, result)
+    if result.get("exit_code") is not None:
+        yield f"class:tool.{state}", f" · exit {result['exit_code']}"
+    yield "", "\n"
 
 
 def tool_fragments(record: ToolRecord, detailed=False, *, width=100, interactive=True) -> list[tuple[str, str]]:

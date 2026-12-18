@@ -421,14 +421,17 @@ class Terminal(Transcript):
             self._stream_tool_redactors.clear()
             self._changed()
 
-    def tool(self, name, arguments=None, *, call_id=None):
+    @staticmethod
+    def _tool_arguments(arguments):
         if isinstance(arguments, str):
             try:
                 arguments = json.loads(arguments)
             except ValueError:
-                arguments = {'raw_arguments': arguments}
-        if not isinstance(arguments, dict):
-            arguments = {'arguments': arguments} if arguments is not None else {}
+                return {'raw_arguments': arguments}
+        return arguments if isinstance(arguments, dict) else {'arguments': arguments}
+
+    def tool(self, name, arguments=None, *, call_id=None):
+        arguments = self._tool_arguments(arguments) if arguments is not None else {}
         with self._lock:
             index = next((i for i, r in self._stream_tools.items() if call_id and r.call_id == call_id), None)
             if index is None:
@@ -440,13 +443,15 @@ class Terminal(Transcript):
                 self.current_tool.args = self.redact.value(arguments)
                 self.current_tool.streaming = False
                 self.current_tool.preview_arguments = ""
-        if name in {'poll_command', 'cancel_command'} and isinstance(arguments.get('job_id'), str):
-            self.current_tool.compact_hidden = arguments['job_id'] in self._job_records
-        if name in {'poll_command', 'cancel_command'} and self._processes is not None:
-            self._track_job(arguments.get('job_id'))
+        followup = name in {'poll_command', 'cancel_command'}
+        job_id = arguments.get('job_id')
+        linked = followup and isinstance(job_id, str) and job_id in self._job_records
+        self.current_tool.compact_hidden = linked and name == 'cancel_command'
+        if followup and self._processes is not None:
+            self._track_job(job_id)
         self._changed()
-        if self.editor is None and (self.detailed or not self.current_tool.compact_hidden):
-            if name not in {'poll_command', 'cancel_command'}:
+        if self.editor is None and (self.detailed or not linked):
+            if not followup:
                 if self._plain_group not in (None, self._group):
                     self._write([('class:notice', '────────────\n')])
                 self._plain_group = self._group
@@ -471,7 +476,9 @@ class Terminal(Transcript):
         original = self._job_records.get(job_id)
         if original is None:
             return None
-        record.compact_hidden = True
+        record.linked_poll = record.name == 'poll_command'
+        record.compact_hidden = not record.linked_poll
+        record.status_provider = None
         original.poll_tokens += record.result_tokens
         latest = record.result.copy()
         if not (latest.get('output') or latest.get('output_tail')):
@@ -741,12 +748,7 @@ class Terminal(Transcript):
     def _restore_calls(self, message, records):
         for call in message.get('tool_calls', []):
             function = call['function']
-            try:
-                args = json.loads(function['arguments'])
-            except ValueError:
-                args = {'raw_arguments': function['arguments']}
-            if not isinstance(args, dict):
-                args = {'arguments': args}
+            args = self._tool_arguments(function['arguments'])
             record = ToolRecord(function['name'], self.redact.value(args), group=self._group)
             records[call['id']] = record
             self.events.append(record)

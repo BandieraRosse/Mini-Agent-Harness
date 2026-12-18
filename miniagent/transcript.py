@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from .budget import estimate_tokens
 from .compact_display import CompactMessage, CompactRecord, CompactSection, count_line
 from .markdown_display import markdown_fragments
-from .presentation import ToolRecord, tool_fragments, _clip
+from .presentation import ToolRecord, poll_summary, tool_fragments, _clip
 from .prompts import runtime_notice
 from .tables import plain_table
 
@@ -131,7 +131,10 @@ class Transcript:
                 yield 'class:tool.muted', f'  {time}≈{record.body_tokens:,} tokens\n'
 
     def _tool_fragments(self, event, detailed, width):
-        yield from tool_fragments(event, detailed, width=width, interactive=self.editor is not None)
+        if event.linked_poll and not detailed:
+            yield from poll_summary(event, width)
+        else:
+            yield from tool_fragments(event, detailed, width=width, interactive=self.editor is not None)
         if detailed and not self.detailed and event.name == 'run_command' and event.result:
             job = event.result.get('job_id')
             if job:
