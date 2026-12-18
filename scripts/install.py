@@ -156,6 +156,9 @@ class _Transfer:
                     self.state = (time.monotonic(), len(self.data), total)
         except Exception as error:
             self.error = error
+            # urlopen raises HTTPError before the response context is entered.
+            if isinstance(error, HTTPError):
+                error.close()
         finally:
             self.done.set()
 

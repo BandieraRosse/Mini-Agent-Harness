@@ -18,7 +18,10 @@ class KnowledgeTests(StorageCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
-        with patch("miniagent.cli.load_saved_api_key", return_value=None):
+        with (
+            patch("miniagent.config.user_directory", return_value=self.root / "config"),
+            patch("miniagent.cli.load_saved_api_key", return_value=None),
+        ):
             self.web = Workspace(parse_options(["-C", str(self.root), "--no-save", "--trust", "--search"]))
         self.addCleanup(self.web.close)
         self.app = self.web.app

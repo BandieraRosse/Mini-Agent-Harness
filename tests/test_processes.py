@@ -17,6 +17,10 @@ from miniagent import processes
 from miniagent.processes import ProcessManager
 
 
+# Cold PowerShell + Python startup can exceed five seconds under load.
+STARTUP_TIMEOUT = 15 if os.name == "nt" else 5
+
+
 def python_command(source: str) -> str:
     encoded = base64.b64encode(source.encode()).decode("ascii")
     arguments = [sys.executable, "-c", f"import base64;exec(base64.b64decode('{encoded}'))"]
@@ -50,7 +54,7 @@ class ProcessManagerTests(unittest.TestCase):
         self.approvals.append((kind, details))
         return True
 
-    def wait_for(self, job_id, predicate, limit=5, *, output_mode="page"):
+    def wait_for(self, job_id, predicate, limit=STARTUP_TIMEOUT, *, output_mode="page"):
         deadline = time.monotonic() + limit
         while time.monotonic() < deadline:
             result = self.manager.poll(job_id, output_mode=output_mode)
@@ -217,14 +221,16 @@ class ProcessManagerTests(unittest.TestCase):
 
     def test_yield_returns_live_job_without_replaying_or_changing_deadline(self):
         command = python_command("import time;open('once','a').write('x');time.sleep(.3);print('done')")
-        result = self.manager.run(command, yield_time_ms=0, timeout=5)
+        result = self.manager.run(command, yield_time_ms=0, timeout=STARTUP_TIMEOUT)
         self.assertEqual(result["status"], "running")
         job_id = result["job_id"]
+        started = self.manager._jobs[job_id].started
         result = self.wait_for(job_id, lambda r: r["complete"])
         self.assertTrue(result["ok"], result)
         self.assertEqual((self.workspace / "once").read_text(), "x")
         self.assertEqual(len(self.approvals), 1)
-        self.assertEqual(self.manager._jobs[job_id].timeout, 5)
+        self.assertEqual(self.manager._jobs[job_id].started, started)
+        self.assertEqual(self.manager._jobs[job_id].timeout, STARTUP_TIMEOUT)
 
     def test_waiting_poll_returns_new_output_and_then_completion(self):
         source = ("from pathlib import Path;import time;print('ready',flush=True);"
@@ -403,7 +409,7 @@ class ProcessManagerTests(unittest.TestCase):
 
         worker = threading.Thread(target=run_foreground, daemon=True)
         worker.start()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + STARTUP_TIMEOUT
         while not (self.workspace / "child-ready").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertTrue((self.workspace / "child-ready").exists(), "The grandchild must start before cancellation")
@@ -430,12 +436,12 @@ class ProcessManagerTests(unittest.TestCase):
 
     def test_shell_exit_cleans_remaining_descendants(self):
         child_source = "import time;time.sleep(.5);open('orphan-marker','w').close();time.sleep(10)"
-        parent_source = (f"import subprocess,sys;subprocess.Popen([sys.executable,'-c',{child_source!r}]);"
-                         "print('parent-exited',flush=True)")
-        before = time.monotonic()
-        result = self.manager.run(python_command(parent_source), timeout=5)
+        # Measure cleanup from the parent's exit, excluding shell startup.
+        parent_source = (f"import subprocess,sys,time;subprocess.Popen([sys.executable,'-c',{child_source!r}]);"
+                         "print(time.monotonic(),flush=True)")
+        result = self.manager.run(python_command(parent_source), timeout=STARTUP_TIMEOUT)
         self.assertTrue(result["ok"], result)
-        self.assertLess(time.monotonic() - before, 4)
+        self.assertLess(time.monotonic() - float(result["output"].strip()), 4)
         time.sleep(.7)
         self.assertFalse((self.workspace / "orphan-marker").exists())
 

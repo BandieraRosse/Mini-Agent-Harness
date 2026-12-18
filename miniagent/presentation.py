@@ -11,6 +11,12 @@ import re
 import unicodedata
 
 
+def terminal_text(value):
+    value = re.sub(r'\x1b\][^\x07]*(?:\x07|\x1b\\)', '', str(value))
+    value = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', value)
+    return ''.join(c for c in value if c in '\n\t' or ord(c) >= 32 and not 127 <= ord(c) <= 159)
+
+
 @dataclass
 class ToolRecord:
     name: str

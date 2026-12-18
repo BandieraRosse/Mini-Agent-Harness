@@ -91,7 +91,12 @@ class LiveTerminalTests(unittest.TestCase):
         from prompt_toolkit.input import create_pipe_input
         from prompt_toolkit.output import DummyOutput
 
-        with create_pipe_input() as pipe, contextlib.redirect_stdout(io.StringIO()) as output:
+        # asyncio logs callback failures without propagating them to unittest.
+        with (
+            self.assertNoLogs("asyncio", level="ERROR"),
+            create_pipe_input() as pipe,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
             def factory(**kwargs):
                 return PromptSession(input=pipe, output=DummyOutput(), **kwargs)
 
@@ -100,9 +105,12 @@ class LiveTerminalTests(unittest.TestCase):
             senders, failures, releases = [], [], []
             expired = threading.Event()
 
-            def unblock():
+            def release_waiters():
                 for event in releases:
                     event.set()
+
+            def unblock():
+                release_waiters()
                 pipe.close()
 
             def expire():
@@ -128,7 +136,8 @@ class LiveTerminalTests(unittest.TestCase):
                                       releases=releases, output=output)
             finally:
                 timer.cancel()
-                unblock()
+                # Win32 pipe.close() signals EOF and can queue another input callback.
+                release_waiters()
                 terminal.close()
                 for thread in senders:
                     thread.join(timeout=1)

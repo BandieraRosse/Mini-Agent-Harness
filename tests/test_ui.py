@@ -100,7 +100,7 @@ class UITests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from miniagent.processes import ProcessManager
-        from tests.test_processes import python_command
+        from tests.test_processes import STARTUP_TIMEOUT, python_command
 
         terminal = Terminal(Redactor(), plain=True)
         with tempfile.TemporaryDirectory() as root, ProcessManager(Path(root), lambda *a: True, lambda x: x) as manager:
@@ -113,7 +113,7 @@ class UITests(unittest.TestCase):
             record = terminal.events[0]
             terminal.refresh_jobs()
             self.assertIn('执行中', ''.join(text for _, text in terminal.fragments()))
-            self.assertTrue(manager._jobs[result['job_id']].done.wait(5))
+            self.assertTrue(manager._jobs[result['job_id']].done.wait(STARTUP_TIMEOUT))
             terminal.refresh_jobs()
             shown = ''.join(text for _, text in terminal.fragments())
             self.assertIn('失败', shown)
@@ -215,6 +215,20 @@ class UITests(unittest.TestCase):
             self.assertIn('用户正文 ≈10 tokens', transcript())
             self.assertIn('回复正文 ≈10 tokens', transcript())
             terminal.toggle_details()
+
+    def test_redirected_output_preserves_supported_text_and_transcript(self):
+        for encoding in ('gbk', 'ascii', 'cp1252', 'utf-8'):
+            terminal = Terminal(Redactor(), plain=True)
+            terminal.tty = True  # Interactive stdin with redirected stdout replays history.
+            raw = io.BytesIO()
+            with self.subTest(encoding=encoding), io.TextIOWrapper(raw, encoding, newline='') as stream:
+                with contextlib.redirect_stdout(stream):
+                    terminal.user('中文 • 😀')
+                    terminal.restore([{'role': 'user', 'content': '中文 • 😀'}])
+                expected = '› 中文 • 😀\n\n'
+                self.assertEqual(raw.getvalue(), (expected * 2).encode(encoding, 'backslashreplace'))
+                self.assertEqual(''.join(text for _, text in terminal.fragments()), expected)
+                self.assertEqual(stream.errors, 'strict')
 
     def test_message_spacing_in_live_and_restored_transcripts(self):
         terminal = Terminal(Redactor(), plain=True)
@@ -502,14 +516,14 @@ class UITests(unittest.TestCase):
         from miniagent.settings import select_source
         from unittest.mock import Mock
 
-        with create_pipe_input() as pipe:
+        with create_pipe_input() as pipe, contextlib.ExitStack() as cleanup:
             def factory(**kwargs):
                 return PromptSession(input=pipe, output=DummyOutput(), **kwargs)
 
             with patch("sys.stdin.isatty", return_value=True), patch(
                     "prompt_toolkit.PromptSession", side_effect=factory):
                 terminal = Terminal(Redactor())
-            self.addCleanup(terminal.close)
+            cleanup.callback(terminal.close)
             preferences = Mock()
             preferences.config.return_value = Config(provider="openai")
             send_after_prompt(terminal, pipe, "\x1b[B\r", "  https://example.com:8444/  \r",
@@ -531,13 +545,13 @@ class UITests(unittest.TestCase):
         from prompt_toolkit.input import create_pipe_input
         from prompt_toolkit.output import DummyOutput
 
-        with create_pipe_input() as pipe:
+        with create_pipe_input() as pipe, contextlib.ExitStack() as cleanup:
             def factory(**kwargs):
                 return PromptSession(input=pipe, output=DummyOutput(), **kwargs)
 
             with patch("sys.stdin.isatty", return_value=True), patch("prompt_toolkit.PromptSession", side_effect=factory):
                 terminal = Terminal(Redactor())
-            self.addCleanup(terminal.close)
+            cleanup.callback(terminal.close)
             self.assertTrue(terminal.editor.show_frame)
             self.assertEqual(terminal.editor.app.layout.current_window.style, 'class:input')
             send_after_prompt(terminal, pipe, "first\x1b\rsecond\r", "\x03", "continue\r", "\x04")

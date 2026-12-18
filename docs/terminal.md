@@ -11,6 +11,8 @@ python -m pip install -e .
 python agent.py
 ```
 
+Windows 命令行入口会将支持重新配置的标准输出和错误流设为 UTF-8。直接使用普通终端组件或重定向到 GBK 等严格编码的文本流时，若写入失败，终端仅转义无法编码的字符（例如 › 显示为 `\u203a`），会话原文保持不变。
+
 输入 `/skills` 刷新并列出 [Agent Skills](usage.md#agent-skills)。增强终端在任务开头输入 `$`、`$system:`、`$global:` 或 `$workspace:` 后可按 Tab 补全。
 
 ## 回复样式与工具记录
