@@ -1412,6 +1412,7 @@ class LiveTerminalTests(unittest.TestCase):
         with self.terminal() as env:
             secret = 'test-pasted-key-456'
             ready, pasted = threading.Event(), threading.Event()
+            address_ready = threading.Event()
 
             def rendered(app, text):
                 request = env.ui._request
@@ -1419,6 +1420,8 @@ class LiveTerminalTests(unittest.TestCase):
                     ready.set()
                     if env.ui.editor.default_buffer.text.strip() == secret:
                         pasted.set()
+                elif request and request.get('label') == 'GPT API 地址':
+                    address_ready.set()
             self.observe(env.ui, rendered)
 
             def keys():
@@ -1426,11 +1429,12 @@ class LiveTerminalTests(unittest.TestCase):
                 env.pipe.send_text('\x1b[200~' + secret + '\r\n\x1b[201~')
                 self.wait(pasted)
                 env.pipe.send_text('\n')
+                self.wait(address_ready)
+                env.pipe.send_text('https://example.com/v1\n')
             env.send(keys)
             self.assertEqual(env.ui.ask('API key', secret=True), secret)
             self.assertEqual(list(env.ui.editor.history.get_strings()), [])
             self.assertEqual(env.ui.events, [])
-            env.pipe.send_text('https://example.com/v1\n')
             self.assertEqual(env.ui.ask('GPT API 地址'), 'https://example.com/v1')
 
     def test_first_time_credentials_can_be_entered_saved_and_reloaded(self):

@@ -257,10 +257,14 @@ class ProcessManagerTests(unittest.TestCase):
     def test_quiet_poll_waits_for_notification_without_periodic_checks(self):
         started = self.manager.run(python_command("import time;time.sleep(10)"), yield_time_ms=0)
         job = self.manager._jobs[started["job_id"]]
-        with mock.patch.object(job.changed, "wait", wraps=job.changed.wait) as wait:
-            result = self.manager.poll(job.job_id, wait_ms=150)
+        # A real condition may wake early. Check the requested wait against a
+        # controlled deadline longer than the cancellation polling interval.
+        with mock.patch.object(processes, "time") as clock, mock.patch.object(job.changed, "wait") as wait:
+            clock.monotonic.return_value = job.started
+            wait.side_effect = lambda seconds: setattr(clock.monotonic, "return_value", job.started + 0.5)
+            result = self.manager.poll(job.job_id, wait_ms=500)
         self.assertFalse(result["complete"])
-        self.assertEqual(wait.call_count, 1)
+        wait.assert_called_once_with(0.5)
 
     def test_runtime_metadata_uses_original_deadline_and_stops_at_completion(self):
         started = self.manager.run(python_command("import time;time.sleep(10)"), timeout=30, yield_time_ms=0)
