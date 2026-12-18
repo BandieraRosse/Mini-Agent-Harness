@@ -89,7 +89,7 @@ class SettingsTests(unittest.TestCase):
                 arguments = [] if startup else ["--provider", "openai"]
                 prompts = ["/quit"] if startup else ["/model", "/quit"]
                 opus = "claude-opus-5-5-high"
-                selections = ["openai", opus] if startup else [opus]
+                selections = ["openai", opus, "high"] if startup else [opus, "high"]
                 output = io.StringIO()
                 with patch.object(Terminal, "__init__", terminal_init), \
                         patch.object(Terminal, "read", side_effect=prompts), \
@@ -104,13 +104,14 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(code, 0, output.getvalue())
                 catalog.assert_called_once_with()
                 client.assert_any_call(config, "gateway-key")
-                self.assertEqual([value for value, _ in choose.call_args.args[1]], [
+                self.assertEqual([value for value, _ in choose.call_args_list[-2].args[1]], [
                     "partner-model", "gpt-6.2-astra", "gpt-6.2-sol", "gemini-4-neon-xhigh",
                     opus, "gpt-5.6-sol", "gemini-3-flash", config.model,
                     "__miniagent_manual_model__",
                 ])
-                self.assertEqual(choose.call_args.kwargs["default"], config.model)
+                self.assertEqual(choose.call_args_list[-2].kwargs["default"], config.model)
                 self.assertEqual(Preferences().config().model, opus)
+                self.assertEqual(Preferences().config().reasoning_effort, "high")
 
     def test_fixed_groups_and_new_ids(self):
         self.assertEqual(len(KNOWN), sum(len(names) for _, names in MODEL_GROUPS))
@@ -135,7 +136,7 @@ class SettingsTests(unittest.TestCase):
         sonnet = "claude-sonnet-5-5"
         config = Config(provider="openai", model=sonnet)
         self.assertTrue(supported(config, "auto"))
-        self.assertEqual(config.endpoint, "https://124.221.221.10:8443/v1/chat/completions")
+        self.assertEqual(config.endpoint, "https://124.221.221.10:8443/v1/responses")
         offline = model_menu(Config(provider="openai", model="manual"))
         self.assertIn(sonnet, offline)
         self.assertIn("manual", offline)
@@ -200,15 +201,15 @@ class SettingsTests(unittest.TestCase):
         output = io.StringIO()
         with patch("miniagent.cli.load_api_key", return_value="gateway-key"), \
                 patch("miniagent.cli.ChatClient") as client, \
-                patch.object(Terminal, "choose", return_value="__miniagent_manual_model__") as choose, \
+                patch.object(Terminal, "choose", side_effect=["__miniagent_manual_model__", "auto"]) as choose, \
                 patch.object(Terminal, "ask", return_value="gemini-manual"), \
                 patch("sys.stdin", io.StringIO("/model\n/quit\n")), redirect_stdout(output), redirect_stderr(output):
             client.return_value.list_models.side_effect = APIError("API HTTP 404: missing", 404)
             code = main(["--plain", "--no-save", "--provider", "openai", "-C", str(self.root)])
         self.assertEqual(code, 0, output.getvalue())
         self.assertIn("API HTTP 404", output.getvalue())
-        self.assertIn("gpt-6.2-sol", [value for value, _ in choose.call_args.args[1]])
-        self.assertIn("claude-opus-5-5-high", [value for value, _ in choose.call_args.args[1]])
+        self.assertIn("gpt-6.2-sol", [value for value, _ in choose.call_args_list[-2].args[1]])
+        self.assertIn("claude-opus-5-5-high", [value for value, _ in choose.call_args_list[-2].args[1]])
         self.assertEqual(Preferences().config().model, "gemini-manual")
 
     def test_plain_menu_accepts_number_and_blank_cancels(self):
@@ -237,7 +238,7 @@ class SettingsTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(Terminal, "__init__", terminal_init), \
                 patch.object(Terminal, "read", side_effect=prompts), \
-                patch.object(Terminal, "choose", side_effect=[None, None, "gpt-6-sol"]) as choose, \
+                patch.object(Terminal, "choose", side_effect=[None, None, "gpt-6-sol", "auto"]) as choose, \
                 patch.object(Terminal, "ask", return_value=""), \
                 patch("miniagent.cli.load_api_key") as loader, \
                 patch("miniagent.cli.credentials") as connect, \
@@ -248,9 +249,9 @@ class SettingsTests(unittest.TestCase):
         loader.assert_not_called()
         connect.assert_not_called()
         catalog.assert_not_called()
-        self.assertIn('gpt-6-sol', [value for value, _ in choose.call_args_list[-1].args[1]])
+        self.assertIn('gpt-6-sol', [value for value, _ in choose.call_args_list[-2].args[1]])
         self.assertTrue({'gpt-6.2-astra', 'gpt-6.2-sol'} <=
-                        {value for value, _ in choose.call_args_list[-1].args[1]})
+                        {value for value, _ in choose.call_args_list[-2].args[1]})
         self.assertIn("openai/persisted-model", output.getvalue())
         self.assertNotIn("未知命令", output.getvalue())
         self.assertEqual(Preferences().config().provider, "openai")

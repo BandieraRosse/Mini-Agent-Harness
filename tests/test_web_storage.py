@@ -118,7 +118,7 @@ class WorkspaceTests(StorageCase):
         self.addCleanup(web.close)
         state = web.state(None)
         self.assertEqual(state["permission"], "ask")
-        self.assertIn(state["search"], ("Bing", "Exa", None))
+        self.assertIn(state["search"], ("auto", "native", "bing", "exa", None))
         self.assertEqual(web.state(state["revision"]), {})
         for text in ["/permissions trust", "/provider", "/settings", "/resume", "send"]:
             with self.assertRaises(ValueError):

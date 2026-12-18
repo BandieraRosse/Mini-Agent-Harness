@@ -12,11 +12,11 @@ from . import __version__
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
 from .compact_display import restore_reports, count_line
 from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
-from .transcript import SummaryRecord, TextRecord, Transcript
+from .transcript import TextRecord, Transcript
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
 from .presentation import ToolRecord, tool_fragments
 from .security import StreamRedactor
-
+from .reply import thought
 
 HELP = help_text()
 STYLES = {
@@ -264,34 +264,34 @@ class Terminal(Transcript):
             self._changed()
 
     def reasoning_delta(self, part):
-        self.summary_delta(part, deepseek=True)
+        self.summary_delta(part, full=True)
 
-    def summary_delta(self, part, *, deepseek=False):
+    def summary_delta(self, part, *, full=False):
         with self._lock:
-            if self.summary_record and self.summary_record.deepseek != deepseek:
-                if not deepseek:
+            if self.summary_record and self.summary_record.full != full:
+                if not full:
                     return
                 self.summary_record.text = ''
-                self.summary_record.deepseek = True
+                self.summary_record.full = True
                 self.summary_redactor = StreamRedactor(self.redact)
             if self.summary_record is None:
-                self.summary_record = SummaryRecord(deepseek=deepseek)
+                self.summary_record = self._summary_record(full=full)
                 self.events.insert(self._request_start_index, self.summary_record)
             self.summary_record.text += self._safe(self.summary_redactor.feed(part))
             self._changed()
 
-    def finish_summary(self, canonical=None, *, interrupted=False, deepseek=False):
+    def finish_summary(self, canonical=None, *, interrupted=False, full=False):
         with self._lock:
             if self.request_started is None:
                 return
             if self.summary_record is None:
                 if not canonical:
                     return
-                self.summary_record = SummaryRecord()
+                self.summary_record = self._summary_record()
                 self.events.insert(self._request_start_index, self.summary_record)
             record = self.summary_record
             if canonical:
-                record.deepseek = deepseek
+                record.full = full
                 record.text = self._safe(canonical)
             record.interrupted |= interrupted
             if record.elapsed is None:
@@ -299,7 +299,7 @@ class Terminal(Transcript):
                     record.text += self._safe(self.summary_redactor.feed('', final=True))
                 record.elapsed = monotonic() - self.request_started
                 if self.editor is None:
-                    self._write(list(record.fragments(self.detailed)))
+                    self._write(list(record.fragments(self.detailed or record.expanded)))
             self._changed()
             return record.elapsed
 
@@ -755,10 +755,9 @@ class Terminal(Transcript):
 
     def _restore_reply(self, message, records, counts):
         self._group += 1
-        deepseek = message.get('deepseek_thinking') is True
-        summary = message.get('reasoning_content' if deepseek else 'reasoning_summary')
+        summary, full = thought(message, self.thinking_display)
         if isinstance(summary, str) and summary.strip():
-            record = SummaryRecord(self._safe(summary), deepseek=deepseek)
+            record = self._summary_record(self._safe(summary), full=full)
             record.elapsed = message.get('summary_seconds')
             self.events.append(record)
         if message.get('completion_deferred'):
@@ -771,6 +770,8 @@ class Terminal(Transcript):
                                           elapsed=message.get('reply_seconds')))
         if message.get('phase_missing'):
             self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
+        for note in message.get("search_notes", ()):
+            self.events.append(TextRecord(self._safe(note) + "\n", "notice"))
         self._restore_calls(message, records)
         if counts:
             note = ' · 未收到公开摘要' if counts['reasoning'] and not summary else ''

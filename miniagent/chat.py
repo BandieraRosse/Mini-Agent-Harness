@@ -2,6 +2,7 @@
 import json
 
 from .images import parts
+from .capabilities import replayable
 from .protocol import _phase_fields, _validate_completion
 from .transport import APIError, _events, _StreamEnded
 
@@ -21,6 +22,8 @@ def payload(config, messages, tools, stream):
         clean.pop("summary_seconds", None)
         clean.pop("reply_seconds", None)
         clean.pop("deepseek_thinking", None)
+        clean.pop("reasoning_source", None)
+        clean.pop("search_notes", None)
         clean.pop("reasoning_summary", None)
         clean.pop("responses_reasoning", None)
         clean.pop("responses_items", None)
@@ -33,7 +36,7 @@ def payload(config, messages, tools, stream):
             clean['content'] = 'Unaccepted draft; required job results were still pending:\n' + (clean.get('content') or '')
         if phase and isinstance(clean.get("content"), str):
             clean["content"] = f"[{phase}]\n" + clean["content"]
-        if config.provider == "openai":
+        if not replay_chat(message, config):
             clean.pop("reasoning_content", None)
         clean_messages.append(clean)
     if clean_messages and clean_messages[0]["role"] == "system":
@@ -41,12 +44,25 @@ def payload(config, messages, tools, stream):
     payload: dict = {"model": config.model, "messages": clean_messages, "stream": stream}
     limit_field = "max_completion_tokens" if config.provider == "openai" else "max_tokens"
     payload[limit_field] = config.max_tokens
+    set_effort(config, payload)
     if stream:
         payload["stream_options"] = {"include_usage": True}
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
     return payload
+
+
+def replay_chat(message, config):
+    return config.provider != "openai" and replayable(message, config)
+
+
+def set_effort(config, payload):
+    if config.reasoning_effort != "auto":
+        if config.provider == "deepseek":
+            payload["thinking"] = {"type": "disabled" if config.reasoning_effort == "none" else "enabled"}
+        if config.provider != "deepseek" or config.reasoning_effort != "none":
+            payload["reasoning_effort"] = config.reasoning_effort
 
 
 def _empty_trailer(choice, finish):

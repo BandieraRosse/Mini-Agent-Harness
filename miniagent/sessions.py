@@ -120,8 +120,21 @@ def _validate_message(message):
         raise ValueError("Invalid message content")
     if message["role"] == "user" and not isinstance(message.get("content"), str):
         raise ValueError("User messages must contain text")
+    _validate_display(message)
     _validate_reasoning(message)
     _validate_phase(message)
+
+
+def _legacy_reasoning(message):
+    return message.get("responses_items") and message.get("reasoning_content") and "reasoning_source" not in message
+
+
+def _validate_display(message):
+    if "search_notes" in message and (not isinstance(message["search_notes"], list)
+                                      or not all(isinstance(note, str) for note in message["search_notes"])):
+        raise ValueError("Invalid stored search details")
+    if "reasoning_source" in message and not isinstance(message["reasoning_source"], str):
+        raise ValueError("Invalid reasoning source")
 
 
 def _validate_reasoning(message):
@@ -463,7 +476,7 @@ class Session:
         # Legacy DeepSeek Responses sessions predate per-message display flags.
         if data.get("provider") == "deepseek":
             for message in messages:
-                if message.get("responses_items") and message.get("reasoning_content"):
+                if _legacy_reasoning(message):
                     message.setdefault("deepseek_thinking", True)
         start = data.get("context_start", 0)
         preview_until = data.get("context_preview_until", start)

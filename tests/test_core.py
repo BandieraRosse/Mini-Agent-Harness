@@ -35,7 +35,7 @@ class ScriptedClient:
         self.responses = iter(responses)
         self.requests = []
 
-    def complete(self, messages, tools=None, on_text=None, stream=True, on_tool=None, *, on_summary=None, on_thinking=None, phase_diagnostics=False, compaction_limit=None):
+    def complete(self, messages, tools=None, on_text=None, stream=True, on_tool=None, *, on_summary=None, on_reasoning=None, on_thinking=None, phase_diagnostics=False, compaction_limit=None):
         self.requests.append({"messages": copy.deepcopy(messages), "tools": tools, "stream": stream})
         if phase_diagnostics:
             self.requests[-1]["phase_diagnostics"] = True
@@ -190,7 +190,7 @@ class AgentTests(StorageCase):
     def test_final_text_reaches_ui_while_request_is_still_streaming(self):
         agent = self.agent()
 
-        def complete(messages, tools=None, on_text=None, on_tool=None, on_summary=None, on_thinking=None):
+        def complete(messages, tools=None, on_text=None, on_tool=None, on_summary=None, on_reasoning=None, on_thinking=None):
             for part in ('[final', '_answer]', '\n', 'hello', ' world'):
                 on_text(part)
                 if part == 'hello':
@@ -205,7 +205,7 @@ class AgentTests(StorageCase):
         agent = self.agent(completion(None, [call('a', '{"value":1}')]), completion('done'))
         original = agent.client.complete
 
-        def complete(messages, tools=None, on_text=None, on_tool=None, on_summary=None, on_thinking=None):
+        def complete(messages, tools=None, on_text=None, on_tool=None, on_summary=None, on_reasoning=None, on_thinking=None):
             on_tool({'index': 0, 'id': 'a', 'name': 'example_tool',
                      'arguments': '{"value":1}'})
             return original(messages, tools=tools, on_text=on_text, on_tool=on_tool)
@@ -220,7 +220,7 @@ class AgentTests(StorageCase):
     def test_failed_stream_discards_tool_preview_before_repair(self):
         agent = self.agent()
 
-        def complete(messages, tools=None, on_text=None, on_tool=None, on_summary=None, on_thinking=None):
+        def complete(messages, tools=None, on_text=None, on_tool=None, on_summary=None, on_reasoning=None, on_thinking=None):
             on_tool({'index': 0, 'id': 'a', 'name': 'example_tool',
                      'arguments': '{"value":1}'})
             raise APIError('stream ended before DONE')
@@ -251,7 +251,7 @@ class AgentTests(StorageCase):
                + b'data: {"error":{"message":"private test-secret-key"}}\n\n')
         for enabled in (False, True):
             agent = self.agent(phase_diagnostics=enabled)
-            client = ChatClient(Config(model='deepseek-chat', max_retries=0), 'test-secret-key')
+            client = ChatClient(Config(api_mode='chat', model='deepseek-chat', max_retries=0), 'test-secret-key')
             response = io.BytesIO(raw)
             response.headers = {'x-request-id': 'req-123'}
             response.status = 200
@@ -271,7 +271,7 @@ class AgentTests(StorageCase):
 
     def test_tool_finish_with_null_trailer_executes_once(self):
         agent = self.agent()
-        client = ChatClient(Config(model='deepseek-chat', max_retries=0), 'test-secret-key')
+        client = ChatClient(Config(api_mode='chat', model='deepseek-chat', max_retries=0), 'test-secret-key')
         def event(delta, finish=None):
             return ('data: ' + json.dumps({'choices': [{'delta': delta, 'finish_reason': finish}]}) + '\n\n').encode()
         done = b'data: [DONE]\n\n'

@@ -4,7 +4,9 @@
 
 ## 联网搜索与网页读取
 
-默认开启。启动时显示联网状态和所用引擎。终端输入 `/search` 查看状态，`/search off` 关闭，`/search on` 开启。开关保存到用户配置，跨项目和重启生效。终端与浏览器启动时都可以用 `--search` 或 `--no-search` 临时覆盖偏好。浏览器运行中不支持切换。
+默认 `/search auto`。内置 8443 和官方 OpenAI 的 Responses 请求优先使用厂商搜索。其他端点、Chat、逐次审批模式或接口明确拒绝厂商搜索时，提供 MiniAgent 的 Bing 搜索。界面在调用时标明来源。厂商搜索直接在服务端进行，引用取决于接口返回。若模型没有发起搜索，不会自动重发整轮。
+
+用 `/search` 查看状态，`/search off` 关闭，`/search on` 恢复自动。`/search bing`、`/search exa` 指定本地引擎，`/search native` 要求厂商搜索，不能配合 Chat 或逐次审批。设置跨项目和重启生效。终端与浏览器可用 `--search`、`--no-search` 临时覆盖开关，`--search-mode auto|native|bing|exa` 指定模式。已保存的关闭偏好继续生效。
 
 ```bash
 miniagent "阅读 https://docs.python.org/3/library/asyncio.html 并概括用途"
@@ -12,11 +14,11 @@ miniagent --search --ask
 miniagent web --no-search
 ```
 
-网页读取和默认的 Bing 搜索无需搜索密钥。Bing 查询词和域名条件发送给 cn.bing.com。先请求 RSS，结果为空、相关性低或域名过滤后无匹配时，可改写一次查询再查 RSS，仍不足时尝试 HTML。网络或格式异常可直接尝试 HTML。一次搜索最多发出 3 次请求，各自审批。拒绝审批、验证码、HTTP 401、403 或 429 会停止搜索。
+网页读取和本地 Bing 搜索无需搜索密钥。Bing 查询词和域名条件发送给 cn.bing.com。先请求 RSS，结果为空、相关性低或域名过滤后无匹配时，可改写一次查询再查 RSS，仍不足时尝试 HTML。网络或格式异常可直接尝试 HTML。一次搜索最多发出 3 次请求，各自审批。拒绝审批、验证码、HTTP 401、403 或 429 会停止搜索。
 
 建议每次只查一个主题。例如先查“大模型发布”发现线索，再按精确型号搜索，最后用 `web_fetch` 查看官方公告。用 `domains` 指定允许的来源。搜索结果的相关性评分只衡量主题匹配，RSS 日期可能反映抓取或更新。问“本周发布”时还要核对原文发布日期。
 
-如需改用 Exa，在终端 `/settings` 选择「设置 Exa 搜索密钥」，可仅本次使用或保存到用户配置目录的 `keys/exa.key`。启动时优先使用环境变量 `EXA_API_KEY`。配置密钥不会自动开启联网。配置后搜索只向 Exa 发送查询词和域名过滤条件，可能产生费用。读取网页会直接访问目标地址。查询、URL 和返回内容会进入模型上下文及已启用的会话归档，避免输入机密信息或带令牌的网址。
+如需改用 Exa，在终端 `/settings` 选择「设置 Exa 搜索密钥」，可仅本次使用或保存到用户配置目录的 `keys/exa.key`。启动时优先使用环境变量 `EXA_API_KEY`。配置密钥不会自动开启联网。选择 `/search exa` 后搜索只向 Exa 发送查询词和域名过滤条件，可能产生费用。读取网页会直接访问目标地址。查询、URL 和返回内容会进入模型上下文及已启用的会话归档，避免输入机密信息或带令牌的网址。
 
 开启后，`ask` 模式逐次审批查询和网页请求（包括重定向），`trust` 和 `read-only` 模式自动执行。若只想分析本地代码，可用 `--read-only --no-search`。关闭联网工具不限制 Shell 或模型接口的网络访问。详见[工具参考](tools.md#联网工具)。
 
@@ -43,7 +45,7 @@ miniagent -C /path/to/project --ask
 miniagent --provider openai --model gpt-6.2-sol
 
 # 默认中转的 Luna，使用 Responses 和高思考档
-miniagent --provider openai --model gpt-6-luna
+miniagent --provider openai --model gpt-6-luna --reasoning-effort high
 
 # Google AI Pro 经同一 CLIProxy 网关调用 Gemini
 miniagent --provider openai --base-url https://124.221.221.10:8443/v1 --model gemini-4-neon-xhigh
@@ -64,9 +66,13 @@ miniagent --provider openai --base-url https://example.com:8443/v1 --model your-
 miniagent --no-save --plain
 ```
 
-`--base-url` 可填服务根路径、API 前缀（如 `/v1`），或完整接口路径。`openai` 来源填写根地址时自动补上 `/v1`。在默认中转选择 `gpt-6-luna` 时使用 Responses，以高思考档请求公开摘要。其他 OpenAI 兼容模型和自定义网关默认使用 Chat Completions。要为本次运行指定协议，可传入以 `/responses` 或 `/chat/completions` 结尾的完整 URL。同一服务前缀沿用已保存的密钥。只允许 HTTPS；本机 loopback 服务可用 HTTP，证书校验保持开启。
+`--base-url` 可填服务根路径、API 前缀或完整接口路径。`openai` 来源的根地址自动补 `/v1`。在 `auto` 模式下，官方 DeepSeek、OpenAI 和内置中转 8443 默认使用 Responses。8445 和其他自定义网关默认使用 Chat Completions。完整路径 `/responses` 或 `/chat/completions` 锁定对应协议。两个同前缀接口共用密钥。仅允许 HTTPS，本机 loopback 可用 HTTP。
 
-官方 DeepSeek 地址上的 `deepseek-flash` 和 `deepseek-v4-pro` 默认使用 Responses。现有 API key 可以直接使用。可通过 `--base-url https://api.deepseek.com/chat/completions` 显式选择 Chat Completions。自定义 DeepSeek 网关及其他模型继续使用 Chat Completions。 [DeepSeek Responses 指南](https://api-docs.deepseek.com/guides/responses_api/)
+用 `/api` 查看生效协议，`/api chat` 或 `/api responses` 强制选择，`/api auto` 恢复自动。启动参数 `--api-mode auto|responses|chat` 可覆盖协议偏好。仅在自动模式且接口明确拒绝 Responses 时回退 Chat。收到内容后断流、认证失败、限流或超时都不会触发跨协议重发。
+
+`/model` 先选模型，再选思考档位，取消第二步会保留原模型。档位按来源和模型记忆。`auto` 沿用上游默认，DeepSeek 可选 `none/low/high/max`，OpenAI 兼容来源提供 `none/low/medium/high/xhigh`。网关可能固定档位或拒绝某些参数。直接使用 `/model gpt-6.3-astra high` 或 `--reasoning-effort high` 也可指定。旧配置中已选的 Responses Luna 首次迁移保留 high。
+
+`/thinking auto` 优先展示返回的思考文本，其次显示公开摘要。`full` 默认展开，`summary` 仅看公开摘要，`off` 隐藏文本。这是显示偏好，推理用量与会话回放独立处理。启动时可用 `--thinking-display`。
 
 排查模型是否提供阶段信号时，可运行 `miniagent --provider openai --model gpt-6.2-sol --phase-diagnostics`。该选项默认关闭；启用后，终端在收到无阶段正文时显示诊断，包括接口类型、结束原因、常见位置是否出现阶段字段，以及正文标记是否被采纳。成功回复的阶段诊断不写入会话文件。它只反映客户端看到的响应，不能单独判断是模型还是网关漏发。
 
@@ -126,7 +132,7 @@ workspaces/<目录名-路径摘要>/
 
 交互启动依次选择来源、确认 OpenAI 兼容 API 地址、配置 API key 和选择模型。启动时指定 `--resume`、`--provider`、`--model` 或 `--base-url` 会跳过启动菜单。来源和模型菜单默认选中当前配置，首次启动沿用内置默认值。即使远端列表缺少已保存的模型，也可直接选中。非交互输入不弹菜单。`/settings` 可以修改来源、URL、模型、API key 及查看存储位置。增强终端用方向键和 Enter，Esc 取消；普通交互终端输入编号，有默认项时留空确认、输入 0 取消，其他菜单留空取消。
 
-用户目录为 Windows `%LOCALAPPDATA%\MiniAgent`，Linux/macOS `${XDG_CONFIG_HOME:-~/.config}/miniagent`。`config.json` 保存联网开关、当前来源、各来源模型与地址；`keys/<来源>-<地址摘要>.key` 独立保存 API key。配置不跟随安装版本或项目目录，正常升级不会覆盖。项目指令 `AGENTS.md` 仍从项目读取，会话使用集中存储。
+用户目录为 Windows `%LOCALAPPDATA%\MiniAgent`，Linux/macOS `${XDG_CONFIG_HOME:-~/.config}/miniagent`。`config.json` 保存联网开关、搜索模式、思考显示、各模型档位、协议偏好、当前来源、各来源模型与地址；`keys/<来源>-<地址摘要>.key` 独立保存 API key。配置不跟随安装版本或项目目录，正常升级不会覆盖。项目指令 `AGENTS.md` 仍从项目读取，会话使用集中存储。
 
 优先级为本次命令行参数、已保存配置、内置默认值。命令行覆盖本身不写回；交互切换会保存。`--trust` 等权限仅本次运行有效。切换来源会保存旧会话、停止后台任务并开始新会话；同一来源切换模型保留上下文。
 
@@ -193,11 +199,13 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 | `/cancel JOB_ID` | 停止指定的后台任务及其子进程 |
 | `/save` | 保存；`--no-save` 下提示当前不保存 |
 | `/compact` | 立即压缩较早上下文 |
-| `/model` | 查询当前服务的候选模型；`/model 名称` 直接切换并保留上下文 |
+| `/model` | 先选模型再选思考档位，直接切换用 `/model 名称 [档位]` |
+| `/api` | 查看或切换 auto、responses、chat |
+| `/thinking` | 查看或切换 auto、full、summary、off |
 | `/settings` | API 来源、URL、模型、密钥保存和存储位置 |
 | `/provider` | 选择来源；也支持 `/provider deepseek|openai`，保存选择并开始新会话 |
 | `/permissions` | 选择 ask/trust/read-only；`rules` 查看本会话记住的命令，`reset` 清除 |
-| `/search [on\|off]` | 查看或切换联网工具 |
+| `/search` | 查看或选择 auto、native、bing、exa、off |
 | `/status` | 模型、目录、权限、消息数和状态 |
 | `/stats [工具名]` | 本地查看当前会话的工具调用次数、失败次数及参数和结果的估算 token。指定工具名可查看逐次明细。`poll_command` 分列模型发起和运行时自动轮询次数。 |
 | `/stats turns` | 按任务查看已收到的模型回复次数、输入、缓存命中、输出和推理 token。自动压缩计入对应任务，手动压缩仅计入会话总量。 |
@@ -206,7 +214,7 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 
 安装包默认带上 `prompt-toolkit`：输入 `/` 显示中文命令菜单，方向键选择、Tab 补全、Enter 执行；Alt+Enter 或 Ctrl+J 换行。中文、英文及常见组合字符使用一致的光标与删除规则。原 `/approval` 作为 `/permissions` 的兼容别名保留。
 
-增强终端可预览 Responses 正文，完整响应确认后只保留一份。官方 DeepSeek 返回思考文本时，增强终端实时预览前三行和后三行，单击思考标题可展开或收起。其他服务显示其提供的公开摘要。只有活动信号时，底栏显示思考状态和耗时。
+增强终端预览 Responses 正文，完整响应确认后只保留一份。思考文本和公开摘要可单击标题展开或收起。只有推理活动时显示状态，未收到可展示文本时不生成替代内容。
 
 工具默认显示动作摘要和末三行输出。点击标题或折叠提示可单独展开与收起。上下文压缩时默认展开进度与索引，完成后收起，点击可查看每项建议、校验和纠正结果、摘要、预算与消息去向。恢复会话后可在原对话位置查看已保存的压缩记录。Ctrl+T 在原界面切换可读的工具调用详情与输出，不显示内部 JSON 字段，保留输入草稿及光标。PgUp/PgDn 在输入或执行期间直接翻阅记录，不移动输入光标；Ctrl+Home 跳到开头，Ctrl+End 跟随最新输出。输入时 Esc 可从详情返回摘要。`--verbose` 初始启用详情，也适用于输出重定向。
 
@@ -280,7 +288,7 @@ miniagent -C /path/to/project --resume SESSION_ID --no-save
 
 ## 图片输入
 
-`--media`、`--image` 和 `-i` 共用附件队列，交互命令 `/media` 与 `/image` 相同。可混合添加最多 4 个附件，每个最多 4 MiB。图片之外支持按文件头识别 WAV、MP3、MP4 和 WebM。音视频只在显式指定 `--vision on`、来源为 `openai` 且使用 Chat Completions 时发送。请先确认模型和网关接受 `input_audio` 或 `video_url`。Responses 下会拒绝音视频。程序不转码、不提取帧、不做语音识别，理解能力由模型提供。
+`--media`、`--image` 和 `-i` 共用附件队列，交互命令 `/media` 与 `/image` 相同。可混合添加最多 4 个附件，每个最多 4 MiB。图片之外支持按文件头识别 WAV、MP3、MP4 和 WebM。音视频只在显式指定 `--vision on`、来源为 `openai` 且使用 Chat Completions 时发送。请先确认模型和网关接受 `input_audio` 或 `video_url`。自动模式遇到音视频会为该请求选择 Chat。强制 Responses 时拒绝音视频。程序不转码、不提取帧、不做语音识别，理解能力由模型提供。
 
 ```bash
 miniagent --provider openai --model my-audio-model --vision on --media sample.wav "整理这段录音"

@@ -9,7 +9,8 @@ from pathlib import Path
 from . import __version__
 from .api import APIError, ChatClient
 from .config import DEFAULT_OUTPUT_TOKENS, PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
-from .model_menu import choose_model, model_menu
+from .config import API_MODES, EFFORTS, DISPLAYS, SEARCH_MODES
+from .model_menu import choose_effort, choose_model, model_menu
 from .settings import select_source, credentials, DisconnectedClient
 from .context import fixed_messages
 from .core import Agent
@@ -52,9 +53,13 @@ def parser(*, web=False):
         result.set_defaults(task=None, prompt=None)
     result.add_argument("--vision", choices=("auto", "on", "off"), default="auto", help="Media input (audio/video require on and compatible Chat API)")
     result.add_argument("--search", action=argparse.BooleanOptionalAction,
-                        help="Override saved web access for this run (default on, Bing or Exa with key)")
+                        help="Override saved web access for this run (default auto, native or Bing)")
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
     result.add_argument("--provider", choices=["deepseek", "openai"])
+    result.add_argument("--api-mode", choices=API_MODES)
+    result.add_argument("--reasoning-effort", choices=EFFORTS)
+    result.add_argument("--thinking-display", choices=DISPLAYS)
+    result.add_argument("--search-mode", choices=SEARCH_MODES)
     result.add_argument("--model", help="Override the provider's model")
     result.add_argument("--base-url", help=f"Model API base URL (OpenAI-compatible default: {PROVIDERS['openai'][0]})")
     result.add_argument("--timeout", type=positive_int, default=120, help="HTTP timeout in seconds")
@@ -180,8 +185,13 @@ class Application:
         args.search = self.preferences.search_enabled(args.search)
         self.config = self.preferences.config(provider=args.provider, model=args.model,
                                               base_url=args.base_url, timeout=args.timeout)
-        self.config = replace(self.config, max_tokens=args.max_output_tokens)
+        self.config = self.overrides(self.config)
         self.session = Session(self.workspace, self.config.provider, self.config.model, save=not args.no_save)
+
+    def overrides(self, config):
+        fields = ("api_mode", "reasoning_effort", "thinking_display", "search_mode")
+        values = {key: getattr(self.args, key) for key in fields if getattr(self.args, key)}
+        return replace(config, max_tokens=self.args.max_output_tokens, **values)
 
     def start_terminal(self):
         args, ui = self.args, self.ui
@@ -220,7 +230,8 @@ class Application:
 
     def initial_source(self):
         args = self.args
-        if args.provider is not None or args.model is not None or args.base_url is not None:
+        if args.provider is not None or args.model is not None or args.base_url is not None or any(
+                (args.api_mode, args.reasoning_effort, args.thinking_display, args.search_mode)):
             return None
         selected = select_source(self.ui, self.preferences, self.config)
         if selected:
@@ -231,7 +242,10 @@ class Application:
         return selected
 
     def update_header(self):
-        self.ui.set_header(self.workspace, self.config.provider, self.config.model, save=not self.args.no_save)
+        model = self.config.model
+        if self.config.reasoning_effort != "auto":
+            model += " · " + self.config.reasoning_effort
+        self.ui.set_header(self.workspace, self.config.provider, model, save=not self.args.no_save)
 
     def initialize(self, interactive, *, saved_only=False):
         ui, args = self.ui, self.args
@@ -267,10 +281,13 @@ class Application:
         if self.processes is not None:
             self.processes.close()
             ui.approval_rules.clear()
+        ui.thinking_display = self.config.thinking_display
         self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key, self.exa_key))
         tools = ToolRegistry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
                              skills=self.skills)
         tools.search_enabled, tools.exa_key = args.search, self.exa_key
+        tools.search_mode = self.config.search_mode
+        tools.search_notice = ui.notice
         self.pending_images.clear()
         self.agent = Agent(self.make_client(self.config), self.session, tools, self.redact.value(self.fixed),
                            ui, args.max_rounds, args.context_chars, args.context_tokens,
@@ -294,11 +311,17 @@ class Application:
         model = args.model if initial and args.model else data.get("model")
         if not isinstance(model, str) or not model or any(c.isspace() for c in model):
             return self.config
+        return self._restore_model(provider, model, initial)
+
+    def _restore_model(self, provider, model, initial):
+        args = self.args
         if provider == self.config.provider:
-            return replace(self.config, model=model)
+            return replace(self.config, model=model, reasoning_effort=(
+                self.config.reasoning_effort if model == self.config.model or initial and args.reasoning_effort
+                else self.preferences.effort(provider, model)))
         config = self.preferences.config(provider=provider, model=model, timeout=args.timeout,
                                          base_url=args.base_url if initial else None)
-        return replace(config, max_tokens=args.max_output_tokens)
+        return self.overrides(config) if initial else replace(config, max_tokens=args.max_output_tokens)
 
     def load(self, name, *, initial=False):
         self.session.load(name, save_current=not initial)
@@ -338,7 +361,10 @@ class Application:
             self.ui.notice("已新建会话，旧会话可通过 /resume 恢复。" if self.session.enabled else "已新建内存会话。")
 
     def make_client(self, config):
-        return DisconnectedClient(config) if self.key is None else ChatClient(config, self.key)
+        client = DisconnectedClient(config) if self.key is None else ChatClient(config, self.key)
+        client.notice = self.ui.notice
+        client.ask_mode = lambda: self.ui.approval == "ask"
+        return client
 
     def connect(self, edit=False, *, saved_only=False):
         if self.connected and not edit:
@@ -367,12 +393,20 @@ class Application:
             ui.notice(f"未能获取模型列表：{error}；可手动输入模型名称。")
 
     def change_model(self, model, *, announce=True):
-        if not model:
+        model, _, effort = model.partition(" ")
+        interactive = not model
+        if interactive:
             self.refresh_models()
             model = choose_model(self.ui, self.config, self.known_models)
             if not model:
                 return
-        config = replace(self.config, model=model)
+        current = (self.config.reasoning_effort if model == self.config.model
+                   else self.preferences.effort(self.config.provider, model))
+        if interactive:
+            effort = choose_effort(self.ui, self.config, model, current)
+            if not effort:
+                return
+        config = replace(self.config, model=model, reasoning_effort=effort.strip() or current)
         client = self.make_client(config)
         self.preferences.save(config)
         self.config, self.agent.client = config, client
@@ -380,7 +414,16 @@ class Application:
         self.session.data.update(provider=config.provider, model=model)
         if announce:
             self.session.save()
-            self.ui.notice(f"已切换模型: {config.provider}/{model}；对话上下文保留。")
+            self.ui.notice(f"已切换模型: {config.provider}/{model} · 思考 {config.reasoning_effort}；对话上下文保留。")
+
+    def set_mode(self, **changes):
+        config = replace(self.config, **changes)
+        if "search_mode" not in changes:
+            self.preferences.save(config)
+        self.config = config
+        self.agent.client = self.make_client(config)
+        self.agent.tools.search_mode = config.search_mode
+        self.ui.thinking_display = config.thinking_display
 
     def run_task(self, prompt=None, *, interactive=True):
         self.connect()

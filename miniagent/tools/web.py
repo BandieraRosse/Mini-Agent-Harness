@@ -252,6 +252,8 @@ def _can_fallback(exc):
 
 class WebTools:
     search_enabled = False
+    search_mode = None
+    search_notice = staticmethod(lambda text: None)
     exa_key = None
 
     def _authorize_web(self, detail):
@@ -276,7 +278,16 @@ class WebTools:
         if self.redact(query) != query or "[REDACTED]" in query:
             raise ToolError("Remove sensitive values before requesting.", "WEB_DENIED")
         query, domains = _site_filter(query, domains)
-        if not self.exa_key:
+        return self._search_engine(query, domains, max_results, category)
+
+    def _search_engine(self, query, domains, max_results, category):
+        if self.search_mode == "auto":
+            self.search_notice("MiniAgent 回退到 Bing 搜索")
+        if self.search_mode == "native":
+            raise ToolError("当前仅允许厂商搜索。", "WEB_DENIED")
+        if self.search_mode == "exa" and not self.exa_key:
+            raise ToolError("请先在 /settings 配置 Exa 密钥。", "WEB_DENIED")
+        if self.search_mode in ("auto", "bing") or not self.exa_key:
             return self._bing_search(query, domains, max_results, category)
         return self._exa_search(query, domains, max_results, category)
 

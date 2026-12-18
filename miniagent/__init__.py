@@ -1,3 +1,3 @@
 """A small, inspectable coding agent for your terminal."""
 
-__version__ = "0.4.22"
+__version__ = "0.5.0"

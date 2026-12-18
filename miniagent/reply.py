@@ -7,11 +7,19 @@ def _preview_enabled(ui):
     return ui.editor is not None or getattr(ui, "preview", False) is True
 
 
+def thought(message, mode):
+    if mode == "off":
+        return None, False
+    if mode != "summary" and message.get("reasoning_content") and message.get("deepseek_thinking") is not False:
+        return message["reasoning_content"], True
+    return message.get("reasoning_summary"), False
+
+
 class ReplyDisplay:
     def __init__(self, ui, config, pending_jobs):
         self.ui = ui
         self.native = getattr(config, "uses_responses", False)
-        self.deepseek = getattr(config, "deepseek_thinking", False) is True
+        self.mode = getattr(config, "thinking_display", "auto")
         self.preview = self.native and _preview_enabled(ui) and not pending_jobs
         self.display = MessageDisplay(ui.stream, stream_final=not pending_jobs)
 
@@ -19,21 +27,17 @@ class ReplyDisplay:
         self.ui.begin_request()
         text = self.ui.stream if self.preview else None
         callbacks = dict(on_text=text if self.native else self.display.feed,
-                         on_thinking=self.ui.set_thinking, on_summary=self.ui.summary_delta,
+                         on_thinking=self.ui.set_thinking, on_summary=self.ui.summary_delta if self.mode != "off" else None,
                          on_tool=self.ui.tool_stream)
-        if self.deepseek:
+        if self.mode in ("auto", "full"):
             callbacks["on_reasoning"] = self.ui.reasoning_delta
         return callbacks
 
     def finish_summary(self, message, ids):
         self.ui.discard_tool_stream(keep_ids=ids)
-        summary = message.get("reasoning_summary")
-        if message.get("reasoning_content"):
-            message["deepseek_thinking"] = self.deepseek
-            if self.deepseek:
-                summary = message["reasoning_content"]
-        if isinstance(summary, str) and summary.strip():
-            duration = self.ui.finish_summary(summary, deepseek=message.get("deepseek_thinking", False))
+        summary, full = thought(message, self.mode)
+        if summary:
+            duration = self.ui.finish_summary(summary, full=full)
             if type(duration) in (int, float):
                 message["summary_seconds"] = duration
         else:
@@ -49,6 +53,8 @@ class ReplyDisplay:
         else:
             self.display.finish(message, admitted=admitted)
             self.ui.end_stream()
+        for note in message.get("search_notes", ()):
+            self.ui.notice(note)
 
 
 def discard_reply(ui, config, interrupted):

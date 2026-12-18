@@ -46,12 +46,12 @@ class SummaryRecord:
     text: str = ''
     elapsed: float | None = None
     interrupted: bool = False
-    deepseek: bool = False
+    full: bool = False
     expanded: bool = False
 
     def fragments(self, detailed):
         lines = self.text.strip().splitlines()
-        label = 'DeepSeek 思考' if self.deepseek else '思考摘要'
+        label = '思考过程' if self.full else '思考摘要'
         if self.interrupted:
             label += ' · 已中断'
         if self.elapsed is not None:
@@ -74,6 +74,11 @@ class TableRecord:
 
 
 class Transcript:
+    thinking_display = "auto"
+
+    def _summary_record(self, text="", *, full=False):
+        return SummaryRecord(text, full=full, expanded=self.thinking_display == "full")
+
     def _restore_user(self, message, row):
         if 'runtime_notice' in message:
             self.events.append(TextRecord(f"· {self._safe(runtime_notice(message))}\n\n", 'notice'))

@@ -141,7 +141,8 @@ def _heading(record, width):
 def _web_heading(name, args, result):
     if name == "web_search":
         count = len(result.get("results", []))
-        return "Web search", _short(args.get("query", "")), f" · {count} 条结果" if result.get("ok") else ""
+        engine = {"bing": "Bing", "exa": "Exa"}.get(result.get("provider"), "")
+        return "Web search" + (f" · {engine}" if engine else ""), _short(args.get("query", "")), f" · {count} 条结果" if result.get("ok") else ""
     count = len(result.get("content", ""))
     return "Fetch", _short(result.get("url", args.get("url", ""))), f" · {count} chars" if result.get("ok") else ""
 

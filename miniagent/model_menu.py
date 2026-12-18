@@ -44,6 +44,8 @@ def model_menu(config, available=None):
     offline = available is None
     if offline:
         available = [config.model]
+        if config.provider == "deepseek":
+            available.extend(("deepseek-flash", "deepseek-v4-pro"))
         if config.provider == "openai":
             available.extend((*GPT_MODELS, *OFFLINE_GEMINI, *LEGACY_GEMINI_MODELS))
         if gateway:
@@ -80,3 +82,13 @@ def choose_model(ui, config, menu):
     options.append((manual, "输入其他模型名称…"))
     choice = ui.choose(f"模型 · {config.provider}", options, headings=headings, default=config.model)
     return ui.ask("模型名称") if choice == manual else choice
+
+
+def choose_effort(ui, config, model, current):
+    labels = {"auto": "跟随模型默认", "none": "关闭", "low": "低", "medium": "中",
+              "high": "高", "xhigh": "超高", "max": "最高"}
+    levels = (("auto", "none", "low", "high", "max") if config.provider == "deepseek"
+              else ("auto", "none", "low", "medium", "high", "xhigh"))
+    options = [(value, f"{labels[value]} · {value}") for value in levels]
+    return ui.choose(f"思考档位 · {model}（实际支持取决于接口）", options,
+                     default=current if current in levels else "auto")

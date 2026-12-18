@@ -38,11 +38,11 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(chat.uses_responses)
         self.assertEqual(key_path(chat), key_path(Config()))
         self.assertTrue(Config(model="deepseek-v4-pro").uses_responses)
-        self.assertFalse(Config(model="legacy-model").uses_responses)
-        self.assertEqual(Config(model="legacy-model", base_url=Config().endpoint).endpoint, chat.endpoint)
+        self.assertTrue(Config(model="legacy-model").uses_responses)
+        self.assertEqual(Config(model="legacy-model", base_url=Config().endpoint).endpoint, Config().endpoint)
         config = Config(provider="openai")
         self.assertEqual(config.model, "gpt-6-astra")
-        self.assertEqual(config.endpoint, "https://124.221.221.10:8443/v1/chat/completions")
+        self.assertEqual(config.endpoint, "https://124.221.221.10:8443/v1/responses")
         self.assertEqual(Config(base_url="https://example.com/v1/chat/completions/").endpoint,
                          "https://example.com/v1/chat/completions")
 
@@ -68,6 +68,29 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(restarted.config(model="temporary").model, "temporary")
         self.assertEqual(Preferences().config().model, "deep-model")
         self.assertNotIn("account", restarted.data)
+
+    def test_modes_persist_and_effort_is_per_model(self):
+        prefs = Preferences()
+        prefs.save(Config(model="first", reasoning_effort="high"))
+        prefs.save(Config(model="second", reasoning_effort="low", api_mode="chat", thinking_display="summary"))
+        prefs.save_search(True, "bing")
+        restored = Preferences()
+        self.assertEqual(restored.config().reasoning_effort, "low")
+        self.assertEqual(restored.config(model="first").reasoning_effort, "high")
+        self.assertEqual(restored.config(model="new").reasoning_effort, "auto")
+        self.assertEqual(restored.config().api_mode, "chat")
+        self.assertEqual(restored.config().thinking_display, "summary")
+        self.assertEqual(restored.config().search_mode, "bing")
+        self.assertTrue(restored.config(base_url="https://example.org/responses").uses_responses)
+
+    def test_legacy_relay_luna_migrates_once(self):
+        self.user_dir.mkdir()
+        data = {"provider": "openai", "profiles": {"openai": {"model": "gpt-6-luna"}}}
+        (self.user_dir / "config.json").write_text(json.dumps(data), encoding="utf-8")
+        prefs = Preferences()
+        self.assertEqual(prefs.config().reasoning_effort, "high")
+        prefs.save(Config(provider="openai", model="gpt-6-luna"))
+        self.assertEqual(Preferences().config().reasoning_effort, "auto")
 
     def test_luna_protocol_is_scoped_to_relay_and_can_be_overridden(self):
         relay = "https://124.221.221.10:8443"

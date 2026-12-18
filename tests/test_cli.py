@@ -69,7 +69,7 @@ class CLITests(StorageCase):
         first["choices"][0]["message"].update(phase="commentary", reasoning_content="sample step")
         code, output, requests, _ = self.invoke(["--provider", "deepseek", "test"], [first, completion()])
         self.assertEqual(code, 0)
-        self.assertIn("DeepSeek 思考", output)
+        self.assertIn("思考过程", output)
         self.assertEqual(output.count("sample step"), 1)
         self.assertNotIn("deepseek_thinking", str(requests[-1]))
         self.assertNotIn("summary_seconds", str(requests[-1]))

@@ -43,14 +43,31 @@ def permissions(ui, argument):
 
 
 def search(app, argument):
-    if argument not in ("", "on", "off"):
-        raise ValueError("用法：/search [on|off]")
+    if argument not in ("", "on", "off", "auto", "native", "bing", "exa"):
+        raise ValueError("用法：/search [auto|native|bing|exa|off]")
+    if argument == "exa" and not app.exa_key:
+        raise ValueError("请先在 /settings 配置 Exa 密钥。")
     if argument:
-        app.preferences.save_search(argument == "on")
-        app.args.search = app.agent.tools.search_enabled = argument == "on"
-    mode = "Exa 搜索和网页读取" if app.exa_key else "Bing 搜索和网页读取"
-    status = f"联网已开启 · {mode}" if app.args.search else "联网已关闭"
+        enabled = argument != "off"
+        mode = "auto" if argument in ("on", "off") else argument
+        app.preferences.save_search(enabled, mode)
+        app.args.search = app.agent.tools.search_enabled = enabled
+        app.set_mode(search_mode=mode)
+    modes = {"auto": "自动（优先厂商搜索，回退 Bing）", "native": "厂商搜索", "bing": "Bing", "exa": "Exa"}
+    status = f"联网已开启 · {modes.get(app.config.search_mode, '自动')}" if app.args.search else "联网已关闭"
     app.ui.notice(status + (" · 已保存" if argument else ""))
+
+
+def mode_command(app, command, argument):
+    key = "api_mode" if command == "/api" else "thinking_display"
+    if argument:
+        app.set_mode(**{key: argument})
+    value = getattr(app.config, key)
+    if command == "/api":
+        protocol = "Responses" if app.agent.client.config.uses_responses else "Chat Completions"
+        app.ui.notice(f"API · {value} · {protocol}")
+    else:
+        app.ui.notice(f"思考显示 · {value}")
 
 
 def settings(app, command, argument):
@@ -88,10 +105,12 @@ def settings(app, command, argument):
 def status(app):
     ui, workspace, config, args = app.ui, app.workspace, app.config, app.args
     session, agent = app.session, app.agent
+    protocol = "Responses" if agent.client.config.uses_responses else "Chat Completions"
+    detail = f"{protocol} · 思考 {config.reasoning_effort} · 显示 {config.thinking_display}"
     if ui.editor is not None:
         unit = "字符" if args.context_chars is not None else "tokens"
         ui.table([("项目", "当前设置"), ("目录", workspace), ("模型", f"{config.provider}/{config.model}"),
-                  ("权限", ui.approval), ("会话", session.data["id"]), ("状态", session.data["status"]),
+                  ("接口", detail), ("权限", ui.approval), ("会话", session.data["id"]), ("状态", session.data["status"]),
                   ("消息数", len(session.messages)), ("保存", "开启" if session.enabled else "关闭"),
                   ("输出上限", f"{config.max_tokens:,} tokens"),
                   ("上下文窗口", f"{args.context_tokens:,} tokens"), ("输入预算", f"{agent.input_budget:,} {unit}")])
@@ -100,6 +119,7 @@ def status(app):
     ui.print(f"目录: {workspace}\n模型: {config.provider}/{config.model}\n权限: {ui.approval}\n"
              f"会话: {session.data['id']}\n状态: {session.data['status']}\n"
              f"消息数: {len(session.messages)}\n保存: {session.enabled}")
+    ui.print(detail)
     ui.print(f"输出上限: {config.max_tokens} tokens")
     ui.print(f"上下文窗口: {args.context_tokens} estimated tokens | 输入预算: {agent.input_budget}" +
              (' chars (legacy override)' if args.context_chars is not None else ' estimated tokens'))
@@ -172,6 +192,8 @@ def inspect_session(app, command, argument):
             show_turn_statistics(ui, session)
         else:
             show_tool_statistics(ui, app.agent, argument)
+    elif command in ("/api", "/thinking"):
+        mode_command(app, command, argument)
     elif command == "/search":
         search(app, argument)
     elif command == "/skills":
@@ -222,7 +244,7 @@ def dispatch(app, prompt):
         resume(app, argument)
     elif command in {"/continue", "/cancel", "/compact"}:
         work(app, command, argument)
-    elif command in {"/sessions", "/jobs", "/logs", "/save", "/status", "/stats", "/skills", "/search"}:
+    elif command in {"/sessions", "/jobs", "/logs", "/save", "/status", "/stats", "/skills", "/search", "/api", "/thinking"}:
         inspect_session(app, command, argument)
     elif command in {"/permissions", "/approval"}:
         permissions(ui, argument)

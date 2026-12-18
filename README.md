@@ -2,13 +2,13 @@
 
 面向本地和远程 SSH 的轻量终端编程 Agent。Python 3.10+，使用 `prompt-toolkit` 提供终端交互，使用 `ruamel.yaml` 解析 Skill 元数据；仅提供 DeepSeek API 和指定 URL + API key 的 GPT API 两种来源。
 
-定位是方便日常使用的编程工具，以可靠执行、工具调用效率和清晰交互为重点，参考 Codex 逐步完善核心功能。官方 DeepSeek 的 Flash、V4 Pro 和默认中转的 GPT Luna 使用 Responses，其他 OpenAI 兼容模型默认使用 Chat Completions，两种协议共用工具执行逻辑。
+官方 DeepSeek、OpenAI 和内置 CLIProxy 默认使用 Responses。其他兼容网关默认使用 Chat Completions。可通过 `/api chat` 切换协议，`/api auto` 恢复自动选择。两种协议共用工具执行和审批逻辑。
 
 支持[本地图片和截图](docs/usage.md#图片输入)。可用 `miniagent --provider deepseek --model deepseek-flash -i error.png "解释这张截图"`，也可在交互模式输入 `/image paste` 后提交问题。图片原件会发送到所选模型接口。
 
 浏览器模式运行 `miniagent web -C ./project`，打开终端打印的本机链接。支持会话恢复、流式回复、工具详情、逐次审批和附件预览。见[浏览器与集中存储](docs/usage.md#本地浏览器)。音视频发送需兼容 Chat 网关和 `--vision on`。
 
-[联网搜索与网页读取](docs/usage.md#联网搜索与网页读取)默认开启，使用免密钥的 Bing 或已配置的 Exa。终端输入 `/search off` 或 `/search on` 保存偏好。用 `miniagent --no-search` 临时关闭。
+[联网搜索与网页读取](docs/usage.md#联网搜索与网页读取)默认使用自动模式，优先采用厂商搜索，回退到 Bing。实际调用时显示来源。用 `/search off` 保存关闭偏好，或用 `miniagent --no-search` 临时关闭。
 
 ## 快速开始
 
@@ -54,7 +54,7 @@ OpenAI 兼容 API 默认使用 CLIProxy `https://124.221.221.10:8443/v1`，支�
 miniagent --provider openai --base-url https://your-server:8443/v1 --model your-model
 ```
 
-隐藏输入 API key 后可选择长期保存或仅本次使用。`/model` 查询模型列表并选择，`/model 模型名称` 直接切换。已移除 ChatGPT 登录、账号标签和 OAuth 依赖。
+隐藏输入 API key 后可选择长期保存或仅本次使用。`/model` 先选模型再选思考档位。可用 `/model 模型名称 high` 直接切换。已移除 ChatGPT 登录、账号标签和 OAuth 依赖。
 
 ## 分发到 Linux、Windows 和 Android Termux
 

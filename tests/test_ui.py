@@ -280,7 +280,7 @@ class UITests(unittest.TestCase):
             return "".join(text for _, text in ui.fragments())
         ui.begin_request()
         ui.reasoning_delta("start\nstep sensitive-")
-        self.assertIn("DeepSeek 思考", screen())
+        self.assertIn("思考过程", screen())
         self.assertNotIn("sensitive-", screen())
         ui.reasoning_delta("key")
         self.assertIn("[REDACTED]", screen())
@@ -291,8 +291,8 @@ class UITests(unittest.TestCase):
         self.assertIn("step [REDACTED]", screen())
         ui.restore([{"role": "assistant", "deepseek_thinking": True,
                      "reasoning_content": "start\nstep sensitive-key", "content": "answer"},
-                    {"role": "assistant", "reasoning_content": "not-visible", "content": "other"}])
-        self.assertIn("• DeepSeek 思考", screen())
+                    {"role": "assistant", "deepseek_thinking": False, "reasoning_content": "not-visible", "content": "other"}])
+        self.assertIn("• 思考过程", screen())
         self.assertIn("step [REDACTED]", screen())
         ui.toggle_details()
         self.assertEqual(screen().count("step [REDACTED]"), 1)

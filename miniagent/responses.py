@@ -4,6 +4,7 @@ import json
 
 from .messages import PHASES
 from .images import parts
+from .capabilities import replayable
 from .protocol import _phase_fields, _validate_completion
 from .transport import APIError, OutputLimitError, _events
 
@@ -12,6 +13,17 @@ PHASE_INSTRUCTION = (
     "Use the native message phase commentary for progress and final_answer for the terminal reply. "
     "Keep phases in separate messages. Omit bracketed markers from the text."
 )
+
+
+def for_replay(message, config):
+    if replayable(message, config):
+        return message
+    clean = dict(message)
+    clean.pop("reasoning_content", None)
+    if clean.get("responses_items"):
+        clean["responses_items"] = [i for i in clean["responses_items"]
+                                    if not isinstance(i, dict) or i.get("type") != "reasoning"]
+    return clean
 
 
 def payload(config, messages, tools, stream):
@@ -41,6 +53,7 @@ def payload(config, messages, tools, stream):
             content = "Unaccepted draft; required job results were still pending:\n" + (content or "")
         elif message.get("phase_missing"):
             content = "Previous reply with unconfirmed phase:\n" + (content or "")
+        message = for_replay(message, config)
         if canonical := _replay(message, content, phase):
             items.extend(canonical)
             continue
@@ -59,12 +72,18 @@ def payload(config, messages, tools, stream):
                 runtime_polls[call_id] = function["arguments"]
             else:
                 items.append({"type": "function_call", "call_id": call_id, **function})
+    return request_body(config, items, tools, stream)
+
+
+def request_body(config, items, tools, stream):
     result = {"model": config.model, "input": items, "stream": stream,
               "max_output_tokens": config.max_tokens, "instructions": PHASE_INSTRUCTION}
-    if config.provider == "openai" and config.model == "gpt-6-luna":
-        result["reasoning"] = {"effort": "high", "summary": "auto"}
+    result["reasoning"] = {"summary": "auto"}
+    if config.reasoning_effort != "auto":
+        result["reasoning"]["effort"] = config.reasoning_effort
     if tools:
-        result["tools"] = [{"type": "function", **tool["function"]} for tool in tools]
+        result["tools"] = [{"type": "web_search"} if config.native_search and tool["function"]["name"] == "web_search"
+                           else {"type": "function", **tool["function"]} for tool in tools]
     return result
 
 
@@ -78,6 +97,8 @@ def project_items(output):
         if not isinstance(item, dict) or item.get("status") not in (None, "completed"):
             raise ValueError("Responses API returned an unfinished or invalid output item")
         kind = item.get("type")
+        if kind == "web_search_call":
+            continue
         if kind == "function_call":
             call_id, name, arguments = item.get("call_id"), item.get("name"), item.get("arguments")
             if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
@@ -115,7 +136,7 @@ def project_items(output):
             items.append({"type": kind, "content": [{"type": part_type, "text": part["text"]} for part in parts]})
             continue
         phase = item.get("phase")
-        if item.get("role") != "assistant" or (phase is not None and phase not in PHASES):
+        if item.get("role") != "assistant" or phase not in (*PHASES, None):
             raise ValueError("Responses API returned an invalid assistant role or phase")
         if message.get("phase") == "final_answer":
             raise ValueError("Responses API returned another message after the final answer")
@@ -141,6 +162,38 @@ def project_items(output):
     return message, items
 
 
+def search_notes(output):
+    """Server-side actions are display metadata, never executable function calls."""
+    notes, queries = [], []
+    searched = False
+    for item in output:
+        if item["type"] == "web_search_call":
+            searched = True
+            action = item.get("action") or {}
+            query = action.get("query") or action.get("queries") if isinstance(action, dict) else None
+            if isinstance(query, list):
+                query = "、".join(q for q in query if isinstance(q, str))
+            if isinstance(query, str) and query:
+                queries.append(query)
+        elif item["type"] == "message":
+            for part in item["content"]:
+                notes.extend(citations(part.get("annotations")))
+    if searched:
+        detail = "、".join(dict.fromkeys(queries))[:512]
+        notes.insert(0, "模型调用了厂商自带搜索" + (f" · {detail}" if detail else ""))
+    return list(dict.fromkeys(notes))
+
+
+def citations(annotations):
+    for ref in annotations if isinstance(annotations, list) else ():
+        if not isinstance(ref, dict) or ref.get("type") != "url_citation":
+            continue
+        url = ref.get("url")
+        if isinstance(url, str) and url.startswith(("https://", "http://")) and url.isprintable():
+            title = ref.get("title")
+            yield "来源 · " + (title[:160] + " " if isinstance(title, str) else "") + url
+
+
 def completion(result, phase_fields=None, transport=None):
     if not isinstance(result, dict):
         raise APIError("Responses API returned an invalid response")
@@ -154,6 +207,8 @@ def completion(result, phase_fields=None, transport=None):
     except ValueError as exc:
         raise APIError(str(exc)) from None
     message["responses_items"] = items
+    if notes := search_notes(result["output"]):
+        message["search_notes"] = notes
     if phase_fields is not None:
         _phase_fields(phase_fields, "response", result)
         for item in result["output"]:
@@ -165,12 +220,30 @@ def completion(result, phase_fields=None, transport=None):
                                  "usage": usage if isinstance(usage, dict) else {}},
                                 phase_fields=phase_fields, transport=transport)
 
+def update_part(kind, chunk, parts, callback):
+    key = (chunk.get("output_index", 0), chunk.get("summary_index", chunk.get("content_index", 0)))
+    if any(type(i) is not int or i < 0 for i in key):
+        raise APIError("Invalid reasoning index")
+    delta = kind.endswith(".delta")
+    part = chunk.get("delta" if delta else "text")
+    if not isinstance(part, str):
+        raise APIError("Invalid reasoning text")
+    first = key not in parts
+    previous = parts.get(key, "")
+    current = previous + part if delta else part
+    parts[key] = current
+    if callback and current.startswith(previous) and current != previous:
+        callback(("\n" if first and len(parts) > 1 else "") + current[len(previous):])
+
+
 def stream(client, response, callbacks, progress, phase_fields):
     on_text, on_tool = callbacks.text, callbacks.tool
     on_summary, on_thinking, on_reasoning = callbacks.summary, callbacks.thinking, callbacks.reasoning
     thinking = False
     previews = {}
     summary_parts = {}
+    reasoning_parts = {}
+    searches = {}
     text_key = None
     preview_enabled = on_text is not None
     terminal = ("response.completed", "response.incomplete", "response.failed", "error")
@@ -214,8 +287,7 @@ def stream(client, response, callbacks, progress, phase_fields):
             raise APIError("Responses API did not finish successfully; no tool calls were accepted")
         result = completion(result, phase_fields, "responses/sse")
         message = result["choices"][0]["message"]
-        if summary_parts and not message.get("reasoning_summary"):
-            message["reasoning_summary"] = "\n".join(summary_parts[k] for k in sorted(summary_parts))
+        finish_parts(message, chunk["response"]["output"])
         if on_tool:
             calls = result["choices"][0]["message"].get("tool_calls", [])
             for index, call in enumerate(calls):
@@ -224,19 +296,32 @@ def stream(client, response, callbacks, progress, phase_fields):
                     on_tool({"index": len(previews) + index, "id": call["id"], **call["function"]})
         return result
 
-    def update_summary(kind, chunk):
-        key = (chunk.get("output_index", 0), chunk.get("summary_index", 0))
-        if any(type(i) is not int or i < 0 for i in key):
-            raise APIError("Invalid reasoning summary index")
-        part = chunk.get("delta" if kind.endswith(".delta") else "text")
-        if not isinstance(part, str):
-            raise APIError("Invalid public reasoning summary")
-        first = key not in summary_parts
-        previous = summary_parts.get(key, "")
-        current = previous + part if kind.endswith(".delta") else part
-        summary_parts[key] = current
-        if on_summary and current.startswith(previous) and current != previous:
-            on_summary(("\n" if first and len(summary_parts) > 1 else "") + current[len(previous):])
+    def finish_parts(message, output):
+        if summary_parts and not message.get("reasoning_summary"):
+            message["reasoning_summary"] = "\n".join(summary_parts[k] for k in sorted(summary_parts))
+        if reasoning_parts and not message.get("reasoning_content"):
+            message["reasoning_content"] = "".join(reasoning_parts[k] for k in sorted(reasoning_parts))
+        if searches and not any(item["type"] == "web_search_call" for item in output):
+            message["search_notes"] = search_notes(searches.values()) + message.get("search_notes", [])
+
+    def update_item(kind, chunk):
+        item = chunk.get("item")
+        if not isinstance(item, dict):
+            return
+        if item.get("type") == "web_search_call":
+            if not searches:
+                client.notice("模型正在使用厂商自带搜索…")
+            searches[str(chunk.get("output_index", 0))] = item
+        if kind == "response.output_item.done" and item.get("type") == "reasoning":
+            for field, target, expected in (("summary", summary_parts, "summary_text"),
+                                            ("content", reasoning_parts, "reasoning_text")):
+                parts = item.get(field) or []
+                if not isinstance(parts, list):
+                    raise APIError("Invalid reasoning parts")
+                for i, part in enumerate(parts):
+                    if isinstance(part, dict) and part.get("type") == expected:
+                        update_part("done", dict(output_index=chunk.get("output_index", 0),
+                                    content_index=i, text=part.get("text")), target, None)
 
     def update_tools(kind, chunk):
         index = chunk.get("output_index")
@@ -282,16 +367,14 @@ def stream(client, response, callbacks, progress, phase_fields):
         update_thinking(kind, chunk)
         if kind in terminal:
             return finish(kind, chunk)
-        if kind.startswith("response.output_item.") or kind.endswith((".delta", ".done")):
+        if kind.startswith(("response.output_item.", "response.web_search_call.")) or kind.endswith((".delta", ".done")):
             progress["generated"] = True
-        if kind == "response.reasoning_text.delta" and on_reasoning:
-            part = chunk.get("delta")
-            if not isinstance(part, str):
-                raise APIError("Invalid DeepSeek reasoning delta")
-            if part:
-                on_reasoning(part)
+        if kind in ("response.reasoning_text.delta", "response.reasoning_text.done"):
+            update_part(kind, chunk, reasoning_parts, on_reasoning)
         if kind in ("response.reasoning_summary_text.delta", "response.reasoning_summary_text.done"):
-            update_summary(kind, chunk)
+            update_part(kind, chunk, summary_parts, on_summary)
+        if kind.startswith("response.output_item."):
+            update_item(kind, chunk)
         update_tools(kind, chunk)
         if kind in ("response.output_text.delta", "response.output_text.done"):
             update_text(kind, chunk)
@@ -304,6 +387,7 @@ def _replay(message, content, phase):
         restored, canonical = project_items(replay)
         # Only replay items that match the session's validated outer message.
         if (restored.get("tool_calls") == message.get("tool_calls")
+                and restored.get("reasoning_content") == message.get("reasoning_content")
                 and restored.get("content") == content and restored.get("phase") == phase):
             return canonical
     return None

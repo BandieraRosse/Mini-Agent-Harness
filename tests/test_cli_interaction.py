@@ -78,13 +78,20 @@ class CLIInteractionTests(StorageCase):
         self.assertIn("对话上下文保留", output)
 
     def test_no_argument_model_picker_uses_provider_list(self):
-        with patch("miniagent.cli.Terminal.choose", return_value="model-after") as choose:
+        with patch("miniagent.cli.Terminal.choose", side_effect=["model-after", "low"]) as choose:
             status, _, requests, discovered = self.invoke("/model\nnext task\n/quit\n", [completion()], ["--no-save"])
         self.assertEqual(status, 0)
         self.assertEqual(discovered, ["deepseek"])
         self.assertEqual(requests[0]["model"], "model-after")
-        self.assertEqual([item[0] for item in choose.call_args.args[1]],
+        self.assertEqual([item[0] for item in choose.call_args_list[0].args[1]],
                          ["model-before", "model-after", "__miniagent_manual_model__"])
+
+    def test_effort_picker_cancel_preserves_existing_model(self):
+        with patch("miniagent.cli.Terminal.choose", side_effect=["model-after", None]) as choose:
+            status, _, requests, _ = self.invoke("/model\nnext task\n/quit\n", [completion()], ["--no-save"])
+        self.assertEqual(status, 0)
+        self.assertIn("思考档位", choose.call_args.args[0])
+        self.assertEqual(requests[0]["model"], "model-before")
 
     def test_stats_is_local_and_uses_the_restored_session(self):
         status, output, requests, _ = self.invoke(

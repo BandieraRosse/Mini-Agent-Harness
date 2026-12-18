@@ -24,8 +24,8 @@ DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
 class APITests(unittest.TestCase):
     def test_large_output_limits_on_all_protocols(self):
         for config, key in ((Config(), "max_output_tokens"),
-                            (Config(model="deepseek-chat"), "max_tokens"),
-                            (Config(provider="openai", max_tokens=65536), "max_completion_tokens")):
+                            (Config(model="deepseek-chat", api_mode="chat"), "max_tokens"),
+                            (Config(provider="openai", api_mode="chat", max_tokens=65536), "max_completion_tokens")):
             payload = ChatClient(config, "test")._payload([{"role": "user", "content": "work"}], [], True)
             self.assertEqual(payload[key], config.max_tokens)
             self.assertGreaterEqual(config.max_tokens, 32768)
@@ -75,7 +75,7 @@ class APITests(unittest.TestCase):
                 self.assertEqual(states, [True, False, signal.get("delta", "tool")])
                 self.assertEqual(public, [])
 
-    def test_official_deepseek_thinking_has_a_separate_stream(self):
+    def test_thinking_has_a_separate_stream_on_all_sources(self):
         for config in (Config(), Config(model="deepseek-v4-pro"),
                        Config(base_url=DEEPSEEK_CHAT_URL), Config(base_url="https://example.org"),
                        Config(provider="openai", base_url="https://example.org/responses")):
@@ -95,8 +95,7 @@ class APITests(unittest.TestCase):
                 reasoning, summaries = [], []
                 with patch.object(client._opener, "open", return_value=io.BytesIO(raw)):
                     client.complete([], on_reasoning=reasoning.append, on_summary=summaries.append)
-                self.assertEqual(reasoning, ["step"] if config.provider == "deepseek" and
-                                 config.endpoint.startswith("https://api.deepseek.com/") else [])
+                self.assertEqual(reasoning, ["step"])
                 self.assertFalse(summaries)
 
     def test_model_requests_ignore_environment_and_system_proxies(self):
@@ -143,7 +142,7 @@ class APITests(unittest.TestCase):
         }]}) + '\n\n').encode()
 
     def test_chat_empty_trailers_preserve_text_and_usage(self):
-        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        client = ChatClient(Config(provider='openai', api_mode='chat', max_retries=0), 'secret-token')
         finish = self.stream_chunk({'content': 'hello'}, 'stop', native_finish_reason='stop')
         nulls = dict(role=None, content=None, reasoning_content=None, tool_calls=None)
         for trailer in (self.stream_chunk(nulls, native_finish_reason=None), self.stream_chunk({}),
@@ -162,7 +161,7 @@ class APITests(unittest.TestCase):
                     self.assertEqual(result['usage']['total_tokens'], 25)
 
     def test_chat_duplicate_finish_with_usage_and_tool_validation(self):
-        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        client = ChatClient(Config(provider='openai', api_mode='chat', max_retries=0), 'secret-token')
         call = {'index': 0, 'id': 'one', 'type': 'function', 'function': {'name': 'example', 'arguments': '{}'}}
         trailer = (b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],'
                    b'"usage":{"total_tokens":25}}\n\ndata: [DONE]\n\n')
@@ -178,7 +177,7 @@ class APITests(unittest.TestCase):
                         client.complete([])
 
     def test_chat_trailers_fail_closed(self):
-        client = ChatClient(Config(provider='openai'), 'secret-token')
+        client = ChatClient(Config(provider='openai', api_mode='chat'), 'secret-token')
         finish = self.stream_chunk({'content': 'private'}, 'stop', native_finish_reason='stop')
         chunk = self.stream_chunk
         bad = [chunk({key: 'private'}) for key in (
@@ -195,7 +194,7 @@ class APITests(unittest.TestCase):
                 opened.assert_called_once()
 
     def test_chat_phase_diagnostic_reports_wire_locations_without_using_ignored_fields(self):
-        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        client = ChatClient(Config(provider='openai', api_mode='chat', max_retries=0), 'secret-token')
         text = 'Private body with an inline [final_answer] marker'
         raw = self.stream_chunk({'content': text, 'end_turn': 'private-value'}, 'stop',
                                 phase='final_answer') + b'data: [DONE]\n\n'
@@ -213,7 +212,7 @@ class APITests(unittest.TestCase):
                     self.assertNotIn('phase_diagnostic', result)
 
     def test_chat_json_phase_diagnostic_distinguishes_marker_from_raw_metadata(self):
-        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        client = ChatClient(Config(provider='openai', api_mode='chat', max_retries=0), 'secret-token')
         raw = json.dumps({'choices': [{'message': {'role': 'assistant',
             'content': '[final_answer]\nPrivate body', 'end_turn': 'private-value'},
             'finish_reason': 'stop'}]}).encode()
@@ -312,7 +311,7 @@ class APITests(unittest.TestCase):
                          '{"command":"echo hello"}')
 
     def test_gateway_finish_reasons_gate_tool_calls_and_text(self):
-        client = ChatClient(Config(provider='openai', max_retries=0), 'secret-token')
+        client = ChatClient(Config(provider='openai', api_mode='chat', max_retries=0), 'secret-token')
         call = {'id': 'call-1', 'type': 'function',
                 'function': {'name': 'read_file', 'arguments': '{"path":"example.txt"}'}}
         for finish, native, error in (
@@ -499,8 +498,8 @@ class APITests(unittest.TestCase):
                 self.assertNotIn(marker, shared + body["instructions"])
         self.assertEqual(fixed[0]["content"], shared)
 
-    def test_luna_responses_requests_high_effort_public_summary(self):
-        client = ChatClient(Config(provider="openai", model="gpt-6-luna"), "key")
+    def test_configured_effort_requests_public_summary(self):
+        client = ChatClient(Config(provider="openai", model="gpt-6-luna", reasoning_effort="high"), "key")
         body = client._payload([{"role": "user", "content": "solve"}], [], True)
         self.assertEqual(body["reasoning"], {"summary": "auto", "effort": "high"})
         self.assertTrue(body["stream"])

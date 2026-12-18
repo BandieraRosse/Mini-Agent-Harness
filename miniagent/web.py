@@ -66,8 +66,12 @@ class BrowserUI(Terminal):
             parts = tool_fragments(event, True, width=116, interactive=False)
             text = self._safe("".join(t for _, t in parts)).strip()
             return dict(kind="tool", text=text, name=event.name)
-        kind = "summary" if isinstance(event, SummaryRecord) else "info"
-        return dict(kind=kind, text=self._safe("".join(t for _, t in self._event_parts(event, 116))).strip())
+        return self._info(event)
+
+    def _info(self, event):
+        if isinstance(event, SummaryRecord):
+            return dict(kind="summary", expanded=event.expanded, text=self._safe("".join(t for _, t in event.fragments(True))).strip())
+        return dict(kind="info", text=self._safe("".join(t for _, t in self._event_parts(event, 116))).strip())
 
     def transcript(self, start=0):
         rows = [self.record(e) for e in self.events[start:] if not getattr(e, "compact_hidden", False)]
@@ -86,7 +90,7 @@ def attachments(data):
     return [base64.b64decode(item, validate=True) for item in batch]
 
 
-LOCAL = {"/new", "/logs", "/status", "/stats", "/skills", "/sessions", "/save", "/resume", "/cancel", "/jobs"}
+LOCAL = {"/api", "/thinking", "/search", "/new", "/logs", "/status", "/stats", "/skills", "/sessions", "/save", "/resume", "/cancel", "/jobs"}
 TASKS = {"/continue", "/compact"}
 
 
@@ -111,7 +115,8 @@ class Workspace:
         session = app.session
         self.meta = dict(workspace=str(app.workspace), model=app.config.model, provider=app.config.provider,
                          permission=self.ui.approval, save=session.enabled, connected=app.connected,
-                         search=("Exa" if app.exa_key else "Bing") if app.args.search else None,
+                         search=app.config.search_mode if app.args.search else None,
+                         effort=app.config.reasoning_effort,
                          session=session.data["id"], status=session.data["status"], sessions=session.list_saved(),
                          context=app.agent.context_usage(), stats=self.ui.statistics(include_compression=True),
                          resume=app.agent.can_continue, vision=app.args.vision,

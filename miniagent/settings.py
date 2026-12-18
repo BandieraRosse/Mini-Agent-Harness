@@ -1,6 +1,8 @@
 """Interactive connection setup; no model prompts or conversation history involved."""
 
-from .config import Config, PROVIDERS, load_api_key, save_api_key, key_path
+from dataclasses import replace
+
+from .config import PROVIDERS, load_api_key, save_api_key, key_path
 
 
 class DisconnectedClient:
@@ -28,7 +30,7 @@ def select_source(ui, preferences, current, argument=""):
         url = ui.ask(f"OpenAI 兼容 API 地址（留空保留 {saved.base_url}；输入 default 恢复内置默认 {default_url}）") or saved.base_url
         if url.strip().lower() == 'default':
             url = default_url
-        return Config(provider=provider, base_url=url, model=saved.model, timeout=current.timeout)
+        return replace(saved, base_url=url, api_mode="auto") if url != saved.base_url else saved
     return saved
 
 

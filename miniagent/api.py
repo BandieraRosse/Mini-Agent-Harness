@@ -9,9 +9,10 @@ import socket
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from dataclasses import replace
 
 from . import __version__
-from . import chat, responses
+from . import capabilities, chat, responses
 from .protocol import Callbacks, _validate_completion
 from .transport import (Transport, APIError, _connection_failure, _events as _events,
                         MAX_RESPONSE_BYTES, MAX_RETRY_AFTER, TRANSIENT_STATUSES, _retry_after)
@@ -23,6 +24,13 @@ MISSING_REASONING = re.compile(
 
 
 class ChatClient(Transport):
+    notice = staticmethod(lambda message: None)
+    ask_mode = staticmethod(lambda: False)
+
+    def __init__(self, config, api_key):
+        super().__init__(config, api_key)
+        self.disabled = set()
+
     _responses_completion = staticmethod(responses.completion)
 
     def list_models(self) -> list[str]:
@@ -76,12 +84,12 @@ class ChatClient(Transport):
     def _model_catalog(self, data):
         return data
 
-    def _payload(self, messages: list, tools: list | None, stream: bool) -> dict:
-        if self.config.uses_responses:
-            return responses.payload(self.config, messages, tools, stream)
-        return chat.payload(self.config, messages, tools, stream)
+    def _payload(self, messages, tools, stream, config=None):
+        config = config or capabilities.route(self.config, messages, tools, self.ask_mode())
+        decoder = responses if config.uses_responses else chat
+        return decoder.payload(config, messages, tools, stream)
 
-    def _read_json(self, response, phase_fields, progress, on_text):
+    def _read_json(self, response, phase_fields, progress, on_text, decoder):
         raw = response.read(MAX_RESPONSE_BYTES + 1)
         self.check_cancelled()
         if len(raw) > MAX_RESPONSE_BYTES:
@@ -92,7 +100,7 @@ class ChatClient(Transport):
             raise APIError("API response is not valid JSON") from None
         if isinstance(result, dict) and result.get("error"):
             raise APIError(self._error_body(raw), provider_error=True)
-        if self.config.uses_responses:
+        if decoder is responses:
             result = self._responses_completion(result, phase_fields, "responses/json")
         else:
             result = _validate_completion(result, phase_fields=phase_fields, transport="chat/json")
@@ -146,35 +154,64 @@ class ChatClient(Transport):
         may remain visible until the UI clears it.
         """
         self.check_cancelled()
-        try:
-            if not self.config.deepseek_thinking:
-                on_reasoning = None
-            payload = self._payload(messages, tools, stream)
-            if compaction_limit is not None:
-                name = tools[0]["function"]["name"]
-                if self.config.uses_responses:
-                    payload["tool_choice"] = {"type": "function", "name": name}
-                    payload["reasoning"] = {"effort": "none"}
-                else:
-                    payload["tool_choice"] = {"type": "function", "function": {"name": name}}
-                for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
-                    if key in payload:
-                        payload[key] = min(payload[key], compaction_limit)
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        except (TypeError, ValueError, UnicodeError):
-            raise APIError("Messages or tools cannot be encoded as JSON") from None
         callbacks = Callbacks(on_text, on_tool, on_summary, on_thinking, on_reasoning)
-        decoder = responses if self.config.uses_responses else chat
-        without_thinking = False
-        for attempt in range(self.config.max_retries + 2):
+        started_native = self.config.uses_responses
+        disabled = set(self.disabled)
+        compacting = compaction_limit is not None
+        while True:
+            config = capabilities.route(self.config, messages, tools, self.ask_mode())
+            try:
+                payload = self._payload(messages, tools, stream, config)
+                if compacting:
+                    capabilities.compact(payload, tools[0]["function"]["name"], compaction_limit)
+                capabilities.adapt(payload, disabled if compacting else disabled & {"summary"})
+                if "history" in disabled and config.uses_responses:
+                    payload["reasoning"] = {"effort": "none"}
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            except (TypeError, ValueError, UnicodeError):
+                raise APIError("Messages or tools cannot be encoded as JSON") from None
+            try:
+                # A Responses preview cannot interpret Chat phase markers.
+                display = replace(callbacks, text=None) if started_native and not config.uses_responses else callbacks
+                result = self._send(config, body, display, stream, phase_diagnostics,
+                                    compacting or "history" in disabled)
+            except APIError as error:
+                if not getattr(error, "http_rejection", False):
+                    raise
+                reason = capabilities.unsupported(error, payload, config, compacting)
+                if error.missing_reasoning and config.uses_responses and not compacting:
+                    reason = "history"
+                if not reason or reason in disabled:
+                    raise
+                disabled.add(reason)
+                self._fallback(reason)
+                continue
+            message = result["choices"][0]["message"]
+            capabilities.check_message(message, payload, config)
+            if display is not callbacks and on_text and message.get("content"):
+                on_text(message["content"])
+            return result
+
+    def _fallback(self, reason):
+        if reason == "chat":
+            self.config = replace(self.config, api_mode="chat")
+            self.notice("接口不支持 Responses，已回退 Chat Completions。")
+        elif reason == "bing":
+            self.config = replace(self.config, search_mode="bing")
+            self.notice("接口不支持厂商搜索，已切换到 MiniAgent Bing。")
+        elif reason != "history":
+            self.disabled.add(reason)
+
+    def _send(self, config, body, callbacks, stream, diagnostics, once):
+        decoder = responses if config.uses_responses else chat
+        for attempt in range(self.config.max_retries + 1):
             self.check_cancelled()
             progress = {"generated": False}
             retry_after = 0
-            missing_reasoning = False
             request_id = status = None
-            phase_fields = set() if phase_diagnostics else None
+            phase_fields = set() if diagnostics else None
             request = urllib.request.Request(
-                self.config.endpoint,
+                config.endpoint,
                 data=body,
                 headers={"Authorization": f"Bearer {self._api_key}",
                          "Content-Type": "application/json", "Accept": "text/event-stream" if stream else "application/json",
@@ -188,9 +225,11 @@ class ChatClient(Transport):
                     self.check_cancelled()
                     if stream:
                         return decoder.stream(self, response, callbacks, progress, phase_fields)
-                    return self._read_json(response, phase_fields, progress, on_text)
+                    return self._read_json(response, phase_fields, progress, callbacks.text, decoder)
             except urllib.error.HTTPError as error:
-                failure, request_id, retry_after, missing_reasoning = self._http_failure(error)
+                failure, request_id, retry_after, missing = self._http_failure(error)
+                failure.http_rejection = not progress["generated"]
+                failure.missing_reasoning = missing
             except (TimeoutError, socket.timeout):
                 failure = APIError("API request timed out; try again or increase --timeout", retryable=True)
             except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
@@ -201,17 +240,7 @@ class ChatClient(Transport):
             finally:
                 self._release_socket()
             self.check_cancelled()
-            if compaction_limit is not None:
-                raise failure
-            if (missing_reasoning and self.config.provider == "deepseek" and self.config.uses_responses
-                    and not progress["generated"] and not without_thinking):
-                # The server could not recover the history's reasoning. Retry
-                # only this request, leaving the persisted history intact.
-                payload["reasoning"] = {"effort": "none"}
-                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-                without_thinking = True
-                continue
-            if without_thinking:
+            if once:
                 failure.request_id = failure.request_id or request_id
                 raise failure from None
             self.wait_retry(failure, attempt, progress, request_id, retry_after)

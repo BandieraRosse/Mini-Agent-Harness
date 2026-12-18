@@ -2,6 +2,16 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
+## 0.5.0 协议切换与模型回放
+
+2026-12-18 在 Linux 主仓库验证。使用合成算术题、临时文件和公开网页查询。未记录密钥或推理正文。
+
+- 官方 DeepSeek Flash、V4 Pro 及主中转 GPT 6.3 Astra、GPT 6 Luna、Claude Sonnet 5.5、Opus 5.5 High、Gemini 4 Neon Xhigh、Hydrogen Xhigh 均完成 Responses 流式函数调用、工具结果回放及结构化压缩。Sonnet 拒绝强制选择和关闭推理参数，兼容重试通过。
+- Flash、Astra、Sonnet、Neon 另外各用 Chat 验证一次函数回放。四者均在 Responses 下读出临时文件，手动压缩含 10 组合成历史的会话后再次答对原值。未跑满 256k 窗口。
+- 两款 DeepSeek 返回思考文本。Astra、Luna、Opus、Neon 至少一次返回公开摘要。Sonnet、Hydrogen 在本轮样本未返回可显示推理。以实际响应为准。
+- Astra、Sonnet、Neon 返回厂商搜索记录，部分响应附结构化引用。Flash 未返回厂商搜索记录。单独验证自动回退 Bing 的提示及公共查询，返回两条结果。
+- [协议回归](../tests/test_protocol_modes.py) 覆盖明确拒绝后的降级、强制协议、压缩兼容、媒体路由、审批、引用和跨模型推理隔离。未对 8445、其他第三方网关、Windows 和 Termux 进行实机测试。
+
 ## 0.4.21 搜索质量与重搜
 
 2026-12-18 在 Linux 主仓库基于 0.4.20 的工作树上执行 `make check`，复杂度和 Ruff 通过，525 项测试中 523 项通过、2 项跳过。固定样本见 [搜索质量测试](../tests/test_search_quality.py) 和 [联网工具测试](../tests/test_web_tools.py)。

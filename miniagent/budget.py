@@ -121,7 +121,12 @@ def history_tokens(message, name=None):
 
 def request_size(messages, schemas, config, *, chars=False):
     """Count normalized messages once, including only replayed reasoning."""
-    omitted = {"responses_items", "responses_reasoning"}
+    from .config import Config
+    if isinstance(config, Config) and not chars:
+        from . import chat, responses
+        adapter = responses if config.uses_responses else chat
+        return estimate_tokens(adapter.payload(config, messages, schemas, True))
+    omitted = {"responses_items", "responses_reasoning", "reasoning_source"}
     if getattr(config, "provider", None) == "openai" and not getattr(config, "uses_responses", False):
         omitted.add("reasoning_content")
     normalized = [
@@ -237,7 +242,7 @@ def model_history(messages, preview_count=0, limit=None):
         if item["role"] != "tool":
             names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
             private = {"reasoning_summary", "summary_seconds", "reply_seconds", "deepseek_thinking",
-                       "images", "input_images", "runtime_notice"}
+                       "images", "input_images", "runtime_notice", "search_notes"}
             yield {k: v for k, v in item.items() if k not in private}
         else:
             name = names.get(item["tool_call_id"])
@@ -257,7 +262,7 @@ class PromptCalibration:
     @staticmethod
     def _digest(messages, schemas, config):
         import hashlib
-        key = [getattr(config, k, None) for k in ("provider", "base_url", "model", "uses_responses")]
+        key = [getattr(config, k, None) for k in ("provider", "base_url", "model", "uses_responses", "search_mode", "reasoning_effort")]
         return hashlib.sha256(json.dumps([key, messages, schemas], ensure_ascii=False).encode()).hexdigest()
 
     def observe(self, messages, schemas, config, usage, reply=None):

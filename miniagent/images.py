@@ -54,7 +54,7 @@ def _av_mime(data):
 def require_media(config, mode, batch):
     require_images(config, mode)
     if any(not mime(data).startswith("image/") for data in batch):
-        if mode != "on" or config.provider != "openai" or config.uses_responses:
+        if mode != "on" or config.provider != "openai" or (config.uses_responses and not config.automatic):
             raise ValueError("音视频需要支持该格式的 OpenAI 兼容 Chat 接口，并显式指定 --vision on。")
 
 
@@ -68,7 +68,13 @@ def read_image(path):
 
 
 def _destination(config):
-    return hashlib.sha256(config.endpoint.encode()).hexdigest()
+    return hashlib.sha256(config.api_base.encode()).hexdigest()
+
+
+def _destinations(config):
+    # Old snapshots used the full URL. Never accept a different service prefix.
+    return {_destination(config), *(hashlib.sha256((config.api_base + path).encode()).hexdigest()
+                                    for path in ("/responses", "/chat/completions"))}
 
 
 def _path(session, digest):
@@ -127,7 +133,7 @@ def archived(session, index, config=None):
         raise ValueError("媒体消息编号无效。")
     refs = session.messages[index - 1].get("images")
     validate_refs(refs)
-    if config and refs["destination"] != _destination(config):
+    if config and refs["destination"] not in _destinations(config):
         raise ValueError("媒体所属接口已变化，请在新任务中明确重新附加。")
     result = []
     for digest in refs["hashes"]:

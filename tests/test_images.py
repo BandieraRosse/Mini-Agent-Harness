@@ -50,6 +50,15 @@ class ImageTests(StorageCase):
         self.client.complete.side_effect = replies
         return Agent(self.client, self.session, self.tools, [], self.ui)
 
+    def test_legacy_chat_attachment_remains_available_on_sibling_endpoint(self):
+        import hashlib
+        refs = images.snapshot(self.session, self.config, [png()])
+        refs["destination"] = hashlib.sha256((self.config.api_base + "/chat/completions").encode()).hexdigest()
+        self.session.append({"role": "user", "content": "test", "images": refs})
+        self.assertEqual(images.archived(self.session, 1, self.config), [png()])
+        with self.assertRaises(ValueError):
+            images.archived(self.session, 1, Config(base_url="https://api.deepseek.com/other"))
+
     def test_payloads_and_no_replay_after_task(self):
         agent = self.agent(completion(None, [call("a")]), completion(), completion())
         self.assertTrue(agent.run("inspect", attachments=[png(), png()]))

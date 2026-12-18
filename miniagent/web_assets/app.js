@@ -112,7 +112,7 @@ function record(row,prev) {
     node.append(section);
   } else if(["tool","summary"].includes(row.kind)) {
     const d=el("details");
-    d.open=!!prev?.querySelector("details")?.open;
+    d.open=prev?.querySelector("details")?.open ?? !!row.expanded;
     const lines=row.text.split("\n");
     const body=el("pre");
     d.append(el("summary",lines.shift()||row.name),body);
@@ -154,7 +154,7 @@ function render(s) {
   $("#status").textContent=s.approval?"等待审批":s.busy?(s.thinking?"思考中":"执行中"):s.resume?"可继续":s.connected?"就绪":"未配置密钥";
   $("#permission").textContent=({ask:"逐次审批",trust:"信任执行","read-only":"只读"})[s.permission]+" · "+(s.search||"联网关闭");
   $("#saving").textContent=s.save?"保存开启":"仅内存";
-  $("#model").textContent=s.provider+" / "+s.model;
+  $("#model").textContent=s.provider+" / "+s.model+" · "+s.effort;
   const [used,total]=s.context;
   $("#budget").textContent="上下文 ≈ "+used.toLocaleString()+" / "+total.toLocaleString();
   $("#details pre").textContent=[s.workspace,s.session,s.status,s.stats].join("\n\n");

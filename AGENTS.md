@@ -15,7 +15,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 | 任务 | 先读文档 | 主要代码 |
 | --- | --- | --- |
 | 理解 Agent 循环、上下文、会话和恢复 | [架构](docs/architecture.md) | `miniagent/context.py`、`prompts/`、`core.py`、`reply.py`、`messages.py`、`budget.py`、`api.py`、`sessions.py` |
-| 配置模型、API key、启动与排错 | [使用指南](docs/usage.md)、[Gemini 接入运维记录](docs/gemini-integration-runbook.md) | `miniagent/config.py`、`settings.py`、`cli.py`、`model_menu.py`、`commands.py`、`api.py`、`transport.py` |
+| 配置模型、API key、启动与排错 | [使用指南](docs/usage.md)、[Gemini 接入运维记录](docs/gemini-integration-runbook.md) | `miniagent/config.py`、`settings.py`、`cli.py`、`model_menu.py`、`commands.py`、`capabilities.py`、`api.py`、`transport.py` |
 | 浏览器与集中存储 | [使用指南](docs/usage.md#本地浏览器)、[架构](docs/architecture.md#会话与恢复) | `miniagent/web.py`、`web_assets/`、`storage.py`、`sessions.py` |
 | 媒体输入、截图与附件恢复 | [图片输入](docs/usage.md#图片输入)、[架构](docs/architecture.md) | `miniagent/images.py`、`capture.py`、`core.py`、`sessions.py` |
 | Skill 创建、安装、发现和读取 | [使用指南](docs/usage.md#agent-skills)、[架构](docs/architecture.md) | `miniagent/skills.py`、`skill_admin.py`、`system_skills/`、`core.py`、`tools/registry.py` |

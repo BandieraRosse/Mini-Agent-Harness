@@ -21,7 +21,10 @@ PROVIDERS = {
     "deepseek": ("https://api.deepseek.com", "deepseek-flash", ".deepseek_api_key"),
     "openai": ("https://124.221.221.10:8443/v1", "gpt-6-astra", ".openai_api_key"),
 }
-DEEPSEEK_RESPONSES_MODELS = frozenset({"deepseek-flash", "deepseek-v4-pro"})
+API_MODES = ("auto", "responses", "chat")
+EFFORTS = ("auto", "none", "low", "medium", "high", "xhigh", "max")
+DISPLAYS = ("auto", "full", "summary", "off")
+SEARCH_MODES = ("auto", "native", "bing", "exa")
 DEEPSEEK_OFFICIAL_BASES = frozenset({"https://api.deepseek.com", "https://api.deepseek.com/v1"})
 # Legacy files were scoped to official endpoints before the GPT default changed.
 LEGACY_KEY_BASE_URLS = {
@@ -85,35 +88,59 @@ class Preferences:
                 self.data["provider"] = "openai"
             elif self.data.get("provider") == "chatgpt":
                 self.data["provider"] = "deepseek"
-            for provider, profile in profiles.items():
-                if provider not in PROVIDERS or not isinstance(profile, dict):
-                    raise ValueError()
-                Config(provider=provider, model=profile.get("model"), base_url=profile.get("base_url"))
+            self._validate_profiles(profiles)
         except FileNotFoundError:
             self.data = {}
         except (ValueError, TypeError, UnicodeError):
             raise ValueError("Invalid user config.json; repair or rename it before starting MiniAgent") from None
 
+    def _validate_profiles(self, profiles):
+        for provider, profile in profiles.items():
+            if provider not in PROVIDERS or not isinstance(profile, dict):
+                raise ValueError()
+            config = self.config(provider)
+            # One-time upgrade of the legacy default on existing Luna profiles.
+            if (config.uses_responses and provider == "openai" and config.model == "gpt-6-luna"
+                    and "efforts" not in profile):
+                profile["efforts"] = {config.model: "high"}
+
     def config(self, provider=None, model=None, base_url=None, timeout=120):
         provider = provider or self.data.get("provider", "deepseek")
         profile = self.data.get("profiles", {}).get(provider, {})
-        return Config(provider=provider, model=model or profile.get("model"),
+        model = model or profile.get("model")
+        return Config(provider=provider, model=model,
+                      api_mode=profile.get("api_mode", "auto") if not base_url else "auto",
+                      thinking_display=self.data.get("thinking_display", "auto"),
+                      search_mode=self.data.get("search_mode", "auto"),
+                      reasoning_effort=self.effort(provider, model),
                       base_url=base_url or profile.get("base_url"), timeout=timeout)
+
+    def effort(self, provider, model):
+        profile = self.data.get("profiles", {}).get(provider, {})
+        levels = profile.get("efforts", {})
+        if not isinstance(levels, dict) or any(v not in EFFORTS for v in levels.values()):
+            raise ValueError("Invalid effort settings")
+        return levels.get(model, "auto")
 
     def search_enabled(self, override=None):
         if override is not None:
             return override
         return self.data.get("search", True) is True
 
-    def save_search(self, enabled):
-        self._write({**self.data, "search": enabled})
+    def save_search(self, enabled, mode="auto"):
+        self._write({**self.data, "search": enabled, "search_mode": mode})
 
     def save(self, config):
         profiles = dict(self.data.get("profiles", {}))
-        profiles[config.provider] = {"model": config.model, "base_url": config.base_url}
-        data = {"version": 1, "provider": config.provider, "profiles": profiles}
-        if "search" in self.data:
-            data["search"] = self.data["search"]
+        levels = dict(profiles.get(config.provider, {}).get("efforts", {}))
+        levels[config.model] = config.reasoning_effort
+        profiles[config.provider] = dict(model=config.model, base_url=config.base_url,
+                                         api_mode=config.api_mode, efforts=levels)
+        data = dict(version=1, provider=config.provider, profiles=profiles,
+                    thinking_display=config.thinking_display)
+        for key in ("search", "search_mode"):
+            if key in self.data:
+                data[key] = self.data[key]
         self._write(data)
 
     def _write(self, data):
@@ -169,17 +196,28 @@ class Config:
     timeout: float = 120.0
     max_retries: int = 2
     max_tokens: int = DEFAULT_OUTPUT_TOKENS
+    api_mode: str = "auto"
+    reasoning_effort: str = "auto"
+    thinking_display: str = "auto"
+    search_mode: str = "auto"
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
             raise ValueError("provider must be deepseek or openai")
+        self._validate_modes()
+        self._validate_connection()
+
+    def _validate_modes(self):
+        if (self.api_mode not in API_MODES or self.reasoning_effort not in EFFORTS
+                or self.thinking_display not in DISPLAYS or self.search_mode not in SEARCH_MODES):
+            raise ValueError("Invalid API, reasoning, display or search setting")
+
+    def _validate_connection(self):
         default_url, default_model, _ = PROVIDERS[self.provider]
         model = self.model if self.model is not None else default_model
         base_url = self.base_url if self.base_url is not None else default_url
         if not isinstance(model, str) or not model.strip() or any(c.isspace() for c in model):
             raise ValueError("A model name is required")
-        if base_url is None:
-            raise ValueError("An API base URL is required")
         if (isinstance(self.timeout, bool) or not isinstance(self.timeout, (int, float))
                 or not math.isfinite(self.timeout) or self.timeout <= 0):
             raise ValueError("timeout must be a positive finite number")
@@ -191,34 +229,32 @@ class Config:
         object.__setattr__(self, "base_url", _validate_base_url(base_url))
 
     @property
-    def uses_responses(self) -> bool:
-        if self.provider == "openai":
-            base = self._openai_base()
-            return base.endswith("/responses") or (
-                self.model == "gpt-6-luna" and base == PROVIDERS["openai"][0])
-        return (self.provider == "deepseek" and self.model in DEEPSEEK_RESPONSES_MODELS
-                and str(self.base_url).removesuffix("/responses") in DEEPSEEK_OFFICIAL_BASES)
+    def api_base(self):
+        base = str(self.base_url)
+        if self.provider == "openai" and not urlsplit(base).path:
+            base += "/v1"
+        return base.removesuffix("/responses" if base.endswith("/responses") else "/chat/completions")
 
     @property
-    def deepseek_thinking(self) -> bool:
-        return self.provider == "deepseek" and (
-            self.endpoint.removesuffix("/responses").removesuffix("/chat/completions") in DEEPSEEK_OFFICIAL_BASES)
+    def automatic(self):
+        return self.api_mode == "auto" and not self.base_url.endswith(("/responses", "/chat/completions"))
 
-    def _openai_base(self) -> str:
-        base = str(self.base_url)
-        return base if urlsplit(base).path else base + "/v1"
+    @property
+    def uses_responses(self) -> bool:
+        if self.api_mode != "auto":
+            return self.api_mode == "responses"
+        if not self.automatic:
+            return self.base_url.endswith("/responses")
+        return self.api_base in {*DEEPSEEK_OFFICIAL_BASES, PROVIDERS["openai"][0], "https://api.openai.com/v1"}
+
+    @property
+    def native_search(self):
+        return self.uses_responses and (self.search_mode == "native" or (
+            self.search_mode == "auto" and self.api_base in (PROVIDERS["openai"][0], "https://api.openai.com/v1")))
 
     @property
     def endpoint(self) -> str:
-        base = str(self.base_url)
-        if self.provider == "openai":
-            base = self._openai_base()
-        official_base = base.removesuffix("/responses")
-        if self.provider == "deepseek" and official_base in DEEPSEEK_OFFICIAL_BASES:
-            base = official_base
-        if self.uses_responses:
-            return base.removesuffix("/responses") + "/responses"
-        return base if base.endswith("/chat/completions") else base + "/chat/completions"
+        return self.api_base + ("/responses" if self.uses_responses else "/chat/completions")
 
 
 def _clean_key(value: str) -> str:
