@@ -68,3 +68,28 @@ Google AI Pro 的 Antigravity 额度与 Gemini Developer API 的项目计费独�
 - 服务器上的故障切换部署脚本 `configure-mihomo-failover.sh` 支持 `--check` 校验和 `--apply` 部署。部署会备份现有 Mihomo 配置、热加载、清除固定选择并核对节点列表。运行检查失败时会尝试恢复原配置。
 
 本次在 Usage Keeper 查到 `20:45:45` 的 Gemini HTTP 200。随后在 `20:53:21` 和 `20:53:23` 分别记录 GPT 和 Gemini 的 HTTP 200，时间均为北京时间。故障切换配置已落盘，未做主动断开主节点的演练。
+
+## 2026-12-19 升级与 Claude 工具调用排错记录
+
+### Claude 偶发 `UNKNOWN_TOOL` 根因
+
+- **现象**：MiniAgent 使用 `claude-opus-5-5` 经本机 CLIProxyAPI 发起调用时，偶发调用不存在的工具名（例如 `sport_run_command`），MiniAgent 返回 `UNKNOWN_TOOL`，模型在下一轮自动改回正确名称并恢复执行。
+- **根因**：CLIProxyAPI 仅对 Claude OAuth 通道启用工具别名伪装（`mcp__<server>__<word>_<tool>`，例如 `mcp__mouse_velvet__sport_run_command`）。当模型偶发漏写 `mcp__<server>__` 前缀、只输出 `<word>_<tool>` 时，代理回程反向映射未命中，会原样透传给 MiniAgent。GPT / Gemini 通道不做该改写，不受影响。
+- **结论与跟踪**：非 MiniAgent 缺陷，不在 MiniAgent 侧做模糊后缀匹配。上游 `router-for-me/CLIProxyAPI` 社区已提交 PR #8574（新增 `upstream.claude.disable-mcp-tool-alias` 配置项），当前尚未合并；对 Claude OAuth 凭证不建议直接开启 `disable-claude-cloak-mode: true`。
+
+### CLIProxyAPI 升级至 `8.1.31`
+
+- **变更**：2026-12-19（北京时间）将本机 `/home/ubuntu/cliproxyapi/bin/CLIProxyAPI` 从 `8.0.13`（commit `d7914afd`）升级至 `8.1.31`（commit `4bcc50d0f`，BuiltAt `2026-12-17T17:59:04Z`），以同步 Claude Code 指纹基线（`2.1.351`）与多轮工具别名/缓存修复。
+- **操作**：先备份原二进制至 `/home/ubuntu/cliproxyapi/bin/CLIProxyAPI.v8.0.13.bak`，将 `install.sh` 中 `version=8.0.13` 更新为 `8.1.31`，执行安装并通过官方 `checksums.txt` 的 SHA-256 校验，随后执行 `systemctl --user restart cliproxyapi.service`。`config.yaml` 与现有 `auths/` 凭据未修改。
+- **验证**：
+  - `systemctl --user status cliproxyapi.service` 显示 `active (running)`，线上 `/v1/chat/completions`、`/v1/responses` 与管理接口返回 HTTP 200。
+  - `GET https://124.221.221.10:8443/v1/models` 返回 HTTP 200，共列出 86 个模型。
+  - 通过 `/v1/responses` 使用 `claude-haiku-4-5-20251001` 完成 `add_numbers(19, 23)` 流式工具调用与结果回传，工具名正常还原为 `add_numbers`，最终回复包含 `42`。
+  - 本机直接执行 `verify.py` 仍会因默认 `127.0.0.1` + 旧自签 `tls/ca.crt` 触发证书校验失败，属既有现象（见上表）。
+- **回滚**：复制 `bin/CLIProxyAPI.v8.0.13.bak` 覆盖 `bin/CLIProxyAPI` 后重启 `cliproxyapi.service`。
+
+### Claude 直连订阅失效记录（2026-12-19）
+
+- **状态与处理**：本机原 `auths/claude-*.json` 对应的 Anthropic 直连 Claude 订阅已失效。已将该凭据移至 `/home/ubuntu/cliproxyapi/auths-disabled/`（权限 `0700`）并重启 `cliproxyapi.service`。
+- **验证**：重启后 `GET https://124.221.221.10:8443/v1/models` 返回 66 个模型（`antigravity` 45 个、`openai` 21 个），原先 20 个已失效的 `owned_by=anthropic` 直连型号已从目录移除。
+- **保留通道**：Google AI Pro 的 Antigravity OAuth 通道（`auths/antigravity-*.json`）不受影响，仍通过 `owned_by=antigravity` 暴露 `claude-opus-5-5-{high,medium,low}` 与 `claude-sonnet-5-5-{high,medium,low}`（以及全部 Gemini 型号）。

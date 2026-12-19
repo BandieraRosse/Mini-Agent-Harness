@@ -36,9 +36,9 @@ INSTALL_ROOT = Path(__file__).resolve().parent.parent
 # Offline candidates and identifiers shared with the model menu.
 GPT_MODELS = ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol",
               "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol")
-CLIPROXY_SONNET_MODEL = "claude-sonnet-5-5"
+CLIPROXY_SONNET_MODEL = "claude-sonnet-5-5-high"
 CLIPROXY_OPUS_MODEL = "claude-opus-5-5-high"
-GEMINI_4_MODELS = ("gemini-4-neon-xhigh", "gemini-4-hydrogen-xhigh",
+GEMINI_4_MODELS = ("gemini-4-neon-xhigh", "gemini-helium-xhigh", "gemini-4-hydrogen-xhigh",
                    "gemini-4-argon-high", "gemini-4-carbon-high")
 GEMINI_MODELS = (*GEMINI_4_MODELS, "gemini-3.8-flash-high", "gemini-3.8-flash-tiered",
                  "gemini-3.5-flash-lite")

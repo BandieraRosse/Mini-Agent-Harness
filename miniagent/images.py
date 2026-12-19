@@ -19,7 +19,9 @@ def supported(config, mode):
     if config.provider == "deepseek":
         return config.model == "deepseek-flash"
     known = (*GPT_MODELS, *GEMINI_MODELS, CLIPROXY_SONNET_MODEL, CLIPROXY_OPUS_MODEL)
-    return config.model in known or config.model.startswith(("gpt-4o", "gpt-4.1", "gpt-5", "gpt-6"))
+    prefixes = ("gpt-4o", "gpt-4.1", "gpt-5", "gpt-6", "gemini-4-", "gemini-helium",
+                "claude-opus-5-5", "claude-sonnet-5-5")
+    return config.model in known or config.model.startswith(prefixes)
 
 
 def require_images(config, mode):

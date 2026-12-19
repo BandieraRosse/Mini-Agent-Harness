@@ -1,5 +1,5 @@
 """Exact model IDs for the built-in CLIProxy gateway. Order is the menu order."""
-from .config import (CLIPROXY_OPUS_MODEL, CLIPROXY_SONNET_MODEL, GEMINI_4_MODELS,
+from .config import (CLIPROXY_OPUS_MODEL, CLIPROXY_SONNET_MODEL,
                      GEMINI_MODELS, GPT_MODELS, LEGACY_GEMINI_MODELS, PROVIDERS)
 
 NEW = "新增模型"
@@ -7,22 +7,42 @@ DISCOVERY_ONLY = {"gemini-4-argon-high", "gemini-3.8-flash-high"}
 OFFLINE_GEMINI = tuple(name for name in GEMINI_MODELS if name not in DISCOVERY_ONLY)
 MODEL_GROUPS = (
     ("ChatGPT · 最新代", ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol")),
-    ("Gemini · 最新代", GEMINI_4_MODELS),
-    ("Claude · 最新代", (CLIPROXY_OPUS_MODEL, "claude-opus-5-5", "claude-sonnet-5-5-high",
-                       CLIPROXY_SONNET_MODEL, "claude-haiku-5-5", "claude-fable-5-2")),
+    ("Gemini · 最新代", (
+        "gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-medium",
+        "gemini-4-neon-low", "gemini-4-neon",
+        "gemini-helium-xhigh", "gemini-helium-high", "gemini-helium-medium",
+        "gemini-helium-low", "gemini-helium",
+        "gemini-helium-tiered-xhigh", "gemini-helium-tiered-high",
+        "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-low", "gemini-4-hydrogen",
+        "gemini-4-hydrogen-tiered-xhigh", "gemini-4-hydrogen-tiered-high",
+        "gemini-4-argon-high",
+        "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low",
+        "gemini-4-carbon")),
+    ("Claude · 最新代", (
+        CLIPROXY_OPUS_MODEL, "claude-opus-5-5-medium", "claude-opus-5-5-low", "claude-opus-5-5",
+        CLIPROXY_SONNET_MODEL, "claude-sonnet-5-5-medium", "claude-sonnet-5-5-low", "claude-sonnet-5-5",
+        "claude-haiku-5-5", "claude-fable-5-2")),
     ("ChatGPT · 上一代", ("gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol",
                         "gpt-6-luna", "gpt-6-chat-thinking")),
-    ("Gemini · 上一代", ("gemini-3.8-flash-high", "gemini-3.8-flash-tiered", "gemini-3.5-flash-lite")),
+    ("Gemini · 上一代", ("gemini-3.8-flash-high", "gemini-3.8-flash-tiered", "gemini-3.8-flash",
+                       "gemini-3.5-flash-lite")),
     ("Claude · 上一代", ("claude-opus-5", "claude-sonnet-5", "claude-fable-5-1", "claude-fable-5")),
     ("历史模型", (
         "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-oss-120b-medium",
         *LEGACY_GEMINI_MODELS,
+        "gemini-2.5-flash-thinking", "gemini-2.5-flash", "gemini-2.5-flash-lite",
         "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6-thinking", "claude-opus-4-6",
         "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929", "claude-haiku-4-5-20251001",
         "claude-opus-4-1-20250805", "claude-opus-4-20250514", "claude-sonnet-4-20250514",
         "claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022")),
-    ("专用模型", ("gpt-image-2.5", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare",
-                "gpt-image-2", "gpt-image-1.5", "gemini-3.1-flash-image", "codex-auto-review")),
+    ("专用模型", (
+        "gpt-image-2.6", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare",
+        "gpt-image-2.5", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare",
+        "gpt-image-2", "gpt-image-1.5",
+        "gemini-nano-banana-3", "paper-volcano-eap", "gemini-3.1-flash-image",
+        "codex-auto-review", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-g1-pro",
+        "gemini-4-hydrogen-sonar", "tab_flash_lite_preview", "tab_jump_flash_lite_preview")),
     ("已下线", ("claude-sonnet-4-6",)),
 )
 KNOWN = {name: group for group, names in MODEL_GROUPS for name in names}
@@ -49,7 +69,7 @@ def model_menu(config, available=None):
         if config.provider == "openai":
             available.extend((*GPT_MODELS, *OFFLINE_GEMINI, *LEGACY_GEMINI_MODELS))
         if gateway:
-            available.extend((CLIPROXY_SONNET_MODEL, "claude-opus-5-5", "claude-haiku-5-5", CLIPROXY_OPUS_MODEL))
+            available.extend((CLIPROXY_OPUS_MODEL, CLIPROXY_SONNET_MODEL))
     if not gateway:
         return dict.fromkeys(available, "")
     ids = set(available)

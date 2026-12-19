@@ -54,8 +54,8 @@ miniagent --provider openai --model gpt-6-luna --reasoning-effort high
 # Google AI Pro 经同一 CLIProxy 网关调用 Gemini
 miniagent --provider openai --base-url https://124.221.221.10:8443/v1 --model gemini-4-neon-xhigh
 
-# Claude 订阅经 CLIProxy 调用 Sonnet 5.5
-miniagent --provider openai --model claude-sonnet-5-5
+# Google AI Pro 经 CLIProxy 调用 Sonnet 5.5 高思考档
+miniagent --provider openai --model claude-sonnet-5-5-high
 
 # 网关的 Opus 高思考档
 miniagent --provider openai --base-url https://124.221.221.10:8443/v1 --model claude-opus-5-5-high
@@ -94,13 +94,9 @@ Windows、Linux 和 Termux 使用同一发布包和同一内置默认地址。�
 
 固定名单先按 ChatGPT、Gemini、Claude 依次列出各家的最新代，再以相同顺序列出上一代，最后列出历史、专用和已下线型号。空组自动隐藏。其他接口保留服务返回的顺序，不标记 `NEW`。
 
-### Claude 订阅
-
-选择 `/provider openai`，确认使用本项目的 CLIProxy 地址，再用 `/model` 选择 `claude-sonnet-5-5`、`claude-opus-5-5` 或 `claude-haiku-5-5`。这三个 ID 都已通过服务器的 Claude 订阅验证，并加入默认网关的离线候选。使用已有的网关客户端密钥。OAuth 授权由服务器管理。其他网关或带 `-high` 后缀的型号可能使用不同路由。
-
 ### Google AI Pro 模型
 
-在 `/provider openai` 选择 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Claude Opus 5.5。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。离线候选包含 Gemini 4 的 `neon`、`hydrogen`、`carbon`，以及 3.8 Flash Tiered、3.5 Flash Lite 和旧版 3.1、3 系列。`gemini-4-argon-high` 和 `gemini-3.8-flash-high` 仅在网关返回或已选中时显示，也可手动输入。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。Google AI Pro 的付费正式订阅支持 Claude Opus 5.5，具体可用性以网关和账号为准。MiniAgent 使用文本 Chat Completions 及模型提供的工具调用。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
+在 `/provider openai` 选择 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Antigravity 提供的 Claude 5.5（`claude-opus-5-5-{high,medium,low}`、`claude-sonnet-5-5-{high,medium,low}`）。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。离线候选包含 Gemini 4 的 `neon`、`helium`、`hydrogen`、`carbon`，以及 3.8 Flash Tiered、3.5 Flash Lite、旧版 3.1/3 系列和 `claude-opus-5-5-high`、`claude-sonnet-5-5-high`。`gemini-4-argon-high` 和 `gemini-3.8-flash-high` 仅在网关返回或已选中时显示，也可手动输入。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。如果连接了配置有独立 Anthropic 订阅的其他网关，固定名单仍保留对应直连 Claude 型号的分组排序。具体可用性以网关和账号为准。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
 
 ## 本地浏览器
 
@@ -328,6 +324,6 @@ miniagent --provider openai --model my-vision-model --vision on --no-save -i err
 
 待发送列表供下一条新任务使用，`/continue` 沿用原任务的图片。新建、清空、切换来源或恢复会话会清空待发送列表。任务结束后再次提问如需原图，请按编号重新附加。
 
-`--vision auto` 按模型名称选择。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini 候选、`claude-sonnet-5-5`、`claude-opus-5-5-high`及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
+`--vision auto` 按模型名称选择。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini 候选、`gemini-4-*`、`gemini-helium*`、`claude-opus-5-5*`、`claude-sonnet-5-5*` 及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
 
 **注意隐私。** 提交任务后，媒体原件及元数据会发送到所选模型接口，同一任务中的后续工作请求也会携带附件。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在 当前存储分区的 `sessions/<会话编号>.media/`，不加密。手动清理会话时请一并删除对应附件目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。

@@ -133,15 +133,20 @@ class SettingsTests(unittest.TestCase):
     def test_offline_gateway_and_custom_catalog(self):
         from miniagent.images import supported
 
-        sonnet = "claude-sonnet-5-5"
+        sonnet = "claude-sonnet-5-5-high"
         config = Config(provider="openai", model=sonnet)
         self.assertTrue(supported(config, "auto"))
+        self.assertTrue(supported(Config(provider="openai", model="claude-sonnet-5-5"), "auto"))
+        self.assertTrue(supported(Config(provider="openai", model="gemini-helium-high"), "auto"))
         self.assertEqual(config.endpoint, "https://124.221.221.10:8443/v1/responses")
         offline = model_menu(Config(provider="openai", model="manual"))
         self.assertIn(sonnet, offline)
+        self.assertIn("claude-opus-5-5-high", offline)
+        self.assertNotIn("claude-sonnet-5-5", offline)
         self.assertIn("manual", offline)
         self.assertNotIn(NEW, offline.values())
         self.assertIn("gemini-4-neon-xhigh", offline)
+        self.assertIn("gemini-helium-xhigh", offline)
         custom = Config(provider="openai", base_url="https://example.org")
         self.assertNotIn(sonnet, model_menu(custom))
         for source in (custom, Config()):

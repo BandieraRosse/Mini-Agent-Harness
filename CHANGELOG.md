@@ -1,5 +1,11 @@
 # 版本记录
 
+## 0.5.5
+
+- 同步内置中转新增的 38 个模型分组与排序：补充 `gemini-helium` 与 `gemini-4-{neon,hydrogen,carbon}` 各思考档位、`claude-{opus,sonnet}-5-5-{medium,low}`、`gemini-3.8-flash`、`gemini-2.5-flash*` 以及图像/编排/补全等专用模型，确保线上模型列表无未归类项。
+- 默认网关离线 Claude 候选收紧为 Google AI Pro（Antigravity）通道的 `claude-opus-5-5-high` 与 `claude-sonnet-5-5-high`，`CLIPROXY_SONNET_MODEL` 更新为 `claude-sonnet-5-5-high`，并补充 `gemini-4-`、`gemini-helium`、`claude-{opus,sonnet}-5-5` 的 `--vision auto` 视觉支持。
+- 更新内置中转与 Google AI Pro 使用文档，移除失效的 Claude 直连订阅说明并补充对应运维记录。
+
 ## 0.5.4
 
 - 新增 `miniagent --manager` 会话管理菜单与 `--view ID` 只读查看模式，支持同一会话多端查看、单端控制以及 `/detach`、`/takeover` 控制权交接；未提交首次任务前不创建空会话文件。
