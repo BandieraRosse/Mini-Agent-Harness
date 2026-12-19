@@ -1,5 +1,11 @@
 # 版本记录
 
+## 0.5.4
+
+- 新增 `miniagent --manager` 会话管理菜单与 `--view ID` 只读查看模式，支持同一会话多端查看、单端控制以及 `/detach`、`/takeover` 控制权交接；未提交首次任务前不创建空会话文件。
+- 新增 `logs/lifecycle.jsonl` 生命周期轮转日志与 SSH 增强终端保活及空闲自动退出（默认每 15 秒探测终端状态、任务结束后空闲 30 分钟保存退出）。
+- 指令加载支持用户目录全局 `AGENTS.md`、工作区 `AGENTS.override.md` / `AGENTS.md` / `Agent.md`（择一）以及 git 忽略的 `AGENTS.local.md` 自动追加，共享 64 KB 总预算并按规范路径去重。
+
 ## 0.5.3
 
 - 厂商搜索支持 Claude（8443 网关）和官方 DeepSeek（`deepseek_web_search`）。来源同时读取搜索记录和正文引用，修复 Claude 搜索显示“0 条结果”；DeepSeek 深度搜索中单步失败不再使整轮报错。
