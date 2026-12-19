@@ -70,6 +70,25 @@ def mode_command(app, command, argument):
         app.ui.notice(f"思考显示 · {value}")
 
 
+def terminal_settings(app):
+    ui = app.ui
+    key = ui.choose("终端设置", [("idle_timeout", "空闲退出（分钟）"), ("heartbeat", "SSH 心跳（秒）"),
+                                  ("disconnect", "终端断开时")])
+    if not key:
+        return
+    if key == "disconnect":
+        value = ui.choose("断开策略", [("save", "保存并中断"), ("background", "允许时继续后台运行"),
+                                      ("exit", "停止并退出")])
+    else:
+        text = ui.ask("请输入整数，0 关闭").strip()
+        if not text.isdecimal():
+            raise ValueError("请输入非负整数。")
+        value = int(text)
+    if value is not None:
+        app.preferences.save_terminal(key, value)
+        ui.notice("终端偏好已保存，下次启动生效。")
+
+
 def settings(app, command, argument):
     ui, preferences, config = app.ui, app.preferences, app.config
     action = "provider" if command == "/provider" else ui.choose(
@@ -77,7 +96,7 @@ def settings(app, command, argument):
             ("provider", "切换 API 来源 / 编辑网关地址"),
             ("model", "切换模型"), ("credentials", "设置 API key（临时使用 / 长期保存）"),
             ("location", "查看配置和密钥文件位置"),
-            ("exa", "设置 Exa 搜索密钥"),
+            ("exa", "设置 Exa 搜索密钥"), ("terminal", "心跳、空闲退出与断开策略"),
         ])
     if action == "model":
         app.change_model("")
@@ -98,6 +117,8 @@ def settings(app, command, argument):
         if ui.choose("保存 Exa API key", [("memory", "仅本次使用"), ("save", "保存到用户目录")]) == "save":
             write_private(user_directory() / "keys" / "exa.key", key + "\n")
         search(app, "")
+    elif action == "terminal":
+        terminal_settings(app)
     elif action == "location":
         ui.print(f"用户配置: {preferences.path}\n当前 API key: {key_path(config)}")
 
@@ -185,6 +206,9 @@ def inspect_session(app, command, argument):
     elif command == "/logs":
         ui.print("\n".join(session.recent_logs()) or "当前工作目录暂无压缩诊断记录。")
     elif command == "/save":
+        if not session.messages:
+            ui.notice("尚无对话，无需保存。")
+            return
         session.save()
         ui.notice(f"已保存 {session.path}" if session.enabled else "当前为 --no-save 模式，会话仅保存在内存。")
     elif command == "/status":
@@ -228,13 +252,38 @@ def image_command(app, argument):
         app.queue_files([argument.strip('"')])
 
 
+VIEW_COMMANDS = {"/exit", "/quit", "/view", "/takeover", "/resume", "/sessions", "/workspaces",
+                 "/status", "/logs", "/stats", "/help", "/new", "/clear", "/manager"}
+
+
+def session_command(app, command, argument):
+    manager = app.manager
+    if command == "/manager":
+        manager.menu(argument)
+    elif command == "/view":
+        app.load(argument or "latest", view=True)
+    elif command in ("/takeover", "/detach"):
+        manager.handoff(command == "/detach")
+    elif command == "/rename":
+        manager.change(app.session.data["id"], title=argument)
+    elif command == "/archive":
+        manager.change(argument or app.session.data["id"], archived=True)
+    else:
+        return False
+    return True
+
+
 def dispatch(app, prompt):
     """Return True only when the interactive loop should exit."""
     parts = prompt.split(maxsplit=1)
     command, argument = parts[0], parts[1].strip() if len(parts) == 2 else ""
     if command in {"/exit", "/quit"}:
-        app.session.save()
+        app.session.flush()
         return True
+    if command not in VIEW_COMMANDS:
+        app.session.require_control()
+    if session_command(app, command, argument):
+        return False
     if not management.handle(app, command, argument):
         local(app, command, argument)
     return False

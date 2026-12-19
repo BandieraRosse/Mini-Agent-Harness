@@ -1,0 +1,206 @@
+"""Session selection, single-writer handoff and read-only monitoring."""
+from contextlib import contextmanager
+import shutil
+from time import monotonic
+
+from .locks import LockBusyError, acquire_lock
+from .lifecycle import log_event
+from .sessions import Session, journal_path, read_checkpoint
+from .storage import checked, workspaces
+
+
+def signature(path):
+    def stamp(file):
+        try:
+            info = file.stat()
+            return info.st_ino, info.st_mtime_ns, info.st_size
+        except FileNotFoundError:
+            return None
+    return stamp(path), stamp(journal_path(path))
+
+
+class SessionManager:
+    def __init__(self, app):
+        self.app = app
+        self.last = None
+        self.next_poll = 0
+        self.unchanged = 0
+        self.error = None
+
+    @property
+    def session(self):
+        return self.app.session
+
+    def sync(self):
+        session = self.session
+        if not session.viewer or monotonic() < self.next_poll:
+            return False
+        self.next_poll = monotonic() + 2
+        try:
+            return self._refresh(session)
+        except (ValueError, OSError) as error:
+            if str(error) != self.error:
+                self.app.ui.error(f"同步暂停，将重试：{error}")
+                self.error = str(error)
+            return False
+
+    def _refresh(self, session):
+        before = signature(session.path)
+        if before == self.last:
+            self.unchanged += 1
+        else:
+            # The writer may rotate the journal between two reads. Retry next tick.
+            incremental = self.last is not None and before[0] is not None and before[0] == self.last[0]
+            data = session._read_session(session.data["id"], live=True, incremental=incremental)
+            if signature(session.path) != before:
+                return False
+            self.last, self.error, self.unchanged = before, None, 0
+            if session.data != data:
+                self.display_snapshot(session, data)
+                self.next_poll = monotonic() + .5
+                return True
+        running = session.data.get("status") in ("running", "waiting_jobs")
+        self.next_poll = monotonic() + (.5 if running else 5 if self.unchanged > 5 else 2)
+        return False
+
+    def display_snapshot(self, session, data):
+        with self.app.ui._lock:
+            session.data = data
+            self.app.ui.restore(session.messages, data)
+            self.app.update_header()
+
+    def handoff(self, view):
+        if view == self.session.viewer or not self.session.enabled or not self.session.messages:
+            raise ValueError("需要已保存的会话，且当前角色必须与目标不同。")
+        if any(not job["complete"] for job in self.app.processes.list_jobs()):
+            raise ValueError("仍有进程运行，请先完成或停止任务。")
+        self.app.load(self.session.data["id"], view=view, takeover=not view)
+        if view:
+            log_event(self.session, "control_released")
+
+    @contextmanager
+    def edit(self, identifier):
+        self.session.require_control()
+        if not self.session.enabled:
+            raise ValueError("--no-save 下不能管理已保存的会话。")
+        identifier = self.session._resolve_id(identifier)
+        if identifier == self.session.data["id"]:
+            self.session.require_control()
+            yield self.session
+            return
+        other = Session(self.app.workspace, "", "", redact=self.app.redact)
+        try:
+            other.load(identifier)
+            yield other
+        finally:
+            other.close()
+
+    def change(self, identifier, **fields):
+        with self.edit(identifier) as session:
+            if not session.messages:
+                raise ValueError("尚无对话。")
+            if "title" in fields:
+                fields["title"] = self.app.redact(" ".join(fields["title"].split()))[:90]
+                if not fields["title"]:
+                    raise ValueError("请输入会话标题。")
+            session.data.update(fields)
+            session.save()
+        self.app.ui.notice("会话信息已更新。")
+
+    def delete(self, identifier, *, empty_only=False):
+        self.session.require_control()
+        identifier = self.session._resolve_id(identifier)
+        if identifier == self.session.data["id"] or not self.session.enabled:
+            raise ValueError("请先切换会话并启用保存。")
+        path = self.session.directory / (identifier + ".json")
+        with self.session._acquire_writer(identifier):
+            data = read_checkpoint(path)
+            if data.get("id") != identifier or (empty_only and data["messages"]):
+                raise ValueError("会话已变更，已取消删除。")
+            media = checked(path.with_suffix(".media"))
+            journal = journal_path(path)
+            path.unlink()
+            journal.unlink(missing_ok=True)
+            if media.is_dir():
+                shutil.rmtree(media)
+
+    def state(self, row):
+        if row["id"] == self.session.data["id"] and not self.session.viewer and self.session.enabled:
+            return "当前"
+        try:
+            with acquire_lock(self.app.workspace, f"session-{row['id']}.lock"):
+                return "中断" if row["status"] in ("interrupted", "running", "waiting_jobs") else "已保存"
+        except LockBusyError:
+            return "运行中" if row["status"] in ("running", "waiting_jobs") else "已连接"
+
+    def menu(self, query=""):
+        rows = self.session.list_saved(all_sessions=True)
+        selected = self.select(rows, query)
+        if selected:
+            self.actions(next(r for r in rows if r["id"] == selected))
+
+    def select(self, rows, query):
+        ui = self.app.ui
+        empty = [r for r in rows if not r["count"]]
+        total = self.storage_size()
+        options = [("search", "搜索标题或 ID"), ("folders", "其他工作区"), ("archive", "查看归档"),
+                   ("empty", f"清理空记录 ({len(empty)})")]
+        visible = [r for r in rows if r["count"] and (query or not r["archived"])]
+        selected = ui.choose(f"会话管理 · {total / 1048576:.2f} MiB", options + self.choices(visible, query))
+        if selected == "search":
+            query = ui.ask("标题或 ID").strip()
+            selected = ui.choose("搜索结果", self.choices(rows, query))
+        elif selected == "archive":
+            options = self.choices([r for r in rows if r["archived"]])
+            selected = ui.choose("归档", options) if options else None
+        elif selected == "folders":
+            return self.folders()
+        elif selected == "empty":
+            return self.cleanup(empty)
+        return selected
+
+    def storage_size(self):
+        return sum(p.stat().st_size for p in self.session.directory.rglob("*") if not p.is_symlink() and p.is_file())
+
+    def choices(self, rows, query=""):
+        return [(r["id"], f"{self.state(r)} {'归档 ' if r['archived'] else ''}{r['id'][-8:]}  "
+                 f"{r['updated_at'][:16]}  {r['title'] or '空会话'}")
+                for r in rows if query.casefold() in (r["id"] + " " + r["title"]).casefold()]
+
+    def folders(self):
+        ui = self.app.ui
+        folders = [(r["path"], f"{r['path']} ({r['count']})") for r in workspaces() if r["exists"]]
+        path = ui.choose("工作区", folders) if folders else None
+        if path:
+            other = Session(path, "", "", save=False, redact=self.app.redact)
+            for row in other.list_saved():
+                ui.print(f"{row['title']}  miniagent -C \"{path}\" --resume {row['id']}")
+
+    def cleanup(self, rows):
+        ui = self.app.ui
+        if not rows or ui.choose(f"删除 {len(rows)} 个空记录及附件？", [("no", "取消"), ("yes", "删除")]) != "yes":
+            return
+        count = 0
+        for row in rows:
+            try:
+                self.delete(row["id"], empty_only=True)
+                count += 1
+            except (OSError, ValueError):
+                continue
+        ui.notice(f"已删除 {count} 个空会话。")
+
+    def actions(self, row):
+        ui, identifier = self.app.ui, row["id"]
+        action = ui.choose(f"{row['model']} · {row['count']} 条 · {row['tokens']} tokens", [
+            ("resume", "恢复"), ("view", "只读查看"), ("name", "重命名"),
+            ("archive", "取消归档" if row["archived"] else "归档"), ("delete", "删除")])
+        if action in ("resume", "view"):
+            self.app.load(identifier, view=action == "view")
+        elif action == "name":
+            self.change(identifier, title=ui.ask("新标题"))
+        elif action == "archive":
+            self.change(identifier, archived=not row["archived"])
+        elif action == "delete" and ui.choose(f"永久删除 {identifier} 及附件？",
+                                               [("no", "取消"), ("yes", "删除")]) == "yes":
+            self.delete(identifier)
+            ui.notice("已删除会话。")

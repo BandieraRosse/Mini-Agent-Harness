@@ -90,7 +90,7 @@ def attachments(data):
     return [base64.b64decode(item, validate=True) for item in batch]
 
 
-LOCAL = {"/api", "/thinking", "/search", "/new", "/logs", "/status", "/stats", "/sessions", "/save", "/resume", "/cancel", "/jobs"} | set(commands.management.ACTIONS)
+LOCAL = {"/view", "/takeover", "/detach", "/rename", "/archive", "/api", "/thinking", "/search", "/new", "/logs", "/status", "/stats", "/sessions", "/save", "/resume", "/cancel", "/jobs"} | set(commands.management.ACTIONS)
 TASKS = {"/continue", "/compact"}
 
 
@@ -120,13 +120,15 @@ class Workspace:
                          effort=app.config.reasoning_effort,
                          session=session.data["id"], status=session.data["status"], sessions=session.list_saved(),
                          context=app.agent.context_usage(), stats=self.ui.statistics(include_compression=True),
-                         resume=app.agent.can_continue, vision=app.args.vision,
+                         viewer=session.viewer, resume=not session.viewer and app.agent.can_continue, vision=app.args.vision,
                          media={str(i): len(m["images"]["hashes"]) for i, m in enumerate(session.messages, 1)
                                 if m.get("images")})
         self.ui._changed()
 
     def state(self, revision, base=None):
         with self.ui._lock:
+            if not self.busy and self.app.manager.sync():
+                self.refresh()
             if revision == self.ui.revision:
                 return {}
             # During inference only the current turn changes. Reconnects and
@@ -145,6 +147,8 @@ class Workspace:
         command = text.split()[0] if text.startswith("/") else ""
         if command and (batch or command not in LOCAL | TASKS or text == "/resume"):
             raise ValueError("请使用侧栏恢复会话，或输入支持的命令。附件仅随新任务发送。")
+        if command not in commands.VIEW_COMMANDS:
+            self.app.session.require_control()
         if command not in LOCAL and not self.app.connected:
             raise ValueError("请先在终端 /settings 保存 API key，重启 Web 服务。")
         if batch:

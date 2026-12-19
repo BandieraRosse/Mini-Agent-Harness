@@ -1,6 +1,5 @@
 """One persistent renderer; transcript scrolling never owns keyboard focus."""
 import asyncio
-import threading
 from time import monotonic
 
 from prompt_toolkit import Application
@@ -26,10 +25,14 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame
 
+from .terminal_runtime import ensure_app, request_input
 from .compact_display import CompactMessage
 from .input import register_approval, TaskMenu, cancel_hint, register_completion_bindings, register_editing_bindings
 from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
                               draw_collapse_bar, fold_rows, follow_frame, highlight_range, wrap_transcript)
+
+
+__all__ = ["build_app", "ensure_app", "request_input"]
 
 
 class UnifiedApplication(Application):
@@ -558,7 +561,15 @@ def build_app(terminal, styles):
             return None
         return int(monotonic() - started_at)
 
+    policy = terminal.policy
+    if policy and policy.heartbeat.interval:
+        @bindings.add(Keys.CPRResponse, eager=True, save_before=lambda _: False)
+        def heartbeat_reply(event):
+            policy.heartbeat.acknowledge(monotonic())
+
     def refresh_status():
+        if policy:
+            policy.tick(terminal, app, buffer, finish)
         terminal.refresh_jobs()
         if rendered_seconds is not None:
             seconds = elapsed_seconds()
@@ -568,6 +579,8 @@ def build_app(terminal, styles):
     def footer():
         nonlocal rendered_seconds
         rendered_seconds = None
+        if policy and policy.warning:
+            return policy.warning
         selected = selected_text()
         if selected:
             return f' 已选中 {len(selected)} 字符 · Ctrl+C 复制并取消选择 · Esc 取消选择 · PgUp/PgDn 跨页'
@@ -597,7 +610,7 @@ def build_app(terminal, styles):
         return f' {state}{queued}{follow_hint} · {cancel_hint(terminal, buffer)} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
     root = FloatContainer(HSplit([
-        ConditionalContainer(Window(FormattedTextControl(terminal.header), height=Dimension(max=4),
+        ConditionalContainer(Window(FormattedTextControl(lambda: terminal.header(app.output.get_size().columns)), height=Dimension(max=4),
                                     dont_extend_height=True, wrap_lines=True),
                              filter=Condition(lambda: terminal._header is not None)),
         body,
@@ -614,6 +627,8 @@ def build_app(terminal, styles):
                       min_redraw_interval=0.03,
                       input=terminal.editor.app.input, output=terminal.editor.app.output)
 
+    if policy:
+        policy.bind(app)
     app.refresh_status = refresh_status
     terminal._input_buffer = buffer
     app.transcript_window = body
@@ -621,67 +636,3 @@ def build_app(terminal, styles):
     app.menu_window = menu_window
     app.transcript_selection = selection
     return app
-
-
-def ensure_app(terminal, styles):
-    if terminal._ui_thread is not None:
-        if terminal._ui_error:
-            raise terminal._ui_error
-        if terminal._closed:
-            raise EOFError()
-        return
-    terminal._app = terminal._make_app()
-    terminal.editor.app = terminal._app
-    terminal.editor.default_buffer = terminal._input_buffer
-
-    def run():
-        try:
-            terminal._app.run(pre_run=terminal._ui_ready.set, handle_sigint=False,
-                              set_exception_handler=False)
-        except BaseException as error:
-            terminal._ui_error = error
-        finally:
-            terminal._closed = True
-            terminal._ui_ready.set()
-            with terminal._lock:
-                if terminal._request:
-                    terminal._request['error'] = terminal._ui_error or EOFError()
-                    terminal._request['event'].set()
-                if terminal.detached and terminal.release:
-                    terminal.release()
-                elif terminal._cancel:
-                    terminal._cancel()
-
-    terminal._ui_thread = threading.Thread(target=run, name='miniagent-terminal', daemon=True)
-    terminal._ui_thread.start()
-    terminal._ui_ready.wait()
-    if terminal._ui_error:
-        raise terminal._ui_error
-
-
-def request_input(terminal, styles, kind, label='', **kwargs):
-    request = dict(kind=kind, label=label, event=threading.Event(), error=None, value=None, **kwargs)
-    def prepare():
-        with terminal._lock:
-            if kind == 'read' and terminal._pending_inputs:
-                request['value'] = terminal._pending_inputs.pop(0)
-                request['event'].set()
-                terminal._changed()
-                return
-            terminal._input_buffer.history = terminal.editor.history if kind == 'read' else InMemoryHistory()
-            if kind != 'read':
-                terminal._input_buffer.reset()
-            terminal._request = request
-            terminal._changed()
-    if terminal._ui_thread is None:
-        terminal._request = request
-        ensure_app(terminal, styles)
-    else:
-        ensure_app(terminal, styles)
-        terminal._app.loop.call_soon_threadsafe(prepare)
-    while not request['event'].wait(0.1):
-        if terminal._closed:
-            raise terminal._ui_error or EOFError()
-    if request['error'] is not None:
-        raise request['error']
-    return request['value']

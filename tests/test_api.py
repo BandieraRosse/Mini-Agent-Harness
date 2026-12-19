@@ -478,6 +478,55 @@ class APITests(unittest.TestCase):
                 self.assertIn("logs/compact.log", prompt)
                 self.assertFalse((root / "state").exists())
 
+    def test_fixed_messages_loads_global_override_and_local_instructions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            profile = root / "profile"
+            workspace = root / "workspace"
+            profile.mkdir()
+            workspace.mkdir()
+            (profile / "AGENTS.md").write_text("global rule", encoding="utf-8")
+            (workspace / "AGENTS.md").write_text("project rule", encoding="utf-8")
+            (workspace / "AGENTS.local.md").write_text("local paths", encoding="utf-8")
+            with patch("miniagent.context.user_directory", return_value=profile):
+                messages = fixed_messages(workspace)
+            self.assertEqual([item["content"] for item in messages[1:]], [
+                "Global instructions (AGENTS.md):\nglobal rule",
+                "Project instructions (AGENTS.md):\nproject rule",
+                "Project local instructions (AGENTS.local.md):\nlocal paths",
+            ])
+
+            (workspace / "AGENTS.override.md").write_text("override rule", encoding="utf-8")
+            with patch("miniagent.context.user_directory", return_value=profile):
+                overridden = fixed_messages(workspace)
+            self.assertEqual([item["content"] for item in overridden[1:]], [
+                "Global instructions (AGENTS.md):\nglobal rule",
+                "Project instructions (AGENTS.override.md):\noverride rule",
+                "Project local instructions (AGENTS.local.md):\nlocal paths",
+            ])
+
+    def test_fixed_messages_enforces_shared_instruction_budget_and_dedup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            profile = root / "profile"
+            workspace = root / "workspace"
+            profile.mkdir()
+            workspace.mkdir()
+            (workspace / "AGENTS.md").write_text("a" * 40_000, encoding="utf-8")
+            (workspace / "AGENTS.local.md").write_text("b" * 30_000, encoding="utf-8")
+            with patch("miniagent.context.user_directory", return_value=profile):
+                with self.assertRaisesRegex(ValueError, "AGENTS.local.md exceeds 64 KB"):
+                    fixed_messages(workspace)
+
+            (workspace / "AGENTS.md").write_text("shared", encoding="utf-8")
+            (workspace / "AGENTS.local.md").unlink()
+            (workspace / "AGENTS.local.md").symlink_to(workspace / "AGENTS.md")
+            with patch("miniagent.context.user_directory", return_value=profile):
+                deduped = fixed_messages(workspace)
+            self.assertEqual([item["content"] for item in deduped[1:]], [
+                "Project instructions (AGENTS.md):\nshared",
+            ])
+
     def test_phase_instructions_follow_transport_without_mutating_fixed_context(self):
         with tempfile.TemporaryDirectory() as workspace:
             fixed = fixed_messages(workspace)

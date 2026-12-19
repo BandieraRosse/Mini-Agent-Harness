@@ -8,6 +8,66 @@ from .prompts import instruction
 from .processes import shell_description
 from .storage import workspace_root
 
+MAX_INSTRUCTIONS_BYTES = 64_000
+PROJECT_INSTRUCTION_FILES = ("AGENTS.override.md", "AGENTS.md", "Agent.md")
+LOCAL_INSTRUCTION_FILE = "AGENTS.local.md"
+
+
+def _load_instruction_file(path, *, label, boundary, remaining, seen):
+    if not path.is_file():
+        return None, remaining
+    resolved = path.resolve()
+    if resolved.parent != boundary:
+        raise ValueError(f"Project instructions must remain inside {boundary.name}: {label}")
+    if resolved in seen:
+        return None, remaining
+    size = resolved.stat().st_size
+    if size > remaining:
+        raise ValueError(f"{label} exceeds {MAX_INSTRUCTIONS_BYTES // 1000} KB project instruction budget.")
+    seen.add(resolved)
+    content = resolved.read_text(encoding="utf-8-sig")
+    return (label, content), remaining - size
+
+
+def _instruction_messages(workspace):
+    messages = []
+    remaining = MAX_INSTRUCTIONS_BYTES
+    seen = set()
+    user_dir = user_directory().resolve()
+    global_entry, remaining = _load_instruction_file(
+        user_dir / "AGENTS.md",
+        label="Global instructions (AGENTS.md)",
+        boundary=user_dir,
+        remaining=remaining,
+        seen=seen,
+    )
+    if global_entry is not None:
+        label, content = global_entry
+        messages.append({"role": "system", "content": f"{label}:\n{content}"})
+    for filename in PROJECT_INSTRUCTION_FILES:
+        entry, remaining = _load_instruction_file(
+            workspace / filename,
+            label=filename,
+            boundary=workspace,
+            remaining=remaining,
+            seen=seen,
+        )
+        if entry is not None:
+            label, content = entry
+            messages.append({"role": "system", "content": f"Project instructions ({label}):\n{content}"})
+            break
+    local_entry, remaining = _load_instruction_file(
+        workspace / LOCAL_INSTRUCTION_FILE,
+        label=LOCAL_INSTRUCTION_FILE,
+        boundary=workspace,
+        remaining=remaining,
+        seen=seen,
+    )
+    if local_entry is not None:
+        label, content = local_entry
+        messages.append({"role": "system", "content": f"Project local instructions ({label}):\n{content}"})
+    return messages
+
 
 def fixed_messages(workspace):
     workspace = Path(workspace).resolve()
@@ -24,14 +84,5 @@ def fixed_messages(workspace):
         "Shell commands are not sandboxed. Background jobs belong to this process only."
     )
     messages = [{"role": "system", "content": instructions + "\n\n" + environment}]
-    for filename in ("AGENTS.md", "Agent.md"):
-        path = workspace / filename
-        if path.is_file():
-            if path.resolve().parent != workspace:
-                raise ValueError(f"Project instructions must remain inside workspace: {filename}")
-            if path.stat().st_size > 64_000:
-                raise ValueError(f"{filename} exceeds 64 KB; shorten project instructions.")
-            messages.append({"role": "system", "content": f"Project instructions ({filename}):\n"
-                             + path.read_text(encoding="utf-8-sig")})
-            break
+    messages.extend(_instruction_messages(workspace))
     return messages

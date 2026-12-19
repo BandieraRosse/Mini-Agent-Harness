@@ -3,6 +3,7 @@
 .api_key
 .env
 .env.*
+AGENTS.local.md
 .miniagent/
 .venv/
 build/

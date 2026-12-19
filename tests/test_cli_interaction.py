@@ -223,7 +223,7 @@ class CLIInteractionTests(StorageCase):
         self.assertEqual(result["tool_call_id"], "once")
         self.assertTrue(json.loads(result["content"])["ok"])
 
-    def test_busy_resume_keeps_current_session_and_other_writer_history(self):
+    def test_busy_resume_watches_without_writing_to_other_session(self):
         owner = Session(self.workspace, "deepseek", "test")
         self.addCleanup(owner.close)
         owner.append({"role": "user", "content": "other terminal"})
@@ -231,9 +231,10 @@ class CLIInteractionTests(StorageCase):
             f"first task\n/resume {owner.data['id']}\nsecond task\n/quit\n",
             [completion(), completion()])
         self.assertEqual(status, 0)
-        self.assertIn("已在使用中", output)
+        self.assertIn("只读查看", output)
+        self.assertEqual(len(requests), 1)
         prompts = [m["content"] for m in requests[-1]["messages"] if m["role"] == "user"]
-        self.assertEqual(prompts, ["first task", "second task"])
+        self.assertEqual(prompts, ["first task"])
         self.assertEqual(len(owner.messages), 1)
 
     def test_clear_and_new_reset_context_with_distinct_screen_behavior(self):

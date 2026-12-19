@@ -95,7 +95,32 @@ class FileTools:
     def _relative(self, path: Path) -> str:
         if not path.is_relative_to(self.workspace) and path == workspace_root(self.workspace) / COMPACT_LOG:
             return ".miniagent/logs/compact.log"
-        return path.relative_to(self.workspace).as_posix()
+        return path.relative_to(self.workspace).as_posix() if path.is_relative_to(self.workspace) else str(path)
+
+    def _creation_path(self, value: str) -> Path:
+        if not value or "\x00" in value:
+            raise ToolError("Invalid file name.")
+        try:
+            raw = Path(value).expanduser()
+            candidate = self.workspace / raw
+            # Resolve existing parents strictly, allowing only missing directories.
+            parent = candidate.parent
+            missing = []
+            while not parent.exists() and not parent.is_symlink() and parent != parent.parent:
+                missing.append(parent.name)
+                parent = parent.parent
+            target = parent.resolve(strict=True).joinpath(*reversed(missing), candidate.name).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ToolError("Cannot resolve creation path or invalid symlink.", "PATH_DENIED") from exc
+        if candidate.is_symlink():
+            raise ToolError("Destination symlink already exists.", "FILE_EXISTS")
+        for path in (candidate, target):
+            if _protected(path.parts) or any(":" in part for part in path.parts[1:]):
+                raise ToolError("Protected file or alternate data stream.", "PATH_DENIED")
+        _check_credentials(candidate, target)
+        if target in (self.workspace / ".miniagent" / COMPACT_LOG, workspace_root(self.workspace) / COMPACT_LOG):
+            raise ToolError("The compact log is read-only.", "PATH_DENIED")
+        return target
 
     def _read(self, path: Path) -> tuple[bytes, str]:
         try:
@@ -205,7 +230,7 @@ class FileTools:
             raise
 
     def _create_file(self, path: str, content: str) -> dict:
-        target = self._path(path)
+        target = self._creation_path(path)
         if target.exists():
             raise ToolError("File already exists; use replace_text or apply_patch.", "FILE_EXISTS")
         data = content.encode("utf-8")
@@ -213,10 +238,11 @@ class FileTools:
             raise ToolError("New file exceeds the file size limit.")
         _text(data)
         diff = self._diff(target, "", content)
-        if not self._approve_file(f"Create {self._relative(target)}\n{diff}"):
+        label = "Create" if target.is_relative_to(self.workspace) else "Create outside workspace"
+        if not self._approve_file(f"{label} {self._relative(target)}\n{diff}"):
             return tool_failure("APPROVAL_DENIED", "User declined file creation.", declined=True)
         with self._write_lock():
-            if self._path(path) != target:
+            if self._creation_path(path) != target:
                 raise ToolError("Path changed while awaiting approval; retry after reading the workspace.", "EDIT_CONFLICT")
             target.parent.mkdir(parents=True, exist_ok=True)
             self._publish_new_file(target, data)

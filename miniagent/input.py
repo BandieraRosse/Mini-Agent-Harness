@@ -33,6 +33,12 @@ COMMANDS = (
     Command("status", "查看模型、权限和会话状态"),
     Command("model", "选择模型与思考档位", "[名称 [档位]]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
+    Command("manager", "搜索、查看、归档或清理会话", "[关键词]"),
+    Command("view", "只读查看会话", "[ID|latest]"),
+    Command("takeover", "获取已释放的会话控制权"),
+    Command("detach", "释放会话控制权并只读查看"),
+    Command("rename", "重命名当前会话", "标题"),
+    Command("archive", "归档会话", "[ID]"),
     Command("api", "查看或选择协议", "[auto|responses|chat]", ("auto", "responses", "chat")),
     Command("thinking", "设置思考显示", "[auto|full|summary|off]", ("auto", "full", "summary", "off")),
     Command("corpus", "语料库与检索", "[操作]", ("list", "create", "add", "docs", "read", "search", "index", "export", "help")),
@@ -403,3 +409,19 @@ def register_editing_bindings(bindings):
             points = grapheme_boundaries(buffer.text)
             end = points[bisect_left(points, buffer.cursor_position)]
             remove(buffer, previous_word_start(buffer.text, end), end)
+
+
+def read_plain(tty):
+    line = input('miniagent > ' if tty else '')
+    if line.strip() == '/paste':
+        lines = []
+        while True:
+            line = input('... ' if tty else '')
+            if line == '/end':
+                return '\n'.join(lines).strip()
+            lines.append(line)
+    lines = []
+    while line.endswith('\\'):
+        lines.append(line[:-1])
+        line = input('... ' if tty else '')
+    return '\n'.join([*lines, line]).strip()

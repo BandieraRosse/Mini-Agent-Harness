@@ -56,4 +56,4 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 
 本文件约束本仓库的开发。`miniagent/prompts/instructions.md` 是程序内置的运行指令，修改它会影响 MiniAgent 的行为。
 
-MiniAgent 从 `-C` 指定的目标目录加载根 `AGENTS.md`，不存在时回退到 `Agent.md`；不会自动展开 Markdown 链接或递归加载 `docs/`。本文件中的链接是按需阅读入口，具体机制见 [架构](docs/architecture.md)。
+MiniAgent 按顺序加载用户目录 `AGENTS.md`（若存在）、目标目录根 `AGENTS.override.md` / `AGENTS.md` / `Agent.md`（择一）以及同目录追加的 `AGENTS.local.md`（git 忽略，用于本机路径等私有开发说明）；不会自动展开 Markdown 链接或 `@path` 引用。本文件中的链接是按需阅读入口；若使用未自动加载 `AGENTS.local.md` 的工具，涉及本机环境或路径时请按需读取该文件。具体机制见 [架构](docs/architecture.md)。

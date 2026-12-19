@@ -17,7 +17,9 @@ from .core import Agent
 from .budget import CONTEXT_TOKENS
 from .processes import ProcessManager
 from .security import Redactor
-from .sessions import Session
+from .sessions import Session, now
+from .session_manager import SessionManager
+from .lifecycle import IdleTimeout, TerminalPolicy, log_event, ssh_terminal
 from .skills import SkillLibrary
 from .tools import ToolRegistry
 from .ui import Terminal, TurnPaused
@@ -31,7 +33,18 @@ def positive_int(value):
     return number
 
 
+def nonnegative(value):
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be nonnegative")
+    return number
+
+
 def _terminal_options(result):
+    result.add_argument("--manager", action="store_true", help="Open session manager")
+    result.add_argument("--idle-timeout", type=nonnegative, metavar="MIN", help="Idle exit (SSH default 30, 0 disables)")
+    result.add_argument("--heartbeat", type=nonnegative, metavar="SEC", help="SSH terminal round trip (default 15, 0 disables)")
+    result.add_argument("--disconnect", choices=("save", "background", "exit"))
     result.add_argument("task", nargs="?", help="Run one task and exit")
     result.add_argument("-p", "--prompt", help="Run one task and exit (alternative to positional task)")
     result.add_argument("-i", "--image", "--media", action="append", default=[], metavar="PATH",
@@ -74,7 +87,9 @@ def parser(*, web=False):
     permissions.add_argument("--read-only", action="store_true", help="Allow inspection tools only; disable edits and shell commands")
     result.add_argument("--no-auto-skills", action="store_true", help="Only offer Skills explicitly named with $")
     result.add_argument("--no-save", action="store_true", help="Keep this session only in memory")
-    result.add_argument("--resume", nargs="?", const="latest", metavar="ID")
+    access = result.add_mutually_exclusive_group()
+    access.add_argument("--resume", nargs="?", const="latest", metavar="ID")
+    access.add_argument("--view", metavar="ID", help="Watch a saved session without taking its writer lock")
     result.add_argument("--phase-diagnostics", action="store_true", help="Show diagnostics for replies without phase signals")
     result.add_argument("--version", action="version", version=f"MiniAgent {__version__}")
     return result
@@ -111,9 +126,14 @@ def run_application(args, release):
     ui.detailed = args.verbose
     app = Application(args, ui)
     if release:
-        ui.release = lambda: release(app.session.data['id'])
+        def release_task():
+            log_event(app.session, "background_started")
+            release(app.session.data["id"])
+        ui.release = release_task
     try:
         return app.start()
+    except IdleTimeout as error:
+        return 0 if app.idle_exit(error.draft) else 1
     except KeyboardInterrupt:
         ui.end_stream()
         ui.notice("已中断。")
@@ -128,6 +148,10 @@ def run_application(args, release):
 def parse_options(arguments, argparser=None):
     argparser = argparser or parser()
     args = argparser.parse_args(arguments)
+    if args.view:
+        args.resume = args.view
+    if (args.view or getattr(args, "manager", False)) and (args.task or args.prompt):
+        argparser.error("--view and --manager cannot run a task")
     if args.task and args.prompt:
         argparser.error("use either a positional task or --prompt")
     if args.context_chars is not None and args.context_chars < 16_000:
@@ -153,15 +177,43 @@ class Application:
         self.session = self.processes = self.key = None
         self.connected = False
         self.pending_images = []
+        self.manager = SessionManager(self)
+        self.policy = None
+        self.exit_reason = "normal_exit"
+        self.closed = False
 
     def close(self):
+        if self.closed:
+            return
+        self.closed = True
         try:
             if self.processes is not None:
                 self.processes.close()
         finally:
-            if self.session is not None:
-                self.session.close()
-            self.ui.close()
+            if self.policy:
+                self.policy.close()
+                if self.policy.hangup:
+                    self.exit_reason = "terminal_disconnected"
+            try:
+                if self.session is not None:
+                    self.close_session()
+            finally:
+                self.ui.close()
+
+    def close_session(self):
+        session = self.session
+        try:
+            session.flush()
+            if session.messages or self.exit_reason != "normal_exit":
+                fields = {"saved": bool(session.enabled and session.messages and not session.viewer)}
+                if self.exit_reason == "idle_exit":
+                    fields["idle_seconds"] = self.policy.timeout
+                log_event(session, self.exit_reason, **fields)
+        except (OSError, ValueError):
+            log_event(session, "save_failed")
+            raise
+        finally:
+            session.close()
 
     def start(self):
         args, ui = self.args, self.ui
@@ -195,6 +247,7 @@ class Application:
 
     def start_terminal(self):
         args, ui = self.args, self.ui
+        self.configure_terminal()
         self.update_header()
         ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · /search 联网 · / 查看命令")
         task = args.prompt or args.task
@@ -203,7 +256,7 @@ class Application:
             from .updates import check_for_update
             if check_for_update(ui):
                 return 0
-        selected = self.initial_source() if interactive and not args.resume else None
+        selected = self.initial_source() if interactive and not (args.resume or args.manager) else None
         self.initialize(interactive)
         commands.search(self, "")
         if selected:
@@ -212,10 +265,46 @@ class Application:
                 self.change_model("", announce=False)
             except (APIError, ValueError, OSError, EOFError) as error:
                 ui.error(str(error))
+        if args.manager:
+            self.manager.menu()
         self.queue_files(args.image)
         if task:
             return 0 if self.run_task(task, interactive=False) else 1
         return self.interact()
+
+    def configure_terminal(self):
+        args = self.args
+        if not self.ui.editor or args.prompt or args.task or not sys.stdout.isatty():
+            return
+        settings = self.preferences.data.get("terminal", {})
+        minutes = settings.get("idle_timeout", 30 if ssh_terminal() else 0)
+        interval = settings.get("heartbeat", 15)
+        self.policy = self.ui.policy = TerminalPolicy(
+            self, minutes if args.idle_timeout is None else args.idle_timeout,
+            interval if args.heartbeat is None else args.heartbeat,
+            args.disconnect or settings.get("disconnect", "save"))
+        self.policy.install()
+
+    def idle_exit(self, draft=""):
+        session = self.session
+        try:
+            if session.enabled and not session.viewer and session.messages:
+                if draft.strip() and not draft.lstrip().startswith("/"):
+                    session.data["draft"] = self.redact(draft)
+                session.data.update(closed_at=now(), exit_reason="idle_exit")
+                session.save(preserve_time=True)
+                self.ui.notice(f"空闲超时，已保存。恢复：miniagent --resume {session.data['id']}")
+            else:
+                self.ui.notice("空闲超时，退出终端。")
+            self.exit_reason = "idle_exit"
+            return True
+        except (OSError, ValueError) as error:
+            log_event(session, "save_failed")
+            self.ui.error(f"保存失败，保留终端：{error}")
+            self.ui.draft = draft
+            self.policy.expired = False
+            self.policy.touch()
+            return False
 
     def queue_files(self, paths):
         for path in paths:
@@ -245,6 +334,8 @@ class Application:
         model = self.config.model
         if self.config.reasoning_effort != "auto":
             model += " · " + self.config.reasoning_effort
+        if self.session.viewer:
+            model = str(self.session.data.get("model")) + " · 只读查看 /takeover"
         self.ui.set_header(self.workspace, self.config.provider, model, save=not self.args.no_save)
 
     def initialize(self, interactive, *, saved_only=False):
@@ -258,11 +349,11 @@ class Application:
         self.redact = ui.redact = self.session.redact = Redactor(self.exa_key)
         self.saved_only = saved_only
         if args.resume:
-            self.load(args.resume, initial=True)
+            self.load(args.resume, initial=True, view=bool(args.view))
         if saved_only:
             self.key = load_saved_api_key(self.config, self.workspace, import_legacy=False)
             self.connected = self.key is not None
-        elif not interactive:
+        elif not interactive and not (self.session.viewer or args.manager):
             self.key = load_api_key(self.config, self.workspace,
                                     prompt=(lambda label: ui.ask(label, secret=True)) if ui.editor else None)
             self.connected = True
@@ -281,6 +372,7 @@ class Application:
         if self.processes is not None:
             self.processes.close()
             ui.approval_rules.clear()
+        ui.sync_viewer = self.manager.sync
         ui.thinking_display = self.config.thinking_display
         self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key, self.exa_key))
         tools = ToolRegistry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
@@ -329,15 +421,27 @@ class Application:
                                          base_url=args.base_url if initial else None)
         return self.overrides(config) if initial else replace(config, max_tokens=args.max_output_tokens)
 
-    def load(self, name, *, initial=False):
-        self.session.load(name, save_current=not initial)
+    def load(self, name, *, initial=False, view=False, takeover=False):
+        if view and not initial and any(not j["complete"] for j in self.processes.list_jobs()):
+            raise ValueError("请先完成或停止当前后台进程。")
+        self.session.load(name, save_current=not initial, view=view, follow_busy=not takeover)
+        self.manager.last, self.manager.next_poll = None, 0
+        self.ui.draft = ""
+        if self.session.viewer:
+            log_event(self.session, "viewer_attached")
+        else:
+            self.ui.draft = self.session.data.get("draft", "")
+            if self.ui.editor:
+                self.session.data.pop("draft", None)
+            event = "session_recovered" if self.session.data["status"] == "interrupted" else "session_resumed"
+            log_event(self.session, "control_acquired" if takeover else event)
         config = self._session_config(initial)
         if config.provider != self.config.provider:
             self.key, self.connected = None, False
         self.config = config
         self.update_header()
-        self.session.data.update(provider=self.config.provider, model=self.config.model)
-        self.session.save()
+        if not self.session.viewer:
+            self.session.data.update(provider=self.config.provider, model=self.config.model)
         if not initial:
             self.known_models = model_menu(config)
             self.bind_agent()
@@ -347,18 +451,23 @@ class Application:
 
     def _show_restored(self, *, initial):
         self.ui.restore(self.session.messages, self.session.data)
+        if self.session.viewer:
+            self.ui.notice(f"只读查看 {self.session.data['id']} · /takeover 尝试接管")
+            return
         note = "后台任务不跨进程恢复。" if initial else "等待新指令，不自动执行历史操作。"
         self.ui.notice(f"已恢复 {self.session.data['id']}；{note}")
 
     def new_session(self, *, provider=None, clear=False):
-        self.session.save()
+        self.session.flush()
         self.session.close()
+        self.ui.draft = ""
         if provider:
             self.config, self.key, self.connected = replace(provider, max_tokens=self.args.max_output_tokens), None, False
             self.known_models = model_menu(provider)
             self.update_header()
         self.session = Session(self.workspace, self.config.provider, self.config.model,
                                save=not self.args.no_save, redact=self.redact)
+        self.update_header()
         self.bind_agent()
         self.ui.clear_history(clear_screen=clear)
         if provider:
@@ -431,6 +540,9 @@ class Application:
         self.ui.thinking_display = config.thinking_display
 
     def run_task(self, prompt=None, *, interactive=True):
+        self.session.require_control()
+        if prompt is not None and not prompt.strip():
+            return False
         self.connect()
         attachments = ()
         if self.pending_images and prompt:
@@ -457,6 +569,27 @@ class Application:
         ui.notice("当前工作已中断；输入 /continue 可继续任务。" if self.agent.can_continue
                   else "当前工作已中断；可以继续输入。")
 
+    def handle_input(self, prompt):
+        if not prompt:
+            return False
+        if prompt.strip() == "继续" and self.agent.can_continue:
+            prompt = "/continue"
+        if prompt.startswith("/"):
+            return commands.dispatch(self, prompt)
+        self.run_task(prompt)
+        return False
+
+    def interrupted(self):
+        if self.policy and self.policy.expired:
+            return self.idle_exit()
+        if self.policy and self.policy.hangup:
+            return True
+        if self.ui.exit_requested:
+            self.session.flush()
+            return True
+        self._show_interrupt()
+        return False
+
     def interact(self):
         ui = self.ui
         while not (ui.detached or ui.exit_requested):
@@ -466,26 +599,22 @@ class Application:
                 except KeyboardInterrupt:
                     # Cancelling input is separate from cancelling running work.
                     continue
-                if not prompt:
-                    continue
-                if prompt.strip() == "继续" and self.agent.can_continue:
-                    prompt = "/continue"
-                if prompt.startswith("/"):
-                    if commands.dispatch(self, prompt):
-                        break
-                else:
-                    self.run_task(prompt)
+                if self.handle_input(prompt):
+                    break
+            except IdleTimeout as error:
+                if self.idle_exit(error.draft):
+                    break
             except TurnPaused:
                 self._show_pause()
             except KeyboardInterrupt:
-                if ui.exit_requested:
-                    self.session.save()
+                if self.interrupted():
                     break
-                self._show_interrupt()
             except EOFError:
-                self.session.save()
+                self.session.flush()
                 ui.print()
                 break
             except (APIError, ValueError, OSError) as error:
                 ui.error(str(error))
+                if self.policy and self.policy.hangup:
+                    break
         return 0

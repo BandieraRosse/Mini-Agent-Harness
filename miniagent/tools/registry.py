@@ -102,7 +102,7 @@ SCHEMAS = [
             {"path": _string("Python .py or .pyi file"),
              "offset": {"type": "integer", "minimum": 0},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, ["path"]),
-    _schema("create_file", "Create a UTF-8 file without overwriting. Shows a diff before approval. Creates missing parent directories.",
+    _schema("create_file", "Create new UTF-8 file and parents, including outside workspace (absolute, ~/ or ..). No overwrite.",
             {"path": _string("Workspace-relative new file"), "content": _string("Complete content")}, ["path", "content"]),
     _schema("replace_text", "Replace one unique exact text match. Shows diff before approval.",
             {"path": _string("Workspace-relative file"), "old_text": _string("Nonempty unique existing text"),

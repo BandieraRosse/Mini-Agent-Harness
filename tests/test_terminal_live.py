@@ -166,6 +166,29 @@ class LiveTerminalTests(unittest.TestCase):
     def wait(self, event):
         self.assertTrue(event.wait(3), "expected terminal state was not reached")
 
+    def test_cpr_reply_is_consumed_without_resetting_idle_or_editing_draft(self):
+        from miniagent.lifecycle import TerminalPolicy, IdleTimeout
+        with self.terminal() as env, patch("miniagent.lifecycle.ssh_terminal", return_value=True):
+            policy = env.ui.policy = TerminalPolicy(SimpleNamespace(processes=None), 1, 15, "save")
+            policy.timeout = .65
+            policy.heartbeat.next = 0
+            output = env.ui.editor.app.output
+            env.ui.draft = "unsent"
+            env.ui.set_header(Path.cwd(), "deepseek", "model", save=True)
+            baseline = []
+            def probe():
+                baseline.append(policy.start)
+                env.pipe.send_text("\x1b[4;20R")
+            from unittest.mock import PropertyMock
+            with patch.object(type(output), "responds_to_cpr", new_callable=PropertyMock, return_value=True), \
+                    patch.object(output, "ask_for_cpr", side_effect=probe) as send:
+                with self.assertRaises(IdleTimeout) as exc:
+                    env.ui.read()
+                send.assert_called_once()
+            self.assertEqual(exc.exception.draft, "unsent")
+            self.assertTrue(policy.heartbeat.confirmed)
+            self.assertEqual(baseline, [policy.start])
+
     def test_click_fold_and_collapse_without_losing_draft(self):
         with self.terminal() as env:
             ui = env.ui

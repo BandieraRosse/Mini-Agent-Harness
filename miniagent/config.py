@@ -89,6 +89,7 @@ class Preferences:
             elif self.data.get("provider") == "chatgpt":
                 self.data["provider"] = "deepseek"
             self._validate_profiles(profiles)
+            self._validate_terminal()
         except FileNotFoundError:
             self.data = {}
         except (ValueError, TypeError, UnicodeError):
@@ -127,6 +128,18 @@ class Preferences:
             return override
         return self.data.get("search", True) is True
 
+    def _validate_terminal(self):
+        terminal = self.data.get("terminal", {})
+        if not isinstance(terminal, dict) or terminal.get("disconnect", "save") not in ("save", "background", "exit"):
+            raise ValueError()
+        for key in ("idle_timeout", "heartbeat"):
+            if type(terminal.get(key, 0)) is not int or terminal.get(key, 0) < 0:
+                raise ValueError()
+
+    def save_terminal(self, key, value):
+        terminal = {**self.data.get("terminal", {}), key: value}
+        self._write({**self.data, "terminal": terminal})
+
     def save_search(self, enabled, mode="auto"):
         self._write({**self.data, "search": enabled, "search_mode": mode})
 
@@ -138,7 +151,7 @@ class Preferences:
                                          api_mode=config.api_mode, efforts=levels)
         data = dict(version=1, provider=config.provider, profiles=profiles,
                     thinking_display=config.thinking_display)
-        for key in ("search", "search_mode"):
+        for key in ("search", "search_mode", "terminal"):
             if key in self.data:
                 data[key] = self.data[key]
         self._write(data)

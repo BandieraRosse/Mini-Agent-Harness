@@ -42,6 +42,8 @@ ANSI = {'tool.running': '33', 'tool.success': '32', 'tool.error': '31',
 class Terminal(Transcript):
     detached = exit_requested = False
     release = None
+    policy = sync_viewer = None
+    draft = ""
 
     def __init__(self, redact, *, approval='trust', plain=False):
         self.redact, self.approval = redact, approval
@@ -130,11 +132,17 @@ class Terminal(Transcript):
         elif self._app is not None:
             self._app.invalidate()
 
-    def header(self):
+    def header(self, columns=0):
         if self._header is None:
             return []
         title, workspace, saving = self._header
-        return [('class:user', self._safe(title) + '\n'),
+        heading = [('class:user', self._safe(title))]
+        if self.policy and self.policy.label:
+            from prompt_toolkit.utils import get_cwidth
+            space = columns - get_cwidth(heading[0][1])
+            label = self.policy.label if space > get_cwidth(self.policy.label) else self.policy.label[-1:]
+            heading.append(('class:path', ' ' * max(1, space - get_cwidth(label)) + label))
+        return [*heading, ('', '\n'),
                 ('class:notice', self._safe(f'权限: {self.approval} | 保存: {saving} | 目录: ')),
                 ('class:path', self._safe(os.path.basename(os.path.normpath(workspace)) or workspace))]
 
@@ -728,7 +736,7 @@ class Terminal(Transcript):
             self._ui_thread.join()
         self._app, self._ui_thread = None, None
         self._closed = True
-        if self.editor is not None and not self.detached:
+        if self.editor is not None and not self.detached and not (self.policy and self.policy.hangup):
             self._write(self.fragments())
 
 
@@ -865,16 +873,5 @@ class Terminal(Transcript):
         if self.editor:
             from .terminal_app import request_input
             return request_input(self, STYLES if self.color else {}, 'read')
-        line = input('miniagent > ' if self.tty else '')
-        if line.strip() == '/paste':
-            lines = []
-            while True:
-                line = input('... ' if self.tty else '')
-                if line == '/end':
-                    return '\n'.join(lines).strip()
-                lines.append(line)
-        lines = []
-        while line.endswith('\\'):
-            lines.append(line[:-1])
-            line = input('... ' if self.tty else '')
-        return '\n'.join([*lines, line]).strip()
+        from .input import read_plain
+        return read_plain(self.tty)

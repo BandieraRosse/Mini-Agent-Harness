@@ -34,6 +34,9 @@ Inspect relevant files and tests before editing. Read project instructions and
 any nested AGENTS.md that apply to the files you change. Keep changes focused
 and update affected callers, tests and documentation when needed.
 
+create_file also accepts paths outside the workspace for authorized new files.
+Other file tools retain their workspace boundaries.
+
 If a tool fails, inspect the cause and use error_code and next_action to choose
 a recovery. When retryable is false, correct the cause or try another permitted
 approach before retrying. Respect denied actions. Continue other feasible work.

@@ -1,0 +1,224 @@
+"""Exercise the controller, CLI and browser against isolated storage."""
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from miniagent import commands
+from miniagent.cli import parse_options
+from miniagent.lifecycle import Heartbeat, TerminalPolicy, log_event
+from miniagent.sessions import Session, read_checkpoint
+from miniagent.storage import workspace_root
+from miniagent.web import Workspace
+from tests.storage_case import StorageCase
+from tests.test_sessions import tool_message
+
+
+class SessionManagementTests(StorageCase):
+    def setUp(self):
+        super().setUp()
+        self.root = Path(os.environ["MINIAGENT_HOME"]) / "project"
+        self.root.mkdir()
+        self.owner = Session(self.root, "deepseek", "model")
+        self.addCleanup(self.owner.close)
+        self.identifier = self.owner.data["id"]
+        self.log = workspace_root(self.root) / "logs/lifecycle.jsonl"
+
+    def browser(self, *args):
+        with patch("miniagent.config.user_directory", return_value=self.root / "profile"):
+            web = Workspace(parse_options(["-C", str(self.root), *args]))
+        self.addCleanup(web.close)
+        return web
+
+    def test_only_real_messages_create_files(self):
+        for _ in range(100):
+            session = Session(self.root, "deepseek", "model")
+            session.save()
+            session.close()
+        app = self.browser().app
+        for command in ("/status", "/save", "/new", "/clear", "/quit"):
+            commands.dispatch(app, command)
+        self.assertFalse(self.owner.directory.exists())
+        self.assertFalse(self.log.exists())
+
+    def test_view_two_clients_without_repair_then_transfer(self):
+        self.owner.data["status"] = "running"
+        self.owner.append(dict(role="user", content="work"))
+        self.owner.append(tool_message("call"))
+        original = self.owner.path.read_bytes()
+        web = self.browser("--resume", self.identifier[-8:])
+        other = self.browser("--view", "latest")
+        for client in (web, other):
+            state = client.state(None)
+            self.assertTrue(state["viewer"])
+            self.assertEqual(state["status"], "running")
+            self.assertEqual(len(client.app.session.messages), 2)
+            with self.assertRaisesRegex(ValueError, "只读"):
+                client.start({"text": "write"})
+            with self.assertRaisesRegex(ValueError, "只读"):
+                commands.dispatch(client.app, "/compact")
+            with self.assertRaisesRegex(ValueError, "已在使用"):
+                commands.dispatch(client.app, "/takeover")
+        self.assertEqual(original, self.owner.path.read_bytes())
+        self.owner.append(dict(role="tool", tool_call_id="call", content='{"ok":true}'))
+        for client in (web, other):
+            client.app.manager.next_poll = 0
+            client.state(None)
+            self.assertEqual(client.app.session.messages[-1]["content"], '{"ok":true}')
+        self.owner.close()
+        commands.dispatch(web.app, "/takeover")
+        self.assertFalse(web.app.session.viewer)
+        commands.dispatch(web.app, "/detach")
+        commands.dispatch(other.app, "/takeover")
+        self.assertFalse(other.app.session.viewer)
+        self.assertTrue(web.app.session.viewer)
+
+    def test_incremental_refresh_handles_partial_journal_and_rotation(self):
+        self.owner.append(dict(role="user", content="work"))
+        web = self.browser("--view", self.identifier)
+        manager = web.app.manager
+        manager.sync()
+        self.owner.append(dict(role="assistant", content="reply"))
+        journal = self.owner.path.with_suffix(".jsonl")
+        line = journal.read_bytes()
+        journal.write_bytes(line[:-1])
+        with patch("miniagent.sessions.read_checkpoint", side_effect=AssertionError("unexpected full read")):
+            manager.next_poll = 0
+            self.assertFalse(manager.sync())
+            journal.write_bytes(line)
+            manager.next_poll = 0
+            self.assertTrue(manager.sync())
+        self.assertEqual(web.app.session.messages[-1]["content"], "reply")
+        self.owner.save()
+        self.owner.append(dict(role="user", content="new"))
+        manager.next_poll = 0
+        self.assertTrue(manager.sync())
+        self.assertEqual(web.app.session.messages, self.owner.messages)
+
+    def test_background_disconnect_rejects_pending_approval_and_preserves_permissions(self):
+        app = self.browser().app
+        policy = TerminalPolicy(app, 30, 15, "background")
+        ui = app.ui
+        ui._busy, ui._accept_followups = True, True
+        ui._approval = {"allowed": False}
+        self.assertFalse(policy.disconnected(ui))
+        ui._approval = None
+        self.assertTrue(policy.disconnected(ui))
+        self.assertTrue(ui.detached)
+        self.assertFalse(ui.request_approval("needs approval"))
+
+    def test_terminal_preferences_survive_model_changes(self):
+        from miniagent.config import Preferences
+        with patch("miniagent.config.user_directory", return_value=self.root / "profile"):
+            prefs = Preferences()
+            prefs.save_terminal("heartbeat", 0)
+            prefs.save_terminal("idle_timeout", 45)
+            prefs.save(prefs.config())
+            self.assertEqual(Preferences().data["terminal"], {"heartbeat": 0, "idle_timeout": 45})
+
+    def test_view_and_resume_do_not_reorder_sessions(self):
+        self.owner.append(dict(role="user", content="original task"))
+        self.owner.close()
+        original = self.owner.path.read_bytes()
+        web = self.browser("--resume", self.identifier)
+        commands.dispatch(web.app, "/quit")
+        web.close()
+        self.assertEqual(original, self.owner.path.read_bytes())
+
+    def test_management_metadata_delete_and_busy_lock(self):
+        self.owner.append(dict(role="user", content="test\ntask"))
+        app = self.browser().app
+        manager = app.manager
+        self.assertEqual(app.session.list_saved()[0]["title"], "test task")
+        with self.assertRaisesRegex(ValueError, "已在使用"):
+            manager.delete(self.identifier)
+        self.owner.close()
+        manager.change(self.identifier, title="new name", archived=True)
+        self.assertFalse(app.session.list_saved())
+        row = app.session.list_saved(all_sessions=True)[0]
+        self.assertEqual(row["title"], "new name")
+        self.assertTrue(manager.choices([row], "NEW"))
+        with patch.object(app.ui, "choose", side_effect=["delete", "no"]):
+            manager.actions(row)
+        self.assertTrue(self.owner.path.exists())
+        with patch.object(app.ui, "choose", side_effect=["delete", "yes"]):
+            manager.actions(row)
+        self.assertFalse(self.owner.path.exists())
+
+    def test_idle_exit_failure_and_draft_restore(self):
+        app = self.browser().app
+        app.policy = TerminalPolicy(app, 30, 0, "save")
+        app.session.append(dict(role="user", content="sensitive task text"))
+        app.redact.add("secret-key")
+        with patch.object(app.session, "save", side_effect=OSError()):
+            self.assertFalse(app.idle_exit("secret-key"))
+        self.assertTrue(app.idle_exit("next secret-key"))
+        app.close()
+        data = read_checkpoint(app.session.path)
+        self.assertEqual(data["draft"], "next [REDACTED]")
+        self.assertEqual(data["exit_reason"], "idle_exit")
+        self.assertNotIn("sensitive task", self.log.read_text())
+        self.assertNotIn("secret-key", self.log.read_text())
+        events = [json.loads(line)["event"] for line in self.log.read_text().splitlines()]
+        self.assertEqual(events, ["session_created", "save_failed", "idle_exit"])
+        self.assertEqual(self.browser("--resume", "latest").ui.draft, "next [REDACTED]")
+
+    def test_logs_rotate_and_no_save_is_silent(self):
+        self.log.parent.mkdir(parents=True)
+        self.log.write_bytes(b"x" * (5 * 1024 * 1024))
+        log_event(self.owner, "idle_exit")
+        self.assertTrue(self.log.with_suffix(".jsonl.1").exists())
+        self.owner.enabled = False
+        log_event(self.owner, "normal_exit")
+        self.assertEqual(json.loads(self.log.read_text())["event"], "idle_exit")
+
+    def test_only_ssh_probes_and_timeout_is_not_confirmation(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(TerminalPolicy(None, 30, 15, "save").heartbeat.interval)
+        output = Mock(responds_to_cpr=True)
+        beat = Heartbeat(15)
+        due = beat.next
+        beat.tick(output, due)
+        output.ask_for_cpr.assert_called_once()
+        self.assertIsNone(beat.confirmed)
+        beat.acknowledge(due + 1)
+        self.assertTrue(beat.confirmed)
+        beat.tick(output, due + 15)
+        beat.tick(output, due + 30)
+        self.assertFalse(beat.confirmed)
+        output.responds_to_cpr = False
+        beat.tick(output, due + 45)
+        self.assertFalse(beat.pending)
+        self.assertEqual(output.ask_for_cpr.call_count, 3)
+
+    def test_idle_timing_ignores_running_work_and_resets_on_input(self):
+        app = self.browser().app
+        policy = TerminalPolicy(app, 30, 0, "save")
+        ui = app.ui
+        ui._busy = True
+        self.assertFalse(policy.countdown(ui, 3000))
+        ui._busy = False
+        ui._request = {"kind": "read"}
+        self.assertFalse(policy.countdown(ui, 4000))
+        with patch.object(app.processes, "list_jobs", return_value=[dict(complete=False, purpose="task")]):
+            self.assertFalse(policy.countdown(ui, 6500))
+        self.assertFalse(policy.countdown(ui, 8299))
+        self.assertIn("00:01", policy.warning)
+        with patch("miniagent.lifecycle.monotonic", return_value=8299):
+            policy.touch()
+        self.assertFalse(policy.countdown(ui, 8300))
+        self.assertTrue(policy.countdown(ui, 10099))
+        ui._request = None
+
+    def test_approval_timeout_cancels_without_approving(self):
+        app = self.browser().app
+        policy = TerminalPolicy(app, 30, 0, "save")
+        ui = app.ui
+        ui._busy, ui._approval, ui._cancel = True, {"allowed": False}, Mock()
+        with patch("miniagent.lifecycle.monotonic", side_effect=[0, 1800]):
+            for _ in range(2):
+                policy.tick(ui, Mock(), SimpleNamespace(text=""), Mock())
+        ui._cancel.assert_called_once()
+        self.assertFalse(ui._approval["allowed"])
+        ui._approval = ui._cancel = None

@@ -165,6 +165,40 @@ class ToolTests(StorageCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual((self.root / "nested/new.txt").read_text(), "new")
 
+    def test_external_creation_paths_approval_and_conflict(self):
+        with tempfile.TemporaryDirectory(dir=self.root.parent) as directory:
+            outside = Path(directory).resolve()
+            target = outside / "sub" / "new"
+            self.registry.approve = mock.Mock(return_value=False)
+            self.assertFalse(self.call("create_file", path=str(target), content="no")["ok"])
+            self.assertIn(str(target), self.registry.approve.call_args.args[1])
+            self.assertFalse(target.parent.exists())
+            self.registry.approve = self.approve
+            result = self.call("create_file", path=f"../{outside.name}/sub/new", content="yes")
+            self.assertEqual(result["path"], str(target))
+            self.assertFalse(self.call("create_file", path=str(target), content="no")["ok"])
+            self.assertEqual(target.read_text(), "yes")
+            with mock.patch.dict(os.environ, HOME=str(outside), USERPROFILE=str(outside)):
+                self.assertTrue(self.call("create_file", path="~/another", content="ok")["ok"])
+                self.assertTrue((outside / "another").exists())
+            self.assertFalse(self.call("create_file", path=str(outside / ".env"), content="x")["ok"])
+
+    def test_symlink_retarget_during_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            link = self.root / "dirlink"
+            try:
+                link.symlink_to(directory, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            def replace(*_):
+                link.unlink()
+                link.symlink_to(self.root, target_is_directory=True)
+                return True
+            self.registry.approve = replace
+            result = self.call("create_file", path="dirlink/new", content="data")
+            self.assertEqual(result["error_code"], "EDIT_CONFLICT")
+            self.assertFalse((self.root / "new").exists())
+
     def test_create_rechecks_concurrent_creation(self):
         def concurrent_create(kind, detail):
             self.write("new.txt", "user content")
@@ -281,7 +315,7 @@ class ToolTests(StorageCase):
         self.assertFalse(self.call("read_file", path=str(self.root.parent / "outside"))["ok"])
         self.assertFalse(self.call("create_file", path="file.txt:stream", content="x")["ok"])
 
-    def test_symlink_escape_is_rejected_when_supported(self):
+    def test_external_symlink_allows_creation_only(self):
         with tempfile.TemporaryDirectory() as outside:
             foreign = Path(outside) / "foreign.txt"
             foreign.write_text("private")
@@ -290,8 +324,8 @@ class ToolTests(StorageCase):
             except OSError:
                 self.skipTest("Symlink creation is not available for this user.")
             self.assertFalse(self.call("read_file", path="linked/foreign.txt")["ok"])
-            self.assertFalse(self.call("create_file", path="linked/new.txt", content="new")["ok"])
-            self.assertFalse((Path(outside) / "new.txt").exists())
+            self.assertTrue(self.call("create_file", path="linked/new.txt", content="new")["ok"])
+            self.assertEqual((Path(outside) / "new.txt").read_text(), "new")
 
     def test_discovery_ignores_generated_secret_and_binary_files(self):
         for name in (".git/config", "build/output.txt", "node_modules/pkg/a.js", ".env", ".deepseek_api_key", "image.png"):

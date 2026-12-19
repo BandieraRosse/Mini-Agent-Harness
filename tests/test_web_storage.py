@@ -148,6 +148,8 @@ class WorkspaceTests(StorageCase):
         run("/agent create review description prompt target read_file")
         state = run("/agent use review")
         self.assertEqual((state["agent"], state["model"], state["effort"]), ("review", "target", "low"))
+        self.assertFalse(web.app.session.path.exists())
+        web.app.session.append(dict(role="user", content="review this"))
         run("/api responses")
         run("/search native")
         self.assertIsNone(run("/new")["agent"])

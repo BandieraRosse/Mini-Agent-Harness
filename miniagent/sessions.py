@@ -13,12 +13,15 @@ from .config import write_private
 from .images import validate_refs
 from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
+from .lifecycle import log_event
 from .security import Redactor
 from .storage import checked, workspace_root
 from .tool_errors import tool_failure
 
 
 COMPACT_LOG = Path("logs/compact.log")
+JOURNAL_FIELDS = ("provider", "model", "updated_at", "last_message_at", "last_user_input_at",
+                  "summary", "context_start", "status", "active_turn", "paused_turns", "usage", "context_measurement")
 
 
 def _compact_lines(line, previous):
@@ -68,6 +71,10 @@ def read_checkpoint(path):
     data = json.loads(path.read_text(encoding='utf-8'))
     if not isinstance(data, dict) or not isinstance(data.get('messages'), list):
         raise ValueError('Invalid session checkpoint')
+    return read_journal(path, data)
+
+
+def read_journal(path, data):
     checkpoint = data.get('_journal_seq', 0)
     if type(checkpoint) is not int or checkpoint < 0:
         raise ValueError('Invalid journal checkpoint sequence')
@@ -88,14 +95,14 @@ def read_checkpoint(path):
             continue  # Snapshot committed, but old journal cleanup was interrupted.
         if sequence != last + 1 or not isinstance(event.get('state'), dict) or not isinstance(event.get('message'), dict):
             raise ValueError('Invalid or out-of-order session journal')
-        if set(event['state']) - {'provider', 'model', 'updated_at', 'summary', 'context_start', 'status',
-                                  'active_turn', 'paused_turns', 'usage', 'context_measurement'}:
+        if set(event['state']).difference(JOURNAL_FIELDS):
             raise ValueError('Invalid session journal state')
         data.update(event['state'])
         _merge_usage(data, event)
         data['messages'].append(event['message'])
         last = sequence
-    data['_journal_seq'] = last
+    if last != checkpoint:
+        data['_journal_seq'] = last
     return data
 
 
@@ -183,7 +190,7 @@ def _call_ids(message, seen):
     return ids
 
 
-def validate_and_repair(messages):
+def validate_and_repair(messages, *, live=False):
     if not isinstance(messages, list):
         raise ValueError("Session messages must be an array")
     result, index, seen = [], 0, set()
@@ -202,6 +209,8 @@ def validate_and_repair(messages):
             outputs[call_id] = output
             index += 1
         for call_id in ids:
+            if live and call_id not in outputs and index == len(messages):
+                continue
             result.append(outputs.get(call_id, {
                 "role": "tool", "tool_call_id": call_id,
                 "content": json.dumps(tool_failure("OUTCOME_UNKNOWN",
@@ -219,6 +228,8 @@ class Session:
         self._pending_appends = 0
         self._writer = None
         self._closed = False
+        self.viewer = False
+        self.dirty = False
         self.data = {
             "version": 1, "id": datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8],
             "workspace": str(self.workspace), "provider": provider, "model": model,
@@ -250,17 +261,32 @@ class Session:
         except LockBusyError as exc:
             raise ValueError(f"会话 {identifier} 已在使用中。请用 /sessions 查看其他会话，或关闭原会话后恢复。") from exc
 
+    def require_control(self):
+        if self.viewer:
+            raise ValueError("只读查看中，使用 /takeover 获取控制权。")
+
     def _ensure_writer(self):
+        self.require_control()
         if self._closed:
             raise ValueError("Session is closed")
         if self.enabled and self._writer is None:
             self._writer = self._acquire_writer(self.data["id"])
 
-    def save(self):
-        self._ensure_writer()
-        if not self.enabled:
+    def flush(self):
+        if not self.viewer and (self.dirty or self._pending_appends):
+            self.save()
+
+    def save(self, *, preserve_time=False):
+        if not self.enabled or self.viewer:
             return
-        self.data["updated_at"] = now()
+        if not self.messages:
+            checked(workspace_root(self.workspace))
+            return
+        self._ensure_writer()
+        self.dirty = True
+        self.data.setdefault("last_message_at", self.data.get("updated_at", now()))
+        if not preserve_time:
+            self.data["updated_at"] = now()
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         journal = journal_path(self.path)
         text = json.dumps(self.redact.value(self.data), ensure_ascii=False, indent=2) + "\n"
@@ -278,6 +304,7 @@ class Session:
             except OSError:
                 pass
             self._pending_appends = 0
+            self.dirty = False
         finally:
             if os.path.exists(name):
                 os.unlink(name)
@@ -306,20 +333,35 @@ class Session:
 
     def append(self, message, *, counts=None):
         self._ensure_writer()
+        self._message_time(message)
         self.messages.append(self.redact.value(message))
+        self._persist_message(message, counts)
+
+    def _message_time(self, message):
+        timestamp = now()
+        if not self.messages:
+            self.data["created_at"] = timestamp
+        self.data["last_message_at"] = timestamp
+        if message["role"] == "user" and not str(message.get("content")).startswith("MiniAgent runtime:"):
+            self.data["last_user_input_at"] = timestamp
+
+    def _persist_message(self, message, counts):
         if counts is not None:
             self.data.setdefault("message_usage", {})[str(len(self.messages) - 1)] = counts
         if message.get("images") and "active_turn" in self.data:
             self.data["active_turn"]["image_id"] = len(self.messages)
         if not self.enabled:
             return
-        if not self.path.exists():
+        checkpoint = self.dirty or not self.path.exists()
+        self.dirty = True
+        if checkpoint:
             self.save()
+            if len(self.messages) == 1:
+                log_event(self, "session_created")
             return
         sequence = self.data.get('_journal_seq', 0) + 1
         self.data.update(_journal_seq=sequence, updated_at=now())
-        state = {key: self.data[key] for key in ('provider', 'model', 'updated_at', 'summary', 'context_start',
-                                               'status', 'active_turn', 'paused_turns', 'usage', 'context_measurement') if key in self.data}
+        state = {key: self.data[key] for key in JOURNAL_FIELDS if key in self.data}
         event = {'seq': sequence, 'message': self.messages[-1], 'state': state}
         if counts is not None:
             event["message_usage"] = counts
@@ -333,6 +375,7 @@ class Session:
             stream.write(json.dumps(event, ensure_ascii=False) + '\n')
             stream.flush()
             os.fsync(stream.fileno())
+        self.dirty = False
         self._pending_appends += 1
         if self._pending_appends >= 32:
             self.save()
@@ -411,7 +454,7 @@ class Session:
             raise ValueError("诊断日志路径或大小无效")
         return [self.redact(line) for line in path.read_text(encoding="utf-8").splitlines()[:limit]]
 
-    def list_saved(self):
+    def list_saved(self, *, all_sessions=False):
         if not self.directory.exists():
             return []
         items = []
@@ -422,14 +465,26 @@ class Session:
                 data = read_checkpoint(path)
                 if not isinstance(data.get("workspace"), str) or Path(data["workspace"]) != self.workspace:
                     continue
-                title = next((m.get("content", "") for m in data["messages"]
-                              if isinstance(m, dict) and m.get("role") == "user"), "")
-                if not isinstance(title, str) or not isinstance(data.get("updated_at", ""), str):
+                if data.get("id") != path.stem or not re.fullmatch(r"[A-Za-z0-9_-]+", path.stem):
                     continue
-                items.append({"id": path.stem, "updated_at": data.get("updated_at", ""), "title": self.redact(title)[:90]})
-            except (ValueError, OSError, AttributeError):
+                if not all_sessions and (not data["messages"] or data.get("archived")):
+                    continue
+                items.append(self._listing(path, data))
+            except (ValueError, OSError, AttributeError, TypeError):
                 continue
         return sorted(items, key=lambda row: row["updated_at"], reverse=True)
+
+    def _listing(self, path, data):
+        title = data.get("title") or next((m.get("content", "") for m in data["messages"]
+                      if isinstance(m, dict) and m.get("role") == "user"), "")
+        if not isinstance(title, str) or not isinstance(data.get("updated_at", ""), str):
+            raise ValueError("Invalid session metadata")
+        stamp = data.get("last_message_at") or data.get("updated_at", "")
+        usage = data.get("usage") or {}
+        return dict(id=path.stem, updated_at=str(stamp), title=" ".join(self.redact(title).split())[:90],
+                          archived=bool(data.get("archived")), count=len(data["messages"]),
+                          status=data.get("status"), model=data.get("model"),
+                          tokens=sum(usage.get(k) or 0 for k in ("prompt", "completion")))
 
     def _resolve_id(self, identifier):
         if identifier == "latest":
@@ -439,47 +494,92 @@ class Session:
             identifier = max(items, key=lambda item: item["updated_at"])["id"]
         if not re.fullmatch(r"[A-Za-z0-9_-]+", identifier):
             raise ValueError("Use a session ID from /sessions")
+        if not (self.directory / f"{identifier}.json").is_file():
+            matches = [r["id"] for r in self.list_saved(all_sessions=True)
+                       if r["id"].split("-")[-1].startswith(identifier)]
+            if len(matches) > 1:
+                raise ValueError("会话 ID 不唯一，请输入更多字符。")
+            if not matches:
+                raise FileNotFoundError(f"No saved session: {identifier}")
+            return matches[0]
         return identifier
 
-    def load(self, identifier, *, save_current=False):
+    def _should_checkpoint(self):
+        return journal_path(self.path).exists() or self.data.get("status") == "interrupted"
+
+    def _needs_lock(self, identifier):
+        return self._writer is None or self.data["id"] != identifier
+
+    def load(self, identifier, *, save_current=False, view=False, follow_busy=False):
         if self._closed:
             raise ValueError("Session is closed")
         identifier = self._resolve_id(identifier)
+        if save_current:
+            self.flush()
         with ExitStack() as pending:
-            writer = self._writer
-            if self.enabled and (writer is None or self.data["id"] != identifier):
-                if not (self.directory / f"{identifier}.json").is_file():
-                    raise FileNotFoundError(f"No saved session: {identifier}")
-                writer = pending.enter_context(self._acquire_writer(identifier))
-            data = self._read_session(identifier)
-            if save_current and identifier != self.data["id"]:
-                self.save()
-            previous_data, previous_writer = self.data, self._writer
-            self.data, self._writer = data, writer
+            writer = None if view else self._writer
+            if self.enabled and not view and self._needs_lock(identifier):
+                try:
+                    writer = pending.enter_context(self._acquire_writer(identifier))
+                except ValueError as error:
+                    if not follow_busy or not isinstance(error.__cause__, LockBusyError):
+                        raise
+                    view, writer = True, None
+            data = self._read_session(identifier, live=view)
+            previous = self.data, self._writer, self.viewer, self._pending_appends, self.dirty
+            self.data, self._writer, self.viewer = data, writer, view
+            self._pending_appends, self.dirty = 0, False
             try:
-                self.save()
+                if writer and self._should_checkpoint():
+                    self.save(preserve_time=True)
             except BaseException:
-                self.data, self._writer = previous_data, previous_writer
+                self.data, self._writer, self.viewer, self._pending_appends, self.dirty = previous
                 raise
-            pending.pop_all()  # Transfer the new handle to the live session.
-        if previous_writer is not None and writer is not previous_writer:
-            previous_writer.close()
+            pending.pop_all()
+        if previous[1] is not None and writer is not previous[1]:
+            previous[1].close()
         return self
 
-    def _read_session(self, identifier):
+    def _read_session(self, identifier, *, live=False, incremental=False):
         path = self.directory / f"{identifier}.json"
-        data = read_checkpoint(path)
+        if incremental:
+            # Journal-only changes append messages and update usage maps.
+            data = {**self.data, "messages": self.messages.copy()}
+            for key in ("turn_usage", "message_usage"):
+                if key in data:
+                    data[key] = data[key].copy()
+            read_journal(path, data)
+        else:
+            data = read_checkpoint(path)
+        return self._validate_session(data, identifier, live)
+
+    def _validate_session(self, data, identifier, live):
         if not isinstance(data, dict) or data.get("version") != 1 or data.get("id") != identifier:
             raise ValueError("Unsupported or invalid session")
         if not isinstance(data.get("workspace"), str) or Path(data["workspace"]).resolve() != self.workspace:
             raise ValueError("Session belongs to another workspace")
-        messages = validate_and_repair(data.get("messages"))
+        messages = validate_and_repair(data.get("messages"), live=live)
         validate_attachments(messages)
         # Legacy DeepSeek Responses sessions predate per-message display flags.
         if data.get("provider") == "deepseek":
             for message in messages:
                 if _legacy_reasoning(message):
                     message.setdefault("deepseek_thinking", True)
+        self._restore_context(data, messages)
+        self._check_usage(data, messages)
+        if not isinstance(data.get("draft", ""), str):
+            raise ValueError("Invalid session draft")
+        if live:
+            data.pop("draft", None)
+            return self.redact.value(data)
+        if data.get("status") in ("running", "waiting_jobs"):
+            data["status"] = "interrupted"
+        elif data.get("status") not in ("interrupted", "limit", "awaiting_model", "stalled"):
+            data["status"] = "resumed"
+        return self.redact.value(data)
+
+    @staticmethod
+    def _restore_context(data, messages):
         start = data.get("context_start", 0)
         preview_until = data.get("context_preview_until", start)
         if (not isinstance(data.get("summary", ""), str)
@@ -496,6 +596,9 @@ class Session:
         data["context_start"] = start
         data["context_preview_until"] = max(start, preview_until)
         data.setdefault("summary", "")
+
+    @staticmethod
+    def _check_usage(data, messages):
         usage = data.setdefault("usage", {"partial_history": bool(messages)})
         if not isinstance(usage, dict) or type(usage.get("partial_history", False)) is not bool:
             raise ValueError("Invalid session usage")
@@ -510,17 +613,17 @@ class Session:
                     or not 0 <= row.get("compactions", 0) <= row["requests"] or row["requests"] < 1):
                 raise ValueError("Invalid turn usage entry")
         for totals in (usage, usage.get("compression", {}), *turns.values()):
-            if not isinstance(totals, dict):
-                raise ValueError("Invalid session usage totals")
-            for key in ("prompt", "completion", "cached", "reasoning"):
-                value = totals.get(key, 0)
-                if type(value) is not int or value < 0 or type(totals.get(key + "_missing", False)) is not bool:
-                    raise ValueError("Invalid session usage count")
-        if data.get("status") in ("running", "waiting_jobs"):
-            data["status"] = "interrupted"
-        elif data.get("status") not in ("interrupted", "limit", "awaiting_model", "stalled"):
-            data["status"] = "resumed"
-        return self.redact.value(data)
+            _validate_totals(totals)
+
+
+def _validate_totals(totals):
+    if not isinstance(totals, dict):
+        raise ValueError("Invalid session usage totals")
+    for key in ("prompt", "completion", "cached", "reasoning"):
+        value = totals.get(key, 0)
+        if type(value) is not int or value < 0 or type(totals.get(key + "_missing", False)) is not bool:
+            raise ValueError("Invalid session usage count")
+
 
 def validate_attachments(messages):
     for message in messages:

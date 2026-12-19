@@ -151,11 +151,11 @@ function render(s) {
   $("#path").textContent=s.workspace;
   const first=s.events.find(r=>r.kind==="user");
   $("#title").textContent=first?.text.split("\n")[0].replace(/^› /,"") || "新会话";
-  $("#status").textContent=s.approval?"等待审批":s.busy?(s.thinking?"思考中":"执行中"):s.resume?"可继续":s.connected?"就绪":"未配置密钥";
+  $("#status").textContent=s.viewer?"只读查看 · /takeover":s.approval?"等待审批":s.busy?(s.thinking?"思考中":"执行中"):s.resume?"可继续":s.connected?"就绪":"未配置密钥";
   $("#permission").textContent=({ask:"逐次审批",trust:"信任执行","read-only":"只读"})[s.permission]+" · "+(s.search||"联网关闭");
   $("#saving").textContent=s.save?"保存开启":"仅内存";
   $("#model").textContent=(s.agent?s.agent+" · ":"")+s.provider+" / "+s.model+" · "+s.effort;
-  $("#manage").disabled=s.busy;
+  $("#manage").disabled=s.busy || s.viewer;
   const [used,total]=s.context;
   $("#budget").textContent="上下文 ≈ "+used.toLocaleString()+" / "+total.toLocaleString();
   $("#details pre").textContent=[s.workspace,s.session,s.status,s.stats].join("\n\n");
@@ -244,7 +244,7 @@ input.onpaste=e=>{if(e.clipboardData.files.length){e.preventDefault();add(e.clip
 $("#allow").onclick=()=>control("approve",{id:state.approval.id,allow:true});
 $("#deny").onclick=()=>control("approve",{id:state.approval.id,allow:false});
 $("#commands").onclick=()=>$("#actions").hidden=!$("#actions").hidden;
-for(const cmd of ["/status","/logs","/stats","/stats turns","/jobs","/compact","/skills","/save","/sessions","/continue"]){
+for(const cmd of ["/takeover","/detach","/status","/logs","/stats","/stats turns","/jobs","/compact","/skills","/save","/sessions","/continue"]){
   $("#actions").append(button(cmd,()=>{if(input.value==="/")input.value="";run(cmd)}));
 }
 document.querySelectorAll("[data-task]").forEach(b=>b.onclick=()=>run(b.dataset.task));
