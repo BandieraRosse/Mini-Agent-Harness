@@ -11,9 +11,9 @@ from . import __version__
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
 from .compact_display import restore_reports, count_line
 from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
-from .transcript import TextRecord, Transcript
+from .transcript import TextRecord, Transcript, search_records
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
-from .presentation import ToolRecord, search_note_record, terminal_text, tool_fragments
+from .presentation import ToolRecord, terminal_text, tool_fragments
 from .security import StreamRedactor
 from .reply import thought
 
@@ -759,6 +759,8 @@ class Terminal(Transcript):
             record = self._summary_record(self._safe(summary), full=full)
             record.elapsed = message.get('summary_seconds')
             self.events.append(record)
+        # Server-side search (with its lead-in text) runs before the reply it supports.
+        self.events.extend(search_records(message, self._safe, self._group))
         if message.get('completion_deferred'):
             self.events.append(TextRecord('必需任务结果未齐，曾暂缓最终答复。\n', 'notice'))
         elif message.get('phase_confirmation'):
@@ -769,8 +771,6 @@ class Terminal(Transcript):
                                           elapsed=message.get('reply_seconds')))
         if message.get('phase_missing'):
             self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
-        if record := search_note_record([self._safe(n) for n in message.get("search_notes", ())], group=self._group):
-            self.events.append(record)
         self._restore_calls(message, records)
         if counts:
             note = ' · 未收到公开摘要' if counts['reasoning'] and not summary else ''

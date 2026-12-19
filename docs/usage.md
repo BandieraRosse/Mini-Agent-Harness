@@ -6,7 +6,9 @@
 
 ## 联网搜索与网页读取
 
-默认 `/search auto`。内置 8443 和官方 OpenAI 的 Responses 请求优先使用厂商搜索。其他端点、Chat、逐次审批模式或接口明确拒绝厂商搜索时，提供 MiniAgent 的 Bing 搜索。界面在调用时标明来源。厂商搜索直接在服务端进行，引用取决于接口返回。若模型没有发起搜索，不会自动重发整轮。
+默认 `/search auto`。内置 8443、官方 OpenAI 和官方 DeepSeek 的 Responses 请求优先使用厂商搜索：8443 上的 GPT 与 Claude 声明 `web_search`，DeepSeek 声明 `deepseek_web_search`（含深度搜索的打开页面步骤，单步失败不影响整轮）。Gemini 保留本地 `web_search` 工具，由独立的 Google 原生搜索请求执行。其他端点、Chat、逐次审批模式或接口明确拒绝厂商搜索时，提供 MiniAgent 的 Bing 搜索。
+
+厂商搜索直接在服务端进行。搜索前模型写的引导语（如“我先搜一下”）单独显示，随后是搜索卡片和答复；网关不返回消息阶段时也按搜索位置拆分。搜索卡片显示在对应回复正文之前，来源合并自搜索记录（`action.sources`、Claude 网关的 `results`、DeepSeek 的 `page`）和正文引用（`url_citation`、`web_search_result_location`），被引用的来源排在前面，最多显示 20 条。接口没有返回任何来源时显示“未返回来源”。若模型没有发起搜索，不会自动重发整轮。
 
 用 `/search` 查看状态，`/search off` 关闭，`/search on` 恢复自动。`/search bing`、`/search exa` 指定本地引擎，`/search native` 要求厂商搜索，不能配合 Chat 或逐次审批。设置跨项目和重启生效。终端与浏览器可用 `--search`、`--no-search` 临时覆盖开关，`--search-mode auto|native|bing|exa` 指定模式。已保存的关闭偏好继续生效。
 

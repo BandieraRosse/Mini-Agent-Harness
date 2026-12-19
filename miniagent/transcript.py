@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from .budget import estimate_tokens
 from .compact_display import CompactMessage, CompactRecord, CompactSection, count_line
 from .markdown_display import markdown_fragments
-from .presentation import ToolRecord, poll_summary, search_note_record, tool_fragments, _clip
+from .presentation import SEARCH_PROGRESS, ToolRecord, poll_summary, search_note_record, tool_fragments, _clip
 from .prompts import runtime_notice
 from .tables import plain_table
 
@@ -71,6 +71,17 @@ class SummaryRecord:
 class TableRecord:
     rows: list
     expanded: bool = False
+
+
+def search_records(message, safe, group):
+    """Records for a native search: optional lead-in text, then the search card."""
+    records = []
+    if (lead := message.get("search_lead")) and lead.strip():
+        body = safe(lead.strip())
+        records.append(TextRecord(body + '\n\n', markdown=True, body_tokens=estimate_tokens(body)))
+    if record := search_note_record([safe(note) for note in message.get("search_notes") or ()], group=group):
+        records.append(record)
+    return records
 
 
 class Transcript:
@@ -222,13 +233,28 @@ class Transcript:
             self.detailed = not self.detailed
             self._changed()
 
-    def search_record(self, notes):
-        record = search_note_record([self._safe(note) for note in notes], group=self._group)
-        if record is None:
+    def search_record(self, notes, lead=None):
+        records = search_records({"search_notes": notes, "search_lead": lead}, self._safe, self._group)
+        if not records:
             return
-        self._append(record)
+        with self._lock:
+            position = self._search_position()
+            self.events[position:position] = records
+            self._changed()
         if self.editor is None:
-            self._write(tool_fragments(record, self.detailed))
+            for item in records:
+                self._write([*tool_fragments(item, self.detailed), ('', '\n')] if isinstance(item, ToolRecord)
+                            else list(self._message_fragments(item)))
+
+    def _search_position(self):
+        """Place the card before this request's reply text and replace its progress notice."""
+        start = getattr(self, '_request_start_index', 0)
+        start = min(start, len(self.events))
+        self.events[start:] = [event for event in self.events[start:] if not (
+            isinstance(event, TextRecord) and event.style == 'notice' and SEARCH_PROGRESS in event.text)]
+        return next((index for index in range(start, len(self.events))
+                     if isinstance(self.events[index], TextRecord) and self.events[index].markdown),
+                    len(self.events))
 
     def _approval_fragments(self, result):
         result.append(('class:tool.running', '\n需要确认的操作：\n'))

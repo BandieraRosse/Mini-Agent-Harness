@@ -133,6 +133,8 @@ def _validate_display(message):
     if "search_notes" in message and (not isinstance(message["search_notes"], list)
                                       or not all(isinstance(note, str) for note in message["search_notes"])):
         raise ValueError("Invalid stored search details")
+    if "search_lead" in message and not isinstance(message["search_lead"], str):
+        raise ValueError("Invalid stored search lead")
     if "reasoning_source" in message and not isinstance(message["reasoning_source"], str):
         raise ValueError("Invalid reasoning source")
 

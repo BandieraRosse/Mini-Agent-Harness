@@ -252,11 +252,21 @@ class Config:
         return self.model.lower().startswith("gemini")
 
     @property
+    def is_deepseek_official(self) -> bool:
+        return self.api_base in DEEPSEEK_OFFICIAL_BASES
+
+    @property
+    def native_search_tool(self) -> str:
+        """Server tool type: DeepSeek declares its own tool; OpenAI and Claude gateways use web_search."""
+        return "deepseek_web_search" if self.is_deepseek_official else "web_search"
+
+    @property
     def native_search(self):
         if self.is_gemini:
             return False
         return self.uses_responses and (self.search_mode == "native" or (
-            self.search_mode == "auto" and self.api_base in (PROVIDERS["openai"][0], "https://api.openai.com/v1")))
+            self.search_mode == "auto" and self.api_base in (
+                PROVIDERS["openai"][0], "https://api.openai.com/v1", *DEEPSEEK_OFFICIAL_BASES)))
 
     @property
     def endpoint(self) -> str:

@@ -3,6 +3,7 @@
 import json
 
 from .messages import PHASES
+from .presentation import SEARCH_PROGRESS
 from .images import parts
 from .capabilities import replayable
 from .protocol import _phase_fields, _validate_completion
@@ -13,6 +14,10 @@ PHASE_INSTRUCTION = (
     "Use the native message phase commentary for progress and final_answer for the terminal reply. "
     "Keep phases in separate messages. Omit bracketed markers from the text."
 )
+# OpenAI and gateways cite with url_citation; Anthropic-style gateways keep
+# web_search_result_location. Both carry url and title.
+CITATION_TYPES = ("url_citation", "web_search_result_location")
+MAX_SEARCH_SOURCES = 20
 
 
 def for_replay(message, config):
@@ -59,6 +64,8 @@ def payload(config, messages, tools, stream):
             continue
         if reasoning := message.get("reasoning_content"):
             items.append({"type": "reasoning", "content": [{"type": "reasoning_text", "text": reasoning}]})
+        if lead := message.get("search_lead"):
+            items.append({"type": "message", "role": "assistant", "content": lead, "phase": "commentary"})
         if content or message.get("refusal"):
             item = {"type": "message", "role": "assistant", "content": content or message["refusal"]}
             if phase:
@@ -82,7 +89,8 @@ def request_body(config, items, tools, stream):
     if config.reasoning_effort != "auto":
         result["reasoning"]["effort"] = config.reasoning_effort
     if tools:
-        result["tools"] = [{"type": "web_search"} if config.native_search and tool["function"]["name"] == "web_search"
+        result["tools"] = [{"type": config.native_search_tool}
+                           if config.native_search and tool["function"]["name"] == "web_search"
                            else {"type": "function", **tool["function"]} for tool in tools]
     return result
 
@@ -93,12 +101,18 @@ def project_items(output):
         raise ValueError("Responses API returned an invalid output array")
     message = {"role": "assistant", "content": None}
     items, text, reasoning, calls = [], [], [], []
+    searched_at = 0
     for item in output:
-        if not isinstance(item, dict) or item.get("status") not in (None, "completed"):
+        if not isinstance(item, dict):
             raise ValueError("Responses API returned an unfinished or invalid output item")
         kind = item.get("type")
+        # Server-side search steps are display metadata; a failed step (DeepSeek
+        # deep search) does not invalidate the response.
         if kind == "web_search_call":
+            searched_at = len(text)
             continue
+        if item.get("status") not in (None, "completed"):
+            raise ValueError("Responses API returned an unfinished or invalid output item")
         if kind == "function_call":
             call_id, name, arguments = item.get("call_id"), item.get("name"), item.get("arguments")
             if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
@@ -150,6 +164,7 @@ def project_items(output):
         if phase is not None:
             replay["phase"] = phase
         items.append(replay)
+    text = _split_search_lead(message, text, searched_at)
     message["content"] = "\n\n".join(part for part in text if part) or None
     if reasoning:
         message["reasoning_content"] = "".join(reasoning)
@@ -162,57 +177,68 @@ def project_items(output):
     return message, items
 
 
+def _split_search_lead(message, text, searched_at):
+    """Keep text written before a server-side search apart as its lead-in.
+
+    The search card then sits between it and the answer, even when a gateway
+    omits message phases.
+    """
+    if 0 < searched_at < len(text) and any(text[:searched_at]):
+        message["search_lead"] = "\n\n".join(part for part in text[:searched_at] if part)
+        return text[searched_at:]
+    return text
+
+
 def search_notes(output):
     """Server-side actions are display metadata, never executable function calls."""
-    notes, queries = [], []
-    searched = False
-    for item in output:
-        if item["type"] == "web_search_call":
-            searched = True
-            action = item.get("action") or {}
-            query = action.get("query") or action.get("queries") if isinstance(action, dict) else None
-            if isinstance(query, list):
-                query = "、".join(q for q in query if isinstance(q, str))
-            if isinstance(query, str) and query:
-                queries.append(query)
-        elif item["type"] == "message":
-            for part in item["content"]:
-                notes.extend(citations(part.get("annotations")))
-    if searched:
-        detail = "、".join(dict.fromkeys(queries))[:512]
-        notes.insert(0, "模型调用了厂商自带搜索" + (f" · {detail}" if detail else ""))
-    return list(dict.fromkeys(notes))
+    found = extract_web_search(output)
+    notes = []
+    if found["searched"]:
+        detail = "、".join(found["queries"])[:512]
+        notes.append("模型调用了厂商自带搜索" + (f" · {detail}" if detail else ""))
+    for source in found["sources"][:MAX_SEARCH_SOURCES]:
+        title = source["title"].replace("\n", " ")[:160]
+        notes.append("来源 · " + (title + " " if title else "") + source["url"])
+    return notes
 
 
 def citations(annotations):
     for ref in annotations if isinstance(annotations, list) else ():
-        if not isinstance(ref, dict) or ref.get("type") != "url_citation":
+        if not isinstance(ref, dict) or ref.get("type") not in CITATION_TYPES:
             continue
         url = ref.get("url")
-        if isinstance(url, str) and url.startswith(("https://", "http://")) and url.isprintable():
+        if _valid_url(url):
             title = ref.get("title")
             yield "来源 · " + (title[:160] + " " if isinstance(title, str) else "") + url
 
 
 def extract_web_search(output):
-    """Extract queries, source URLs, and summary text from a Responses output list."""
+    """Extract queries, sources and summary text from OpenAI, Gemini, Claude and DeepSeek outputs.
+
+    Cited sources come first so that a display cap keeps what the answer used.
+    """
     queries, sources, by_url, texts = [], [], {}, []
     searched = False
-    for item in output if isinstance(output, list) else ():
-        if not isinstance(item, dict):
-            continue
-        kind = item.get("type")
-        if kind == "web_search_call":
-            searched = True
-            _collect_search_action(item.get("action"), queries, sources, by_url)
-        elif kind == "message":
+    items = [item for item in (output if isinstance(output, (list, tuple)) else list(output or ()))
+             if isinstance(item, dict)]
+    for item in items:
+        if item.get("type") == "message":
             _collect_message_sources(item.get("content"), sources, by_url, texts)
+    for item in items:
+        if item.get("type") == "web_search_call":
+            searched = True
+            _collect_search_call(item, queries, sources, by_url)
     return {"searched": searched, "queries": list(dict.fromkeys(queries)),
             "sources": sources, "summary": "\n\n".join(t for t in texts if t).strip()}
 
 
+def _valid_url(url):
+    return (isinstance(url, str) and url.startswith(("https://", "http://")) and url.isprintable()
+            and not any(c.isspace() for c in url))
+
+
 def _add_source(url, title, sources, by_url):
-    if not isinstance(url, str) or not url.startswith(("https://", "http://")) or not url.isprintable():
+    if not _valid_url(url):
         return
     clean_title = title.strip()[:200] if isinstance(title, str) else ""
     if url in by_url:
@@ -224,13 +250,22 @@ def _add_source(url, title, sources, by_url):
     sources.append(entry)
 
 
-def _collect_search_action(action, queries, sources, by_url):
-    if not isinstance(action, dict):
-        return
-    for q in ([action.get("query")] + list(action.get("queries") or [])):
-        if isinstance(q, str) and q.strip():
-            queries.append(q.strip())
-    for src in action.get("sources") or ():
+def _list(value):
+    return value if isinstance(value, list) else []
+
+
+def _collect_search_call(item, queries, sources, by_url):
+    """OpenAI/Gemini/DeepSeek use action.sources, DeepSeek pages use page, Claude gateways use results."""
+    action = item.get("action")
+    if isinstance(action, dict):
+        for q in [action.get("query"), *_list(action.get("queries"))]:
+            if isinstance(q, str) and q.strip():
+                queries.append(q.strip())
+        found = _list(action.get("sources"))
+    else:
+        found = []
+    page = item.get("page")
+    for src in [*found, *([page] if isinstance(page, dict) else []), *_list(item.get("results"))]:
         if isinstance(src, dict):
             _add_source(src.get("url"), src.get("title"), sources, by_url)
 
@@ -242,7 +277,7 @@ def _collect_message_sources(content, sources, by_url, texts):
         if part.get("type") == "output_text" and isinstance(part.get("text"), str):
             texts.append(part["text"].strip())
         for ref in part.get("annotations") or ():
-            if isinstance(ref, dict) and ref.get("type") == "url_citation":
+            if isinstance(ref, dict) and ref.get("type") in CITATION_TYPES:
                 _add_source(ref.get("url"), ref.get("title"), sources, by_url)
 
 
@@ -362,7 +397,7 @@ def stream(client, response, callbacks, progress, phase_fields):
             return
         if item.get("type") == "web_search_call":
             if not searches:
-                client.notice("模型正在使用厂商自带搜索…")
+                client.notice(SEARCH_PROGRESS + "…")
             searches[str(chunk.get("output_index", 0))] = item
         if kind == "response.output_item.done" and item.get("type") == "reasoning":
             for field, target, expected in (("summary", summary_parts, "summary_text"),

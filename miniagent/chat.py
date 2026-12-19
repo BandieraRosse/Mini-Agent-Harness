@@ -24,6 +24,7 @@ def payload(config, messages, tools, stream):
         clean.pop("deepseek_thinking", None)
         clean.pop("reasoning_source", None)
         clean.pop("search_notes", None)
+        clean.pop("search_lead", None)
         clean.pop("reasoning_summary", None)
         clean.pop("responses_reasoning", None)
         clean.pop("responses_items", None)

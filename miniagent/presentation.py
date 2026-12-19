@@ -152,7 +152,13 @@ def _web_heading(name, args, result):
     if name == "web_search":
         count = len(result.get("results", []))
         engine = {"bing": "Bing", "exa": "Exa", "google": "Google", "native": "厂商"}.get(result.get("provider"), "")
-        return "Web search" + (f" · {engine}" if engine else ""), _short(args.get("query", "")), f" · {count} 条结果" if result.get("ok") else ""
+        if not result.get("ok"):
+            suffix = ""
+        elif not count and result.get("provider") == "native":
+            suffix = " · 未返回来源"
+        else:
+            suffix = f" · {count} 条结果"
+        return "Web search" + (f" · {engine}" if engine else ""), _short(args.get("query", "")), suffix
     count = len(result.get("content", ""))
     return "Fetch", _short(result.get("url", args.get("url", ""))), f" · {count} chars" if result.get("ok") else ""
 
@@ -419,6 +425,9 @@ def _web_preview(record, result, width, interactive):
             url = str(row.get("url") or "").strip()
             lines.append(f"{title} · {url}" if title and url and title != url else title or url)
     return _visible_lines(lines, False, width, True) if lines else []
+
+
+SEARCH_PROGRESS = "模型正在使用厂商自带搜索"
 
 
 def search_note_record(notes, group=0) -> ToolRecord | None:

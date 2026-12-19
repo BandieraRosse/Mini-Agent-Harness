@@ -72,18 +72,24 @@ class ReplyDisplay:
             message["reply_seconds"] = seconds
 
     def reconcile(self, message, admitted):
+        # Native search cards and their lead-in text precede the answer.
         if self.preview:
             content = message.get("content") or message.get("refusal")
             self.ui.reconcile_preview(content if admitted else None)
+            self._search(message)
         else:
+            self._search(message)
             self.display.finish(message, admitted=admitted)
             self.ui.end_stream()
-        if notes := message.get("search_notes"):
-            if hasattr(self.ui, "search_record"):
-                self.ui.search_record(notes)
-            else:
-                for note in notes:
-                    self.ui.notice(note)
+
+    def _search(self, message):
+        notes = message.get("search_notes")
+        if hasattr(self.ui, "search_record"):
+            if notes or message.get("search_lead"):
+                self.ui.search_record(notes or [], lead=message.get("search_lead"))
+        else:
+            for note in notes or ():
+                self.ui.notice(note)
 
 
 def discard_reply(ui, config, interrupted):

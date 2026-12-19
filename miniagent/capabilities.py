@@ -76,7 +76,7 @@ def rejected_option(detail, payload, config, compacting):
     if compacting and ("reasoning" in detail or "effort" in detail) and "reasoning" in payload:
         return "reasoning"
     if ("web_search" in detail and config.search_mode == "auto"
-            and {"type": "web_search"} in payload.get("tools", ())):
+            and {"type": config.native_search_tool} in payload.get("tools", ())):
         return "bing"
     return None
 
@@ -95,6 +95,6 @@ def adapt(payload, disabled):
 def check_message(message, payload, config):
     if message.get("reasoning_content"):
         message["reasoning_source"] = source(config)
-    if {"type": "web_search"} in payload.get("tools", ()) and any(
+    if {"type": config.native_search_tool} in payload.get("tools", ()) and any(
             call["function"]["name"] == "web_search" for call in message.get("tool_calls", ())):
         raise APIError("厂商搜索返回了未声明的本地调用，未执行。可切换 /search bing。")
