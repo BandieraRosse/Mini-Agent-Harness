@@ -2,6 +2,7 @@
 """Install a portable MiniAgent release using only the Python standard library."""
 
 import argparse
+import compileall
 import hashlib
 from collections import deque
 from http.client import HTTPException, IncompleteRead
@@ -294,6 +295,14 @@ def existing_release(release, digest):
     return True
 
 
+def _precompile(release):
+    """Best-effort bytecode compilation so the first run after an update starts warm."""
+    try:
+        compileall.compile_dir(release, quiet=2)
+    except Exception:
+        pass
+
+
 def install(url, prefix, bin_dir, *, expected=None, direct=False):
     url = base_url(url)
     prefix, bin_dir = Path(prefix).expanduser().resolve(), Path(bin_dir).expanduser().resolve()
@@ -330,6 +339,7 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False):
             if not existing_release(release, manifest["sha256"]):
                 (extracted / ".release-sha256").write_text(manifest["sha256"], encoding="ascii")
                 extracted.rename(release)
+                _precompile(release)
     (release / '.launcher-directory').write_text(str(bin_dir), encoding='utf-8')
     bin_dir.mkdir(parents=True, exist_ok=True)
     text = launcher_text(release)

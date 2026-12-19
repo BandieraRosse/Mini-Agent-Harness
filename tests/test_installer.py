@@ -76,6 +76,9 @@ class InstallerTests(unittest.TestCase):
                 self.assertIn("中文 app %% name!", text)
                 self.assertIn('" %*', text)
                 self.assertTrue((prefix / "releases" / ("1.0.0-" + installed["sha256"][:16]) / "agent.py").is_file())
+                release_dir = prefix / "releases" / ("1.0.0-" + installed["sha256"][:16])
+                self.assertTrue(any(release_dir.rglob("agent*.pyc")))
+                self.assertTrue(any((release_dir / "miniagent").rglob("__init__*.pyc")))
             original = launcher.read_bytes()
             new_manifest, new_data = self.bundle(b"# Updated release\n")
             with patch.object(self.installer, "download", side_effect=[new_manifest, b"bad"]):

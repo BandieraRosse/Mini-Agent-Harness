@@ -1,12 +1,21 @@
 """Terminal tables made from styled cells, measured in display columns."""
-try:
-    from prompt_toolkit.utils import get_cwidth
-except ImportError:  # Plain mode also works without the enhanced terminal.
-    import unicodedata
+_get_cwidth = None
 
-    def get_cwidth(text):
-        return sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1
-                   for c in text if not unicodedata.combining(c))
+
+def get_cwidth(text):
+    global _get_cwidth
+    if _get_cwidth is None:
+        try:
+            from prompt_toolkit.utils import get_cwidth as pt_cwidth
+            _get_cwidth = pt_cwidth
+        except ImportError:  # Plain mode also works without the enhanced terminal.
+            import unicodedata
+
+            def _fallback(value):
+                return sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1
+                           for c in value if not unicodedata.combining(c))
+            _get_cwidth = _fallback
+    return _get_cwidth(text)
 
 
 def _wrap(cell, limit):

@@ -1,5 +1,10 @@
 # 版本记录
 
+## 0.5.6
+
+- 统一默认 CLIProxy 网关的模型与思考强度选择：将同一模型带 `-low/-medium/-high/-xhigh` 后缀的变体折叠为同一基础条目，第二步仅展示网关实际返回的档位并直接映射到对应后缀模型 ID（不再重复发送 `reasoning.effort`）；单变体后缀模型与无思考档位的专用/轻量模型自动跳过第二步，`/model <基础名> <档位>` 也自动映射对应后缀。
+- 优化更新后的首次启动速度：安装器解包完成并原子切换目录后自动预编译 `.pyc` 字节码缓存，并将 `prompt_toolkit` 从 `miniagent/tables.py` 与 `miniagent/input.py` 顶层改为按需延迟导入，显著降低冷/热启动耗时。
+
 ## 0.5.5
 
 - 同步内置中转新增的 38 个模型分组与排序：补充 `gemini-helium` 与 `gemini-4-{neon,hydrogen,carbon}` 各思考档位、`claude-{opus,sonnet}-5-5-{medium,low}`、`gemini-3.8-flash`、`gemini-2.5-flash*` 以及图像/编排/补全等专用模型，确保线上模型列表无未归类项。

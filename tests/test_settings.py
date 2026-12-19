@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 
 from miniagent.api import APIError
 from miniagent.cli import main
-from miniagent.model_menu import KNOWN, MODEL_GROUPS, NEW, choose_model, model_menu
+from miniagent.model_menu import (KNOWN, MODEL_GROUPS, NEW, choose_model, model_families,
+                                  model_menu, pick_model, resolve_model_argument)
 from miniagent.config import Config, Preferences, key_path, save_api_key
 from miniagent.security import Redactor
 from miniagent.settings import credentials, select_source
@@ -89,7 +90,7 @@ class SettingsTests(unittest.TestCase):
                 arguments = [] if startup else ["--provider", "openai"]
                 prompts = ["/quit"] if startup else ["/model", "/quit"]
                 opus = "claude-opus-5-5-high"
-                selections = ["openai", opus, "high"] if startup else [opus, "high"]
+                selections = ["openai", opus] if startup else [opus]
                 output = io.StringIO()
                 with patch.object(Terminal, "__init__", terminal_init), \
                         patch.object(Terminal, "read", side_effect=prompts), \
@@ -104,14 +105,63 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(code, 0, output.getvalue())
                 catalog.assert_called_once_with()
                 client.assert_any_call(config, "gateway-key")
-                self.assertEqual([value for value, _ in choose.call_args_list[-2].args[1]], [
+                self.assertEqual([value for value, _ in choose.call_args_list[-1].args[1]], [
                     "partner-model", "gpt-6.2-astra", "gpt-6.2-sol", "gemini-4-neon-xhigh",
                     opus, "gpt-5.6-sol", "gemini-3-flash", config.model,
                     "__miniagent_manual_model__",
                 ])
-                self.assertEqual(choose.call_args_list[-2].kwargs["default"], config.model)
+                self.assertEqual(choose.call_args_list[-1].kwargs["default"], config.model)
                 self.assertEqual(Preferences().config().model, opus)
-                self.assertEqual(Preferences().config().reasoning_effort, "high")
+                self.assertEqual(Preferences().config().reasoning_effort, "auto")
+
+    def test_suffix_variants_collapse_and_map_without_duplicate_effort(self):
+        config = Config(provider="openai", model="claude-opus-5-5-high")
+        available = [
+            "gpt-6.3-astra",
+            "gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-low", "gemini-4-neon",
+            "claude-opus-5-5-high", "claude-opus-5-5-medium", "claude-opus-5-5-low", "claude-opus-5-5",
+            "claude-haiku-5-5",
+            "gpt-image-2",
+        ]
+        menu = model_menu(config, available)
+        families = model_families(config, menu)
+        self.assertEqual(list(families), [
+            "gpt-6.3-astra", "gemini-4-neon", "claude-opus-5-5", "claude-haiku-5-5", "gpt-image-2",
+        ])
+
+        # Multi-variant suffix family: menu highlights base entry, second step shows real tiers only.
+        ui = Mock()
+        ui.choose.side_effect = ["claude-opus-5-5", "medium"]
+        picked = pick_model(ui, config, menu, lambda _: "auto")
+        self.assertEqual(picked, ("claude-opus-5-5-medium", "auto"))
+        self.assertEqual(ui.choose.call_args_list[0].kwargs["default"], "claude-opus-5-5")
+        labels = dict(ui.choose.call_args_list[0].args[1])
+        self.assertIn("当前 · high", labels["claude-opus-5-5"])
+        self.assertEqual([v for v, _ in ui.choose.call_args_list[1].args[1]], ["auto", "low", "medium", "high"])
+        self.assertEqual(ui.choose.call_args_list[1].kwargs["default"], "high")
+
+        # Cancelling the effort step aborts the switch.
+        ui = Mock()
+        ui.choose.side_effect = ["gemini-4-neon", None]
+        self.assertIsNone(pick_model(ui, config, menu, lambda _: "auto"))
+
+        # Fixed/non-thinking models skip the effort picker.
+        for fixed in ("claude-haiku-5-5", "gpt-image-2"):
+            ui = Mock()
+            ui.choose.return_value = fixed
+            self.assertEqual(pick_model(ui, config, menu, lambda _: "high"), (fixed, "auto"))
+            self.assertEqual(ui.choose.call_count, 1)
+
+        # Parameter-controlled models still prompt for reasoning_effort.
+        ui = Mock()
+        ui.choose.side_effect = ["gpt-6.3-astra", "high"]
+        self.assertEqual(pick_model(ui, config, menu, lambda _: "medium"), ("gpt-6.3-astra", "high"))
+        self.assertEqual(ui.choose.call_args_list[1].kwargs["default"], "medium")
+
+        # Direct `/model <base> <effort>` maps to the suffix variant without duplicating effort.
+        self.assertEqual(resolve_model_argument(config, menu, "claude-opus-5-5", "low"), ("claude-opus-5-5-low", "auto"))
+        self.assertEqual(resolve_model_argument(config, menu, "claude-opus-5-5-high", ""), ("claude-opus-5-5-high", "auto"))
+        self.assertEqual(resolve_model_argument(config, menu, "gpt-6.3-astra", "high"), ("gpt-6.3-astra", "high"))
 
     def test_fixed_groups_and_new_ids(self):
         self.assertEqual(len(KNOWN), sum(len(names) for _, names in MODEL_GROUPS))

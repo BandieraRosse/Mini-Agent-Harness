@@ -3,6 +3,9 @@ from .config import (CLIPROXY_OPUS_MODEL, CLIPROXY_SONNET_MODEL,
                      GEMINI_MODELS, GPT_MODELS, LEGACY_GEMINI_MODELS, PROVIDERS)
 
 NEW = "新增模型"
+EFFORT_SUFFIXES = ("low", "medium", "high", "xhigh")
+EFFORT_ORDER = ("auto", *EFFORT_SUFFIXES)
+FIXED_GROUPS = frozenset({"专用模型", "已下线"})
 DISCOVERY_ONLY = {"gemini-4-argon-high", "gemini-3.8-flash-high"}
 OFFLINE_GEMINI = tuple(name for name in GEMINI_MODELS if name not in DISCOVERY_ONLY)
 MODEL_GROUPS = (
@@ -58,6 +61,57 @@ def _vendor(name):
     return {"gpt": 0, "gemini": 1, "claude": 2}.get(prefix, 3), name
 
 
+def split_effort_suffix(model):
+    for level in EFFORT_SUFFIXES:
+        suffix = "-" + level
+        if model.endswith(suffix) and len(model) > len(suffix):
+            return model[:-len(suffix)], level
+    return model, None
+
+
+def _family_key(model, all_ids, base_counts):
+    base, level = split_effort_suffix(model)
+    if level is None:
+        return model, "auto"
+    if (model.lower().startswith(("gemini-", "claude-"))
+            or base in all_ids or base_counts.get(base, 0) > 1):
+        return base, level
+    return model, "auto"
+
+
+def model_families(config, menu):
+    """Collapse gateway effort-suffix variants into one base entry while keeping order."""
+    if not _gateway(config):
+        return {name: (group, {"auto": name}) for name, group in menu.items()}
+    all_ids = set(menu)
+    base_counts = {}
+    for name in menu:
+        base, level = split_effort_suffix(name)
+        if level is not None:
+            base_counts[base] = base_counts.get(base, 0) + 1
+    grouped = {}
+    for name, group in menu.items():
+        base, level = _family_key(name, all_ids, base_counts)
+        if base not in grouped:
+            grouped[base] = [group, {}]
+        grouped[base][1][level] = name
+    families = {}
+    for base, (group, variants) in grouped.items():
+        if len(variants) == 1:
+            only_level, only_id = next(iter(variants.items()))
+            families[only_id] = (group, {only_level: only_id})
+        else:
+            families[base] = (group, variants)
+    return families
+
+
+def _supports_effort(model, group):
+    if group in FIXED_GROUPS:
+        return False
+    lower = model.lower()
+    return not (lower.startswith("claude-haiku-") or lower.endswith(("-flash-lite", "-thinking")))
+
+
 def model_menu(config, available=None):
     """Return an ordered ID-to-heading mapping, also used for slash completion."""
     gateway = _gateway(config)
@@ -81,34 +135,96 @@ def model_menu(config, available=None):
     return menu
 
 
-def choose_model(ui, config, menu):
+def _menu_label(name, group, variants, current_model):
+    current_level = next((lvl for lvl, real in variants.items() if real == current_model), None)
+    suffix = ""
+    if current_level is not None:
+        suffix = f"（当前 · {current_level}）" if len(variants) > 1 and current_level != "auto" else "（当前）"
+    return name + ("  NEW" if group == NEW else "") + suffix, current_level is not None
+
+
+def choose_model(ui, config, menu, *, families=None):
+    if families is None:
+        families = model_families(config, menu)
     manual = "__miniagent_manual_model__"
-    if manual in menu or manual == config.model:
+    if manual in families or manual == config.model:
         manual = object()
     options, headings = [], {}
     previous = ""
-    for name, group in menu.items():
+    default = config.model
+    matched_current = False
+    for name, (group, variants) in families.items():
         if group != previous:
             headings[len(options)] = group
             previous = group
-        label = name + ("  NEW" if group == NEW else "") + ("（当前）" if name == config.model else "")
+        label, is_current = _menu_label(name, group, variants, config.model)
+        if is_current:
+            matched_current = True
+            default = name
         options.append((name, label))
-    if config.model not in menu:
+    if not matched_current:
         if headings:
             headings[len(options)] = "其他"
         options.append((config.model, config.model + "（当前，列表未返回）"))
     if headings:
         headings[len(options)] = "手动选择"
     options.append((manual, "输入其他模型名称…"))
-    choice = ui.choose(f"模型 · {config.provider}", options, headings=headings, default=config.model)
+    choice = ui.choose(f"模型 · {config.provider}", options, headings=headings, default=default)
     return ui.ask("模型名称") if choice == manual else choice
 
 
-def choose_effort(ui, config, model, current):
+def choose_effort(ui, config, model, current, *, levels=None):
     labels = {"auto": "跟随模型默认", "none": "关闭", "low": "低", "medium": "中",
               "high": "高", "xhigh": "超高", "max": "最高"}
-    levels = (("auto", "none", "low", "high", "max") if config.provider == "deepseek"
-              else ("auto", "none", "low", "medium", "high", "xhigh"))
+    explicit = levels is not None
+    if not explicit:
+        levels = (("auto", "none", "low", "high", "max") if config.provider == "deepseek"
+                  else ("auto", "none", "low", "medium", "high", "xhigh"))
     options = [(value, f"{labels[value]} · {value}") for value in levels]
-    return ui.choose(f"思考档位 · {model}（实际支持取决于接口）", options,
-                     default=current if current in levels else "auto")
+    title = f"思考档位 · {model}" if explicit else f"思考档位 · {model}（实际支持取决于接口）"
+    default = current if current in levels else ("auto" if "auto" in levels else levels[0])
+    return ui.choose(title, options, default=default)
+
+
+def pick_model(ui, config, menu, saved_effort):
+    """Interactive model + effort selection without duplicating gateway suffix tiers."""
+    families = model_families(config, menu)
+    choice = choose_model(ui, config, menu, families=families)
+    if not choice:
+        return None
+    entry = families.get(choice)
+    if entry is not None:
+        group, variants = entry
+        has_suffix = any(level in EFFORT_SUFFIXES for level in variants)
+        if has_suffix:
+            if len(variants) == 1:
+                return next(iter(variants.values())), "auto"
+            levels = tuple(level for level in EFFORT_ORDER if level in variants)
+            current = next((lvl for lvl, real in variants.items() if real == config.model), None)
+            level = choose_effort(ui, config, choice, current, levels=levels)
+            if not level:
+                return None
+            return variants[level], "auto"
+        if not _supports_effort(choice, group):
+            return choice, "auto"
+    effort = choose_effort(ui, config, choice, saved_effort(choice))
+    if not effort:
+        return None
+    return choice, effort
+
+
+def resolve_model_argument(config, menu, model, effort):
+    """Map `/model <base> <effort>` to a gateway suffix variant when applicable."""
+    effort = effort.strip()
+    if not _gateway(config):
+        return model, effort
+    families = model_families(config, menu)
+    if effort:
+        entry = families.get(model)
+        if entry is not None and effort in entry[1] and any(lvl in EFFORT_SUFFIXES for lvl in entry[1]):
+            return entry[1][effort], "auto"
+        return model, effort
+    _, level = split_effort_suffix(model)
+    if level is not None and (model in menu or model.lower().startswith(("gemini-", "claude-"))):
+        return model, "auto"
+    return model, effort

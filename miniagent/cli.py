@@ -10,7 +10,7 @@ from . import __version__, profiles
 from .api import APIError, ChatClient
 from .config import DEFAULT_OUTPUT_TOKENS, PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
 from .config import API_MODES, EFFORTS, DISPLAYS, SEARCH_MODES
-from .model_menu import choose_effort, choose_model, model_menu
+from .model_menu import model_menu, pick_model, resolve_model_argument
 from .settings import select_source, credentials, DisconnectedClient
 from .context import fixed_messages
 from .core import Agent
@@ -512,15 +512,14 @@ class Application:
         interactive = not model
         if interactive:
             self.refresh_models()
-            model = choose_model(self.ui, self.config, self.known_models)
-            if not model:
+            picked = pick_model(self.ui, self.config, self.known_models,
+                                lambda name: self.model_config(name).reasoning_effort)
+            if not picked:
                 return
-        config = self.model_config(model, effort.strip())
-        if interactive:
-            effort = choose_effort(self.ui, self.config, model, config.reasoning_effort)
-            if not effort:
-                return
-            config = replace(config, reasoning_effort=effort)
+            model, effort = picked
+        else:
+            model, effort = resolve_model_argument(self.config, self.known_models, model, effort)
+        config = self.model_config(model, effort)
         client = self.make_client(config)
         self.preferences.save(config)
         self.config, self.agent.client = config, client
@@ -528,7 +527,8 @@ class Application:
         self.session.data.update(provider=config.provider, model=model)
         if announce:
             self.session.save()
-            self.ui.notice(f"已切换模型: {config.provider}/{model} · 思考 {config.reasoning_effort}；对话上下文保留。")
+            detail = f" · 思考 {config.reasoning_effort}" if config.reasoning_effort != "auto" else ""
+            self.ui.notice(f"已切换模型: {config.provider}/{model}{detail}；对话上下文保留。")
 
     def set_mode(self, **changes):
         config = replace(self.config, **changes)

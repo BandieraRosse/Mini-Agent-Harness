@@ -74,7 +74,7 @@ miniagent --no-save --plain
 
 用 `/api` 查看生效协议，`/api chat` 或 `/api responses` 强制选择，`/api auto` 恢复自动。启动参数 `--api-mode auto|responses|chat` 可覆盖协议偏好。仅在自动模式且接口明确拒绝 Responses 时回退 Chat。收到内容后断流、认证失败、限流或超时都不会触发跨协议重发。
 
-`/model` 先选模型，再选思考档位，取消第二步会保留原模型。档位按来源和模型记忆。`auto` 沿用上游默认，DeepSeek 可选 `none/low/high/max`，OpenAI 兼容来源提供 `none/low/medium/high/xhigh`。网关可能固定档位或拒绝某些参数。直接使用 `/model gpt-6.3-astra high` 或 `--reasoning-effort high` 也可指定。旧配置中已选的 Responses Luna 首次迁移保留 high。
+`/model` 先选模型，再按模型能力决定是否选择思考档位，取消第二步会保留原模型。在默认 CLIProxy 网关下，同一模型带 `-low/-medium/-high/-xhigh` 后缀的多个变体会折叠为同一基础模型条目，第二步只列出网关实际返回的档位并直接映射到对应后缀 ID（不再重复发送 `reasoning.effort`）；单变体后缀模型、专用模型、已下线模型及 `claude-haiku-*` / `*-flash-lite` / `*-thinking` 等固定模式模型会跳过第二步。其余通过请求参数控档的模型（如 GPT、DeepSeek 或自定义网关模型）按来源和模型记忆档位：`auto` 沿用上游默认，DeepSeek 可选 `none/low/high/max`，OpenAI 兼容来源提供 `none/low/medium/high/xhigh`。直接使用 `/model claude-opus-5-5 high`、`/model gpt-6.3-astra high` 或 `--reasoning-effort high` 也可指定。旧配置中已选的 Responses Luna 首次迁移保留 high。
 
 `/thinking auto` 优先展示返回的思考文本，其次显示公开摘要。`full` 默认展开，`summary` 仅看公开摘要，`off` 隐藏文本。这是显示偏好，推理用量与会话回放独立处理。启动时可用 `--thinking-display`。
 

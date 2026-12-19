@@ -10,11 +10,12 @@ from dataclasses import dataclass
 import threading
 import unicodedata
 
-try:
-    from prompt_toolkit.completion import Completer, Completion, CompleteEvent
-except ImportError:
-    Completer = object
-    Completion = CompleteEvent = None
+def _completion_types():
+    try:
+        from prompt_toolkit.completion import CompleteEvent, Completion
+    except ImportError as exc:
+        raise ImportError("Install mini-agent-harness[terminal] for enhanced input") from exc
+    return Completion, CompleteEvent
 
 
 @dataclass(frozen=True)
@@ -195,12 +196,11 @@ def cancel_hint(terminal, buffer):
     return 'Ctrl+C 清空输入' if buffer.text else 'Ctrl+C 退出'
 
 
-class SlashCompleter(Completer):
+class SlashCompleter:
     """Complete slash commands and Skill references at the start of an input."""
 
     def __init__(self, choices=None, *, skill_choices=None):
-        if Completion is None:
-            raise ImportError("Install mini-agent-harness[terminal] for enhanced input")
+        self._completion, _ = _completion_types()
         self.choices = choices or {}
         self.skill_choices = skill_choices
 
@@ -216,7 +216,7 @@ class SlashCompleter(Completer):
         for name, description, _, source in self.skill_choices(scope):
             if name.startswith(prefix):
                 value = f"{source}:{name}" if scope else name
-                yield Completion(value, start_position=-len(token), display_meta=f"{labels[source]} · {description}")
+                yield self._completion(value, start_position=-len(token), display_meta=f"{labels[source]} · {description}")
 
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
@@ -235,7 +235,7 @@ class SlashCompleter(Completer):
                 names = (command.name, *command.aliases)
                 for name in names:
                     if name.startswith(prefix) and (prefix or not command.hidden and name == command.name):
-                        yield Completion(
+                        yield self._completion(
                             "/" + name, start_position=-len(text),
                             display="/" + name,
                             display_meta=f"{command.arguments} {command.description}".strip(),
@@ -253,12 +253,17 @@ class SlashCompleter(Completer):
         labels = {"ask": "每次修改或运行命令前确认", "trust": "信任当前项目会话", "latest": "恢复最近的会话"}
         for value in choices:
             if value.startswith(tail):
-                yield Completion(value, start_position=-len(tail), display_meta=labels.get(value, command.description))
+                yield self._completion(value, start_position=-len(tail), display_meta=labels.get(value, command.description))
+
+    async def get_completions_async(self, document, complete_event):
+        for item in self.get_completions(document, complete_event):
+            yield item
 
 
 def register_completion_bindings(bindings, completer):
     """Codex-style Tab completes; Enter accepts a menu choice and submits."""
     from prompt_toolkit.buffer import CompletionState
+    from prompt_toolkit.completion import CompleteEvent
     from prompt_toolkit.filters import Condition
 
     def candidates(buffer):
