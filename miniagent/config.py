@@ -248,7 +248,13 @@ class Config:
         return self.api_base in {*DEEPSEEK_OFFICIAL_BASES, PROVIDERS["openai"][0], "https://api.openai.com/v1"}
 
     @property
+    def is_gemini(self) -> bool:
+        return self.model.lower().startswith("gemini")
+
+    @property
     def native_search(self):
+        if self.is_gemini:
+            return False
         return self.uses_responses and (self.search_mode == "native" or (
             self.search_mode == "auto" and self.api_base in (PROVIDERS["openai"][0], "https://api.openai.com/v1")))
 

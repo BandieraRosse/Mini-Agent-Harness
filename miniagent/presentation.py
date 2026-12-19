@@ -151,7 +151,7 @@ def _heading(record, width):
 def _web_heading(name, args, result):
     if name == "web_search":
         count = len(result.get("results", []))
-        engine = {"bing": "Bing", "exa": "Exa"}.get(result.get("provider"), "")
+        engine = {"bing": "Bing", "exa": "Exa", "google": "Google", "native": "厂商"}.get(result.get("provider"), "")
         return "Web search" + (f" · {engine}" if engine else ""), _short(args.get("query", "")), f" · {count} 条结果" if result.get("ok") else ""
     count = len(result.get("content", ""))
     return "Fetch", _short(result.get("url", args.get("url", ""))), f" · {count} chars" if result.get("ok") else ""
@@ -232,8 +232,14 @@ def _tool_details(record, result):
         return
     if name in ("web_search", "web_fetch"):
         yield from _block("联网请求", record.review or args.get("query") or args.get("url", ""))
+        if result.get("queries_used"):
+            yield from _block("搜索词", "\n".join(str(q) for q in result["queries_used"]))
+        if result.get("summary"):
+            yield from _block("搜索摘要", result["summary"])
         for row in result.get("results", []):
-            yield from _block(row["title"], row["url"] + "\n" + row["snippet"])
+            title = row.get("title") or row.get("url", "")
+            body = row.get("url", "") + ("\n" + row["snippet"] if row.get("snippet") else "")
+            yield from _block(title, body)
         if result.get("content"):
             yield from _block(result.get("title") or "网页内容", result["content"])
         return
@@ -399,6 +405,46 @@ def _file_preview(record, result, width, interactive):
     return _visible_lines(lines, False, width, True)
 
 
+def _web_preview(record, result, width, interactive):
+    if not interactive or record.name not in {"web_search", "web_fetch"} or not result.get("ok"):
+        return []
+    if record.name == "web_fetch":
+        lines = str(result.get("content") or "").splitlines()
+    else:
+        lines = []
+        if result.get("summary"):
+            lines.extend(str(result["summary"]).splitlines())
+        for row in result.get("results", []):
+            title = str(row.get("title") or "").strip()
+            url = str(row.get("url") or "").strip()
+            lines.append(f"{title} · {url}" if title and url and title != url else title or url)
+    return _visible_lines(lines, False, width, True) if lines else []
+
+
+def search_note_record(notes, group=0) -> ToolRecord | None:
+    """Build a collapsible web_search ToolRecord from native search_notes metadata."""
+    if not notes:
+        return None
+    query, results = "", []
+    for note in notes:
+        if note.startswith("模型调用了厂商自带搜索"):
+            query = note.partition(" · ")[2].strip()
+        elif note.startswith("来源 · "):
+            rest = note[len("来源 · "):].strip()
+            title, _, url = rest.rpartition(" ")
+            if url.startswith(("https://", "http://")):
+                results.append({"title": title.strip() or url, "url": url, "snippet": ""})
+            elif rest:
+                results.append({"title": rest, "url": rest, "snippet": ""})
+    queries = [q.strip() for q in query.split("、") if q.strip()] if query else []
+    return ToolRecord(
+        "web_search",
+        {"query": query},
+        {"ok": True, "provider": "native", "queries_used": queries, "results": results},
+        group=group,
+    )
+
+
 def _tool_body(record, result, detailed, failed, width, interactive):
     fragments = []
     generic_exit = result.get("error_code") == "COMMAND_FAILED" and result.get("exit_code") is not None
@@ -411,6 +457,7 @@ def _tool_body(record, result, detailed, failed, width, interactive):
         fragments.extend(_tool_details(record, result))
     elif not detailed:
         fragments.extend(_file_preview(record, result, width, interactive))
+        fragments.extend(_web_preview(record, result, width, interactive))
         fragments.extend(_output_preview(result, failed, generic_exit, width, interactive))
     hint = result.get("guidance") or result.get("next_action")
     if hint and (detailed or not generic_exit):

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from .budget import estimate_tokens
 from .compact_display import CompactMessage, CompactRecord, CompactSection, count_line
 from .markdown_display import markdown_fragments
-from .presentation import ToolRecord, poll_summary, tool_fragments, _clip
+from .presentation import ToolRecord, poll_summary, search_note_record, tool_fragments, _clip
 from .prompts import runtime_notice
 from .tables import plain_table
 
@@ -221,6 +221,14 @@ class Transcript:
         with self._lock:
             self.detailed = not self.detailed
             self._changed()
+
+    def search_record(self, notes):
+        record = search_note_record([self._safe(note) for note in notes], group=self._group)
+        if record is None:
+            return
+        self._append(record)
+        if self.editor is None:
+            self._write(tool_fragments(record, self.detailed))
 
     def _approval_fragments(self, result):
         result.append(('class:tool.running', '\n需要确认的操作：\n'))

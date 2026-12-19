@@ -288,6 +288,7 @@ class Application:
         tools.search_enabled, tools.exa_key = args.search, self.exa_key
         tools.search_mode = self.config.search_mode
         tools.search_notice = ui.notice
+        tools.native_search_client = lambda: self.agent.client
         self.pending_images.clear()
         self.agent = Agent(self.make_client(self.config), self.session, tools, self.redact.value(self.fixed),
                            ui, args.max_rounds, args.context_chars, args.context_tokens,

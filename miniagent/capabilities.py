@@ -24,6 +24,8 @@ def route(config, messages, tools, ask):
             for msg in messages for url in msg.get("input_images", ())):
         config = replace(config, api_mode="chat")
     if any(t["function"]["name"] == "web_search" for t in tools or ()):
+        if config.is_gemini:
+            return config
         if config.search_mode == "native" and (ask or not config.uses_responses):
             raise APIError("厂商搜索需要 Responses 且无法逐条审批，请使用 /search auto 或 bing。")
         if ask and config.native_search:

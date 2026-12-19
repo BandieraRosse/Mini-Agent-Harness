@@ -10,6 +10,7 @@ from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
 from ..tool_errors import ToolError
+from ..transport import APIError
 from . import bing, search_quality
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -250,10 +251,28 @@ def _can_fallback(exc):
     return exc.code == "WEB_ERROR" and not str(exc).startswith(("HTTP 401", "HTTP 403", "HTTP 429", "Unexpected"))
 
 
+def _format_google_result(data, query, domains, max_results, category, redact):
+    rows = [{"url": src["url"], "title": src.get("title") or urlsplit(src["url"]).netloc, "highlights": []}
+            for src in data.get("sources") or ()]
+    items = _normalize(rows, domains)
+    summary = redact(data.get("summary") or "").strip()[:4000]
+    queries = data.get("queries") or [query]
+    if (not data.get("searched") and not items) or (domains and not items):
+        return None, bool(domains and data.get("searched")), queries
+    ranked = search_quality.rank(query, items, category == "news")
+    result = _summary("google", queries, ranked, max_results)
+    if summary:
+        result["summary"] = summary
+        if result["quality"] == "empty":
+            result["quality"] = "good"
+    return result, False, queries
+
+
 class WebTools:
     search_enabled = False
     search_mode = None
     search_notice = staticmethod(lambda text: None)
+    native_search_client = None
     exa_key = None
 
     def _authorize_web(self, detail):
@@ -281,6 +300,10 @@ class WebTools:
         return self._search_engine(query, domains, max_results, category)
 
     def _search_engine(self, query, domains, max_results, category):
+        if self.search_mode in ("auto", "native") and self.native_search_client is not None:
+            result = self._google_search(query, domains, max_results, category)
+            if result is not None:
+                return result
         if self.search_mode == "auto":
             self.search_notice("MiniAgent 回退到 Bing 搜索")
         if self.search_mode == "native":
@@ -290,6 +313,28 @@ class WebTools:
         if self.search_mode in ("auto", "bing") or not self.exa_key:
             return self._bing_search(query, domains, max_results, category)
         return self._exa_search(query, domains, max_results, category)
+
+    def _google_search(self, query, domains, max_results, category):
+        client = self.native_search_client() if self.native_search_client else None
+        if client is None or not getattr(getattr(client, "config", None), "is_gemini", False):
+            return None
+        self._authorize_web(f"Google Search: {query}\nDomains: {', '.join(domains or []) or '*'} · Max: {max_results}")
+        try:
+            data = client.native_web_search(query, domains=domains, max_results=max_results, category=category)
+        except APIError as exc:
+            if self.search_mode == "native":
+                raise ToolError(f"Google 原生搜索失败：{exc}", "WEB_ERROR") from None
+            return None
+        if not data:
+            return None
+        result, domain_empty, queries = _format_google_result(data, query, domains, max_results, category, self.redact)
+        if result is not None:
+            return result
+        if self.search_mode == "native":
+            if domain_empty:
+                return _summary("google", queries, [], max_results)
+            raise ToolError("Google 原生搜索未返回检索结果。", "WEB_ERROR")
+        return None
 
     def _exa_search(self, query, domains, max_results, category):
         payload = dict(query=query, numResults=max_results, contents={"highlights": True})

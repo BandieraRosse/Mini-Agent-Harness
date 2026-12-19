@@ -194,6 +194,58 @@ def citations(annotations):
             yield "来源 · " + (title[:160] + " " if isinstance(title, str) else "") + url
 
 
+def extract_web_search(output):
+    """Extract queries, source URLs, and summary text from a Responses output list."""
+    queries, sources, by_url, texts = [], [], {}, []
+    searched = False
+    for item in output if isinstance(output, list) else ():
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "web_search_call":
+            searched = True
+            _collect_search_action(item.get("action"), queries, sources, by_url)
+        elif kind == "message":
+            _collect_message_sources(item.get("content"), sources, by_url, texts)
+    return {"searched": searched, "queries": list(dict.fromkeys(queries)),
+            "sources": sources, "summary": "\n\n".join(t for t in texts if t).strip()}
+
+
+def _add_source(url, title, sources, by_url):
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")) or not url.isprintable():
+        return
+    clean_title = title.strip()[:200] if isinstance(title, str) else ""
+    if url in by_url:
+        if clean_title and not by_url[url]["title"]:
+            by_url[url]["title"] = clean_title
+        return
+    entry = {"url": url, "title": clean_title}
+    by_url[url] = entry
+    sources.append(entry)
+
+
+def _collect_search_action(action, queries, sources, by_url):
+    if not isinstance(action, dict):
+        return
+    for q in ([action.get("query")] + list(action.get("queries") or [])):
+        if isinstance(q, str) and q.strip():
+            queries.append(q.strip())
+    for src in action.get("sources") or ():
+        if isinstance(src, dict):
+            _add_source(src.get("url"), src.get("title"), sources, by_url)
+
+
+def _collect_message_sources(content, sources, by_url, texts):
+    for part in content if isinstance(content, list) else ():
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "output_text" and isinstance(part.get("text"), str):
+            texts.append(part["text"].strip())
+        for ref in part.get("annotations") or ():
+            if isinstance(ref, dict) and ref.get("type") == "url_citation":
+                _add_source(ref.get("url"), ref.get("title"), sources, by_url)
+
+
 def completion(result, phase_fields=None, transport=None):
     if not isinstance(result, dict):
         raise APIError("Responses API returned an invalid response")

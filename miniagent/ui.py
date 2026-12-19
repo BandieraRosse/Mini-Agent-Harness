@@ -13,7 +13,7 @@ from .compact_display import restore_reports, count_line
 from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
 from .transcript import TextRecord, Transcript
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
-from .presentation import ToolRecord, terminal_text, tool_fragments
+from .presentation import ToolRecord, search_note_record, terminal_text, tool_fragments
 from .security import StreamRedactor
 from .reply import thought
 
@@ -769,8 +769,8 @@ class Terminal(Transcript):
                                           elapsed=message.get('reply_seconds')))
         if message.get('phase_missing'):
             self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
-        for note in message.get("search_notes", ()):
-            self.events.append(TextRecord(self._safe(note) + "\n", "notice"))
+        if record := search_note_record([self._safe(n) for n in message.get("search_notes", ())], group=self._group):
+            self.events.append(record)
         self._restore_calls(message, records)
         if counts:
             note = ' · 未收到公开摘要' if counts['reasoning'] and not summary else ''

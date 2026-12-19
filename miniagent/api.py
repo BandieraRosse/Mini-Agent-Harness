@@ -245,3 +245,48 @@ class ChatClient(Transport):
                 raise failure from None
             self.wait_retry(failure, attempt, progress, request_id, retry_after)
         raise AssertionError("unreachable")
+
+    def native_web_search(self, query: str, *, domains=None, max_results: int = 5, category: str = "auto") -> dict | None:
+        """Run an isolated Responses web_search request for Gemini models without function tools."""
+        if not self.config.is_gemini:
+            return None
+        self.check_cancelled()
+        parts = [f"Search the web for: {query}"]
+        if domains:
+            parts.append("Restrict sources to domains: " + ", ".join(domains))
+        if category == "news":
+            parts.append("Focus on recent news.")
+        parts.append(f"Provide a concise factual summary with up to {max_results} source URLs.")
+        payload = {
+            "model": self.config.model,
+            "input": "\n".join(parts),
+            "stream": False,
+            "max_output_tokens": 1024,
+            "tools": [{"type": "web_search"}],
+        }
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            self.config.api_base + "/responses",
+            data=body,
+            headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json",
+                     "Accept": "application/json", "User-Agent": f"MiniAgent/{__version__}"},
+            method="POST",
+        )
+        try:
+            with self._opener.open(request, timeout=min(self.config.timeout, 60)) as response:
+                self.check_cancelled()
+                data = json.loads(response.read().decode("utf-8-sig", "replace"))
+        except urllib.error.HTTPError as error:
+            failure, _, _, _ = self._http_failure(error)
+            raise failure from None
+        except (TimeoutError, socket.timeout):
+            raise APIError("Native web search timed out.", retryable=True) from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
+            raise APIError("Native web search failed: " + _connection_failure(error), retryable=True) from None
+        except ValueError:
+            raise APIError("Native web search returned invalid JSON.") from None
+        finally:
+            self._release_socket()
+        if not isinstance(data, dict) or data.get("status") != "completed":
+            raise APIError("Native web search did not complete.")
+        return responses.extract_web_search(data.get("output"))

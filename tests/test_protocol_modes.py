@@ -9,9 +9,12 @@ from unittest.mock import patch, Mock
 from miniagent.api import APIError, ChatClient
 from miniagent.budget import request_size
 from miniagent.config import Config
+from miniagent.presentation import ToolRecord, tool_fragments
 from miniagent.reply import thought
+from miniagent.security import Redactor
 from miniagent.tools.registry import SCHEMAS
 from miniagent.tools.web import WebTools
+from miniagent.ui import Terminal
 from miniagent.web import BrowserUI
 
 
@@ -161,3 +164,102 @@ class ProtocolModes(unittest.TestCase):
         body = ChatClient(other, "synthetic-key")._payload([msg], [], True)
         self.assertEqual(body["input"], [MESSAGE])
         self.assertLess(request_size([msg], [], other), request_size([msg], [], self.config))
+
+    def test_gemini_keeps_local_web_search_and_runs_isolated_google_search(self):
+        gemini = Config(provider="openai", model="gemini-4-neon-xhigh", max_retries=0)
+        self.assertTrue(gemini.is_gemini)
+        self.assertFalse(gemini.native_search)
+        self.assertFalse(replace(gemini, search_mode="native").native_search)
+        client = ChatClient(gemini, "synthetic-key")
+        self.assertEqual(client._payload([], SEARCH, True)["tools"][0]["type"], "function")
+        ws_item = {
+            "type": "web_search_call",
+            "status": "completed",
+            "action": {
+                "query": "python latest",
+                "queries": ["python latest", "python.org downloads"],
+                "sources": [{"type": "url", "url": "https://www.python.org/downloads/"}],
+            },
+        }
+        ans_item = {
+            "type": "message",
+            "role": "assistant",
+            "content": [{
+                "type": "output_text",
+                "text": "Python 3.15.3 is the latest stable release.",
+                "annotations": [{"type": "url_citation", "title": "Download Python", "url": "https://www.python.org/downloads/"}],
+            }],
+        }
+        with patch.object(client._opener, "open", return_value=response(ws_item, ans_item)) as send:
+            data = client.native_web_search("python latest", domains=["python.org"], max_results=3)
+        sent = json.loads(send.call_args.args[0].data)
+        self.assertEqual(sent["tools"], [{"type": "web_search"}])
+        self.assertFalse(sent["stream"])
+        self.assertTrue(data["searched"])
+        self.assertEqual(data["queries"], ["python latest", "python.org downloads"])
+        self.assertEqual(data["sources"], [{"url": "https://www.python.org/downloads/", "title": "Download Python"}])
+        self.assertIn("3.15.3", data["summary"])
+
+    def test_gemini_auto_search_uses_google_and_falls_back_to_bing(self):
+        web = WebTools()
+        web.search_mode = "auto"
+        web.redact = lambda s: s
+        web.permission_mode = lambda: "trust"
+        web._check_cancelled = lambda: None
+        web.search_notice = Mock()
+        gemini = Config(provider="openai", model="gemini-4-neon-xhigh", max_retries=0)
+        fake_client = Mock(config=gemini)
+        fake_client.native_web_search.return_value = {
+            "searched": True,
+            "queries": ["python release"],
+            "sources": [{"url": "https://www.python.org/downloads/", "title": "Python Downloads"}],
+            "summary": "Latest release is Python 3.15.3.",
+        }
+        web.native_search_client = lambda: fake_client
+        result = web._search_engine("python", None, 5, "auto")
+        self.assertEqual(result["provider"], "google")
+        self.assertEqual(result["results"][0]["url"], "https://www.python.org/downloads/")
+        self.assertIn("3.15.3", result["summary"])
+        web.search_notice.assert_not_called()
+
+        fake_client.native_web_search.side_effect = APIError("gateway error")
+        with patch.object(web, "_bing_search", return_value={"ok": True, "provider": "bing", "results": []}) as bing:
+            fallback = web._search_engine("python", None, 5, "auto")
+        self.assertEqual(fallback["provider"], "bing")
+        bing.assert_called_once()
+        web.search_notice.assert_called_once_with("MiniAgent 回退到 Bing 搜索")
+
+    def test_search_records_render_and_toggle_fold_state(self):
+        result = {
+            "ok": True,
+            "provider": "google",
+            "queries_used": ["mini agent harness", "codex cli"],
+            "summary": "Line 1\nLine 2\nLine 3\nLine 4",
+            "results": [{"title": "Docs", "url": "https://example.org/docs", "snippet": "Details"}],
+        }
+        record = ToolRecord("web_search", {"query": "mini agent"}, result)
+        compact = tool_fragments(record, detailed=False, interactive=True)
+        compact_text = "".join(t for _, t in compact)
+        self.assertIn("Web search · Google", compact_text)
+        self.assertTrue(any(style == "class:fold" for style, _ in compact))
+        expanded = "".join(t for _, t in tool_fragments(record, detailed=True, interactive=True))
+        self.assertIn("搜索摘要", expanded)
+        self.assertIn("https://example.org/docs", expanded)
+
+        ui = Terminal(Redactor())
+        ui.editor = object()
+        notes = ["模型调用了厂商自带搜索 · python", "来源 · Python https://python.org"]
+        ui.search_record(notes)
+        self.assertIsInstance(ui.events[-1], ToolRecord)
+        self.assertFalse(ui.events[-1].expanded)
+        ui.toggle_record(ui.events[-1])
+        self.assertTrue(ui.events[-1].expanded)
+        ui.toggle_record(ui.events[-1])
+        self.assertFalse(ui.events[-1].expanded)
+
+        browser = BrowserUI("ask")
+        self.addCleanup(browser.close)
+        browser.restore([{"role": "assistant", "content": "ok", "search_notes": notes}])
+        tool_rows = [row for row in browser.transcript()["events"] if row["kind"] == "tool"]
+        self.assertEqual(len(tool_rows), 1)
+        self.assertIn("Web search · 厂商", tool_rows[0]["text"])

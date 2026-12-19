@@ -78,8 +78,12 @@ class ReplyDisplay:
         else:
             self.display.finish(message, admitted=admitted)
             self.ui.end_stream()
-        for note in message.get("search_notes", ()):
-            self.ui.notice(note)
+        if notes := message.get("search_notes"):
+            if hasattr(self.ui, "search_record"):
+                self.ui.search_record(notes)
+            else:
+                for note in notes:
+                    self.ui.notice(note)
 
 
 def discard_reply(ui, config, interrupted):
