@@ -831,7 +831,7 @@ class Terminal(Transcript):
             return options[int(answer) - 1][0]
         raise ValueError('请输入菜单中的编号')
 
-    def choose(self, title, options, *, headings=None, default=None):
+    def choose(self, title, options, *, headings=None, default=None, back=False, picker=None):
         """Small no-side-effect picker; values are explicit choices, Escape cancels."""
         if not options:
             return None
@@ -847,13 +847,13 @@ class Terminal(Transcript):
             offset += i in headings
             lines.append(i + offset)
         return request_input(self, STYLES if self.color else {}, 'choose',
-                             title, options=options, index=selected or 0, headings=headings, lines=lines)
+                             title, back=back, picker=picker, options=options, index=selected or 0, headings=headings, lines=lines)
 
-    def ask(self, label, *, secret=False):
+    def ask(self, label, *, secret=False, back=False):
         # Configuration values never enter conversation or input history.
         if self.editor:
             from .terminal_app import request_input
-            return request_input(self, STYLES if self.color else {}, 'ask', label, secret=secret)
+            return request_input(self, STYLES if self.color else {}, 'ask', label, secret=secret, back=back)
         if secret:
             import getpass
             import warnings

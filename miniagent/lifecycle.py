@@ -26,6 +26,17 @@ def ssh_terminal():
     return any(os.environ.get(k) for k in ("SSH_TTY", "SSH_CONNECTION", "SSH_CLIENT"))
 
 
+def foreground_terminal():
+    try:
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            return False
+        if hasattr(os, "tcgetpgrp"):
+            return os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp()
+    except (OSError, ValueError):
+        pass  # Some terminal hosts expose a tty without POSIX job control.
+    return True
+
+
 def log_event(session, event, **fields):
     if not session.enabled:
         return
@@ -58,6 +69,7 @@ class Heartbeat:
         self.sent = None
         self.pending = False
         self.confirmed = None
+        self.last_reply = None
         self.next = monotonic() + interval
 
     def tick(self, output, timestamp):
@@ -75,6 +87,7 @@ class Heartbeat:
         if self.pending and timestamp < self.next:
             self.pending = False
             self.confirmed = True
+            self.last_reply = timestamp
 
     def label(self, timestamp):
         if not self.interval:
@@ -108,6 +121,12 @@ class TerminalPolicy:
         if self.heartbeat.interval:
             app.terminal_size_polling_interval = .1
 
+    def connected(self, timestamp):
+        beat = self.heartbeat
+        if beat.last_reply is not None and timestamp - beat.last_reply > 3 * beat.interval:
+            return False
+        return foreground_terminal()
+
     def install(self):
         if hasattr(signal, "SIGHUP") and threading.current_thread() is threading.main_thread():
             self.previous = signal.signal(signal.SIGHUP, self._hangup)
@@ -125,12 +144,18 @@ class TerminalPolicy:
     def touch(self, *_):
         self.start = monotonic()
 
+    def waiting_offline(self, terminal, timestamp):
+        waiting = terminal._approval or (None if terminal._busy else terminal._request)
+        if not self.timeout or not waiting or terminal._pending_inputs or self.connected(timestamp):
+            self.start = None
+            return False
+        if self.start is None or waiting is not self.waiting:
+            self.start, self.waiting = timestamp, waiting
+        return True
+
     def countdown(self, terminal, timestamp):
         self.warning = ""
-        waiting = terminal._approval or (None if terminal._busy else terminal._request)
-        if waiting is not self.waiting:
-            self.start, self.waiting = timestamp, waiting
-        if not self.timeout or not waiting or terminal._pending_inputs:
+        if not self.waiting_offline(terminal, timestamp):
             return False
         jobs = self.app.processes.list_jobs() if self.app.processes and not terminal._approval else []
         active = [j["purpose"] for j in jobs if not j["complete"]]
@@ -140,7 +165,7 @@ class TerminalPolicy:
         left = math.ceil(self.start + self.timeout - timestamp)
         if 0 < left <= 300:
             action = "拒绝审批并退出" if terminal._approval else "自动退出"
-            self.warning = f" {left//60:02}:{left%60:02} 后{action}，按键继续"
+            self.warning = f" 终端断连 · {left//60:02}:{left%60:02} 后{action}，按键继续"
             if active:
                 self.warning += " · 退出将清理后台进程"
         return left <= 0

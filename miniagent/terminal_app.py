@@ -29,9 +29,10 @@ from .terminal_runtime import ensure_app, request_input
 from .compact_display import CompactMessage
 from .composer import (PasteStore, handle_composer_selection_key, paste_highlight_processor,
                        pending_preview_fragments, register_composer_bindings, selection_footer)
-from .input import register_approval, TaskMenu, cancel_hint, register_completion_bindings, register_editing_bindings
+from .input import MenuBack, menu_hint, register_approval, TaskMenu, cancel_hint, register_completion_bindings, register_editing_bindings
 from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
                               draw_collapse_bar, fold_rows, follow_frame, highlight_range, wrap_transcript)
+from .session_picker import register_picker_keys
 from .transcript import format_duration
 
 
@@ -105,7 +106,7 @@ def _composer_pane(terminal, composer, choosing, activity, show_follow_control, 
     pending = Window(FormattedTextControl(lambda: pending_preview_fragments(terminal, get_columns())),
                      height=Dimension(max=6), dont_extend_height=True, wrap_lines=False)
     return (ConditionalContainer(pending, filter=~choosing & Condition(terminal.has_pending_inputs)),
-            ConditionalContainer(follow_frame(Frame(composer), activity, show_follow_control, last), filter=~choosing))
+            ConditionalContainer(follow_frame(Frame(composer, style='class:input'), activity, show_follow_control, last), filter=~choosing))
 
 
 def _root_layout(terminal, body, composer_pane, menu_pane, footer, get_columns):
@@ -432,6 +433,7 @@ def build_app(terminal, styles):
             terminal._changed()
             request['event'].set()
 
+    register_picker_keys(bindings, terminal, finish)
     @bindings.add('pageup', eager=True)
     @bindings.add('pagedown', eager=True)
     def scroll(event):
@@ -547,9 +549,10 @@ def build_app(terminal, styles):
     @bindings.add('c-c', eager=True)
     @bindings.add('escape')
     def cancel(event):
+        key = event.key_sequence[-1].key
         if holding_selection():
             text = selected_text()
-            if text and event.key_sequence[-1].key == 'c-c':
+            if text and key == 'c-c':
                 from .clipboard import copy_text
                 event.app.clipboard.set_text(text)
                 copy_text(text, event.app.output)
@@ -558,20 +561,24 @@ def build_app(terminal, styles):
         if handle_composer_selection_key(event, buffer, secret=secret(), pastes=pastes):
             return
         clear_selection()
+        request = terminal._request
         if terminal._busy and terminal._cancel:
-            task_menu.handle_key(buffer, event.key_sequence[-1].key == 'c-c')
+            task_menu.handle_key(buffer, key == 'c-c')
             pastes.prune(buffer.text)
-        elif terminal._request and terminal._request['kind'] == 'read' and terminal.detailed and event.key_sequence[-1].key == 'escape':
-            terminal.toggle_details()
-        elif terminal._request and terminal._request['kind'] == 'read':
-            if event.key_sequence[-1].key == 'c-c' and not buffer.text:
+        elif request and request['kind'] == 'read':
+            if terminal.detailed and key == 'escape':
+                terminal.toggle_details()
+            elif key == 'c-c' and not buffer.text:
                 finish(error=EOFError())
             else:
                 pastes.clear()
                 buffer.reset()
                 terminal._changed()
-        elif terminal._request:
-            finish(error=KeyboardInterrupt() if terminal._request['kind'] in {'read', 'ask'} else None)
+        elif request:
+            if request.get('back') and key == 'escape':
+                finish(error=MenuBack())
+            else:
+                finish(error=KeyboardInterrupt() if request['kind'] == 'ask' else None)
 
     @bindings.add('c-d', eager=True)
     def eof(event):
@@ -599,7 +606,7 @@ def build_app(terminal, styles):
     @bindings.add('enter', filter=choosing, eager=True)
     def choose(event):
         request = task_menu.request()
-        if not request:
+        if not request or request['options'][request['index']][0] is None:
             return
         value = request['options'][request['index']][0]
         if 'action' in request:
@@ -654,8 +661,8 @@ def build_app(terminal, styles):
         hint = selection_footer(selected_text(), buffer, secret=secret(), pastes=pastes)
         if hint:
             return hint
-        if choosing():
-            return ' ↑↓ 选择 · PgUp/PgDn 翻页 · 滚轮滚动 · Enter 确认 · Esc 取消'
+        if hint := menu_hint(terminal._request, choosing()):
+            return hint
         if terminal._stopping:
             state = '正在停止…'
         elif terminal._approval:

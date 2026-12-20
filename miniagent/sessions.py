@@ -24,6 +24,18 @@ JOURNAL_FIELDS = ("provider", "model", "updated_at", "last_message_at", "last_us
                   "summary", "context_start", "status", "active_turn", "paused_turns", "usage", "context_measurement")
 
 
+def _conversation_text(messages):
+    return "\n".join(
+        m["content"] for m in messages if isinstance(m, dict)
+        and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
+    ).casefold()
+
+
+def _short_title(text):
+    text = " ".join(text[:2000].split())
+    return text if len(text) <= 60 else text[:59].rstrip() + "…"
+
+
 def _compact_lines(line, previous):
     remaining = 512 * 1024
     for row in [line, *previous[:199]]:
@@ -231,6 +243,7 @@ class Session:
         self._writer = None
         self._closed = False
         self.viewer = False
+        self.on_message = None
         self.dirty = False
         self.data = {
             "version": 1, "id": datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8],
@@ -337,7 +350,15 @@ class Session:
         self._ensure_writer()
         self._message_time(message)
         self.messages.append(self.redact.value(message))
+        first = len(self.messages) == 1 and message["role"] == "user" and not self.data.get("title")
+        if first:
+            prompt = self.messages[0]["content"]
+            if message.get("images"):
+                prompt = prompt.rsplit("\n[附件 #", 1)[0]
+            self.data.update(title=_short_title(prompt) or "附件", title_source="prompt")
         self._persist_message(message, counts)
+        if self.on_message:
+            self.on_message(prompt if first else None)
 
     def _message_time(self, message):
         timestamp = now()
@@ -456,7 +477,7 @@ class Session:
             raise ValueError("诊断日志路径或大小无效")
         return [self.redact(line) for line in path.read_text(encoding="utf-8").splitlines()[:limit]]
 
-    def list_saved(self, *, all_sessions=False):
+    def list_saved(self, *, all_sessions=False, searchable=False):
         if not self.directory.exists():
             return []
         items = []
@@ -471,7 +492,10 @@ class Session:
                     continue
                 if not all_sessions and (not data["messages"] or data.get("archived")):
                     continue
-                items.append(self._listing(path, data))
+                row = self._listing(path, data)
+                if searchable:
+                    row["search"] = _conversation_text(data["messages"])
+                items.append(row)
             except (ValueError, OSError, AttributeError, TypeError):
                 continue
         return sorted(items, key=lambda row: row["updated_at"], reverse=True)

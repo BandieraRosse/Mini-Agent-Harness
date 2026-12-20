@@ -1,4 +1,5 @@
 """Exact model IDs for the built-in CLIProxy gateway. Order is the menu order."""
+from .input import MenuBack
 from .config import (CLIPROXY_OPUS_MODEL, CLIPROXY_SONNET_MODEL,
                      GEMINI_MODELS, GPT_MODELS, LEGACY_GEMINI_MODELS, PROVIDERS)
 
@@ -144,6 +145,11 @@ def _menu_label(name, group, variants, current_model):
 
 
 def choose_model(ui, config, menu, *, families=None):
+    choice, manual = _model_list(ui, config, menu, families, False, None)
+    return ui.ask("模型名称") if choice == manual else choice
+
+
+def _model_list(ui, config, menu, families, back, selected):
     if families is None:
         families = model_families(config, menu)
     manual = "__miniagent_manual_model__"
@@ -169,8 +175,8 @@ def choose_model(ui, config, menu, *, families=None):
     if headings:
         headings[len(options)] = "手动选择"
     options.append((manual, "输入其他模型名称…"))
-    choice = ui.choose(f"模型 · {config.provider}", options, headings=headings, default=default)
-    return ui.ask("模型名称") if choice == manual else choice
+    choice = ui.choose(f"模型 · {config.provider}", options, headings=headings, default=selected or default, back=back)
+    return choice, manual
 
 
 def choose_effort(ui, config, model, current, *, levels=None):
@@ -183,13 +189,33 @@ def choose_effort(ui, config, model, current, *, levels=None):
     options = [(value, f"{labels[value]} · {value}") for value in levels]
     title = f"思考档位 · {model}" if explicit else f"思考档位 · {model}（实际支持取决于接口）"
     default = current if current in levels else ("auto" if "auto" in levels else levels[0])
-    return ui.choose(title, options, default=default)
+    return ui.choose(title, options, default=default, back=True)
 
 
-def pick_model(ui, config, menu, saved_effort):
+def pick_model(ui, config, menu, saved_effort, *, back=False):
     """Interactive model + effort selection without duplicating gateway suffix tiers."""
     families = model_families(config, menu)
-    choice = choose_model(ui, config, menu, families=families)
+    selected = None
+    while True:
+        selected, manual = _model_list(ui, config, menu, families, back, selected)
+        try:
+            if selected == manual:
+                return _manual_model(ui, config, families, saved_effort)
+            return _pick_effort(ui, config, families, selected, saved_effort)
+        except MenuBack:
+            continue
+
+
+def _manual_model(ui, config, families, saved_effort):
+    while True:
+        name = ui.ask("模型名称", back=True)
+        try:
+            return _pick_effort(ui, config, families, name, saved_effort)
+        except MenuBack:
+            continue
+
+
+def _pick_effort(ui, config, families, choice, saved_effort):
     if not choice:
         return None
     entry = families.get(choice)

@@ -1,8 +1,10 @@
 """Interactive slash commands. Application owns session transitions."""
 from . import images, management, profiles
 from .capture import capture
-from .config import _clean_key, key_path, user_directory, write_private
-from .settings import select_source
+from .config import key_path, user_directory, write_private
+from .input import MenuBack
+from .session_picker import SessionPicker
+from .settings import edit_key, select_source
 from .ui import HELP
 
 
@@ -72,49 +74,73 @@ def mode_command(app, command, argument):
 
 def terminal_settings(app):
     ui = app.ui
-    key = ui.choose("终端设置", [("idle_timeout", "空闲退出（分钟）"), ("heartbeat", "SSH 心跳（秒）"),
-                                  ("disconnect", "终端断开时")])
-    if not key:
-        return
-    if key == "disconnect":
-        value = ui.choose("断开策略", [("save", "保存并中断"), ("background", "允许时继续后台运行"),
-                                      ("exit", "停止并退出")])
-    else:
-        text = ui.ask("请输入整数，0 关闭").strip()
-        if not text.isdecimal():
-            raise ValueError("请输入非负整数。")
-        value = int(text)
+    key = None
+    while True:
+        key = ui.choose("终端设置", [("idle_timeout", "断连后退出（分钟）"), ("heartbeat", "SSH 心跳（秒）"),
+                                    ("disconnect", "终端挂断时")], default=key, back=True)
+        if not key:
+            return
+        try:
+            value = _terminal_value(ui, key)
+            break
+        except MenuBack:
+            continue
     if value is not None:
         app.preferences.save_terminal(key, value)
         ui.notice("终端偏好已保存，下次启动生效。")
 
 
+def _terminal_value(ui, key):
+    if key == "disconnect":
+        return ui.choose("断开策略", [("save", "保存并中断"), ("background", "允许时继续后台运行"),
+                                      ("exit", "停止并退出")], back=True)
+    text = ui.ask("请输入整数，0 关闭", back=True).strip()
+    if not text.isdecimal():
+        raise ValueError("请输入非负整数。")
+    return int(text)
+
+
 def settings(app, command, argument):
+    if command == "/provider":
+        return _change_source(app, argument, back=False)
+    config = app.config
+    options = [
+        ("provider", "切换 API 来源 / 编辑网关地址"),
+        ("model", "切换模型"), ("credentials", "设置 API key（临时使用 / 长期保存）"),
+        ("location", "查看配置和密钥文件位置"),
+        ("exa", "设置 Exa 搜索密钥"), ("terminal", "心跳、断连超时与挂断策略"),
+    ]
+    action = None
+    while True:
+        action = app.ui.choose(f"设置 · {config.provider}/{config.model}", options, default=action)
+        try:
+            return _setting(app, action)
+        except MenuBack:
+            continue
+
+
+def _change_source(app, argument, *, back):
+    updated = select_source(app.ui, app.preferences, app.config, argument, back=back)
+    if updated:
+        app.preferences.save(updated)
+        app.new_session(provider=updated)
+
+
+def _setting(app, action):
     ui, preferences, config = app.ui, app.preferences, app.config
-    action = "provider" if command == "/provider" else ui.choose(
-        f"设置 · {config.provider}/{config.model}", [
-            ("provider", "切换 API 来源 / 编辑网关地址"),
-            ("model", "切换模型"), ("credentials", "设置 API key（临时使用 / 长期保存）"),
-            ("location", "查看配置和密钥文件位置"),
-            ("exa", "设置 Exa 搜索密钥"), ("terminal", "心跳、空闲退出与断开策略"),
-        ])
     if action == "model":
-        app.change_model("")
+        app.change_model("", back=True)
     elif action == "provider":
-        updated = select_source(ui, preferences, config, argument if command == "/provider" else "")
-        if updated:
-            preferences.save(updated)
-            app.new_session(provider=updated)
+        _change_source(app, "", back=True)
     elif action == "credentials":
         app.connect(edit=True)
         preferences.save(config)
         ui.notice("凭据已就绪。")
     elif action == "exa":
-        key = _clean_key(ui.ask("Exa API key (hidden)", secret=True))
-        app.redact.add(key)
+        key, save = edit_key(ui, app.redact, "Exa API key", memory_first=True)
         app.agent.fixed = profiles.fixed(app)
         app.exa_key = app.agent.tools.exa_key = key
-        if ui.choose("保存 Exa API key", [("memory", "仅本次使用"), ("save", "保存到用户目录")]) == "save":
+        if save:
             write_private(user_directory() / "keys" / "exa.key", key + "\n")
         search(app, "")
     elif action == "terminal":
@@ -147,18 +173,6 @@ def status(app):
     ui.print(f"上下文窗口: {args.context_tokens} estimated tokens | 输入预算: {agent.input_budget}" +
              (' chars (legacy override)' if args.context_chars is not None else ' estimated tokens'))
     ui.print(ui.statistics(include_compression=True))
-
-
-def resume(app, argument):
-    ui, session = app.ui, app.session
-    if not argument:
-        choices = [(item["id"], f"{item['id']}  {item['title']}") for item in session.list_saved()[:30]]
-        if not choices:
-            ui.notice("当前项目没有保存的会话。")
-            return
-        argument = ui.choose("恢复会话", choices)
-    if argument:
-        app.load(argument)
 
 
 def work(app, command, argument):
@@ -199,9 +213,7 @@ def show_jobs(ui, jobs):
 
 def inspect_session(app, command, argument):
     ui, session = app.ui, app.session
-    if command == "/sessions":
-        show_sessions(ui, session)
-    elif command == "/jobs":
+    if command == "/jobs":
         show_jobs(ui, app.processes.list_jobs())
     elif command == "/logs":
         ui.print("\n".join(session.recent_logs()) or "当前工作目录暂无压缩诊断记录。")
@@ -252,13 +264,17 @@ def image_command(app, argument):
         app.queue_files([argument.strip('"')])
 
 
-VIEW_COMMANDS = {"/exit", "/quit", "/view", "/takeover", "/resume", "/sessions", "/workspaces",
+VIEW_COMMANDS = {"/exit", "/quit", "/view", "/takeover", "/resume", "/session", "/sessions", "/workspaces",
                  "/status", "/logs", "/stats", "/help", "/new", "/clear", "/manager"}
 
 
 def session_command(app, command, argument):
     manager = app.manager
-    if command == "/manager":
+    if command == "/resume" and argument:
+        app.load(argument)
+    elif command in ("/session", "/sessions", "/resume"):
+        SessionPicker(manager, argument).run()
+    elif command == "/manager":
         manager.menu(argument)
     elif command == "/view":
         app.load(argument or "latest", view=True)
@@ -297,11 +313,9 @@ def local(app, command, argument):
         show_workspaces(ui)
     elif command in ("/media", "/image"):
         image_command(app, argument)
-    elif command == "/resume":
-        resume(app, argument)
     elif command in {"/continue", "/cancel", "/compact"}:
         work(app, command, argument)
-    elif command in {"/sessions", "/jobs", "/logs", "/save", "/status", "/stats", "/skills", "/search", "/api", "/thinking"}:
+    elif command in {"/jobs", "/logs", "/save", "/status", "/stats", "/skills", "/search", "/api", "/thinking"}:
         inspect_session(app, command, argument)
     elif command in {"/permissions", "/approval"}:
         permissions(ui, argument)

@@ -111,7 +111,7 @@ curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install
 - 默认信任当前运行，可用 `--ask` 逐次确认或 `--read-only` 只读分析；确认模式下可记住本会话的完整命令，Ctrl+C 中断后继续输入。
 - 统一 256k token 估算窗口，大工具结果按需分页；自动压缩较早上下文，保留完整档案。
 - 首次对话后增量保存，恢复不重放历史命令。`miniagent --manager` 管理会话，同一 ID 支持多端查看、单端控制。
-- [SSH 增强终端](docs/terminal.md#ssh-保活和空闲退出)默认每 15 秒检测终端往返，任务完成后空闲 30 分钟保存退出。
+- [SSH 增强终端](docs/terminal.md#ssh-保活和空闲退出)默认每 15 秒检测终端往返，本机和 SSH 保持连接时均不会因空闲退出，默认断连等待 30 分钟后保存退出。
 - 工具默认显示带颜色的摘要；Ctrl+T 切换完整参数、输出和 diff，执行中也可切换。
 - 统一终端界面保留底部输入框；PgUp/PgDn 直接翻阅记录，输入光标和草稿保持不变，Ctrl+End 跟随最新输出。
 - 输入 `/` 弹出中文提示与补全；`/clear`、`/resume`、`/status`、`/model`、`/permissions` 对齐常用 Codex 操作。

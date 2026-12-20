@@ -2,7 +2,8 @@
 
 from dataclasses import replace
 
-from .config import PROVIDERS, load_api_key, save_api_key, key_path
+from .input import MenuBack
+from .config import _clean_key, PROVIDERS, load_api_key, save_api_key, key_path
 
 
 class DisconnectedClient:
@@ -16,10 +17,19 @@ class DisconnectedClient:
         raise ValueError("Configure credentials in /settings before listing models")
 
 
-def select_source(ui, preferences, current, argument=""):
-    provider = argument or ui.choose("选择模型来源", [
-        ("deepseek", "DeepSeek API"), ("openai", "OpenAI 兼容 API（GPT、Claude、Gemini 等）"),
-    ], default=current.provider)
+def select_source(ui, preferences, current, argument="", *, back=False):
+    default = current.provider
+    while True:
+        provider = argument or ui.choose("选择模型来源", [
+            ("deepseek", "DeepSeek API"), ("openai", "OpenAI 兼容 API（GPT、Claude、Gemini 等）"),
+        ], default=default, back=back)
+        try:
+            return _source_config(ui, preferences, current, provider, not argument)
+        except MenuBack:
+            default = provider
+
+
+def _source_config(ui, preferences, current, provider, back):
     if not provider:
         return None
     if provider not in PROVIDERS:
@@ -27,24 +37,35 @@ def select_source(ui, preferences, current, argument=""):
     saved = preferences.config(provider=provider, timeout=current.timeout)
     if provider == "openai" and ui.tty:
         default_url = PROVIDERS['openai'][0]
-        url = ui.ask(f"OpenAI 兼容 API 地址（留空保留 {saved.base_url}；输入 default 恢复内置默认 {default_url}）") or saved.base_url
+        url = ui.ask(f"OpenAI 兼容 API 地址（留空保留 {saved.base_url}；输入 default 恢复内置默认 {default_url}）", back=back) or saved.base_url
         if url.strip().lower() == 'default':
             url = default_url
         return replace(saved, base_url=url, api_mode="auto") if url != saved.base_url else saved
     return saved
 
 
+KEY_OPTIONS = [("save", "保存到用户目录，下次自动使用"), ("memory", "仅本次运行使用")]
+
+
+def edit_key(ui, redact, label="API key", *, memory_first=False):
+    while True:
+        key = _clean_key(ui.ask(f"{label} (hidden)", secret=True, back=True))
+        redact.add(key)
+        try:
+            options = KEY_OPTIONS[::-1] if memory_first else KEY_OPTIONS
+            choice = ui.choose(f"保存 {label}", options, back=True)
+            return key, choice == "save"
+        except MenuBack:
+            continue
+
+
 def credentials(ui, config, workspace, redact, *, edit=False):
     if edit:
-        key = ui.ask("API key (hidden)", secret=True)
-        from .config import _clean_key
-        key = _clean_key(key)
+        key, save = edit_key(ui, redact)
     else:
         key = load_api_key(config, workspace, prompt=lambda label: ui.ask(label, secret=True))
-    redact.add(key)
-    if edit or not key_path(config).exists():
-        choice = ui.choose("保存 API key", [("save", "保存到用户目录，下次自动使用"),
-                                               ("memory", "仅本次运行使用")])
-        if choice == "save":
-            save_api_key(config, key)
+        redact.add(key)
+        save = not key_path(config).exists() and ui.choose("保存 API key", KEY_OPTIONS) == "save"
+    if save:
+        save_api_key(config, key)
     return key

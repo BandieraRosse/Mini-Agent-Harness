@@ -24,6 +24,33 @@ class SettingsTests(unittest.TestCase):
         patched.start()
         self.addCleanup(patched.stop)
 
+    def test_back_from_key_save_and_input_leaves_settings_unchanged(self):
+        from miniagent.commands import settings
+        from miniagent.input import MenuBack
+
+        app = Mock(config=Config(), exa_key="existing")
+        app.ui.choose.side_effect = ["exa", MenuBack(), None]
+        app.ui.ask.side_effect = ["discarded", MenuBack()]
+        settings(app, "/settings", "")
+        self.assertEqual(app.exa_key, "existing")
+        self.assertEqual(app.ui.ask.call_count, 2)
+        self.assertEqual(app.ui.choose.call_args.kwargs["default"], "exa")
+        self.assertFalse((self.root / "profile/keys/exa.key").exists())
+
+    def test_back_from_url_and_terminal_value_preserves_preferences(self):
+        from miniagent.commands import settings
+        from miniagent.input import MenuBack
+
+        app = Mock(config=Config(), preferences=Preferences())
+        app.ui.choose.side_effect = ["provider", "openai", MenuBack(), "terminal",
+                                     "heartbeat", MenuBack(), None]
+        app.ui.ask.side_effect = [MenuBack(), MenuBack()]
+        settings(app, "/settings", "")
+        self.assertEqual([call.kwargs.get("default") for call in app.ui.choose.call_args_list],
+                         [None, "deepseek", "openai", "provider", None, "heartbeat", "terminal"])
+        app.new_session.assert_not_called()
+        self.assertFalse(app.preferences.path.exists())
+
     def test_cancel_source_and_invalid_endpoint_leave_preferences_unchanged(self):
         preferences = Preferences()
         preferences.save(Config())
@@ -43,7 +70,7 @@ class SettingsTests(unittest.TestCase):
         ui.choose.return_value = "memory"
         ui.ask.return_value = "private-key"
         key = credentials(ui, config, self.root, redact, edit=True)
-        ui.ask.assert_called_once_with('API key (hidden)', secret=True)
+        ui.ask.assert_called_once_with('API key (hidden)', secret=True, back=True)
         self.assertEqual(key, "private-key")
         self.assertFalse(key_path(config).exists())
         self.assertEqual(redact(key), "[REDACTED]")

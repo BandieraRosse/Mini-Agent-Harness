@@ -5,6 +5,8 @@ from time import monotonic
 
 from .locks import LockBusyError, acquire_lock
 from .lifecycle import log_event
+from .input import MenuBack
+from .session_title import TitleRequest
 from .sessions import Session, journal_path, read_checkpoint
 from .storage import checked, workspaces
 
@@ -22,6 +24,7 @@ def signature(path):
 class SessionManager:
     def __init__(self, app):
         self.app = app
+        self.title_request = None
         self.last = None
         self.next_poll = 0
         self.unchanged = 0
@@ -31,7 +34,37 @@ class SessionManager:
     def session(self):
         return self.app.session
 
+    def update_title(self, first_prompt):
+        if first_prompt is None:
+            self.apply_title()
+            return
+        self.app.update_header()
+        if self.app.args.no_auto_title or not first_prompt.strip():
+            return
+        try:
+            request = TitleRequest(self.app, first_prompt)
+            request.thread.start()
+            self.title_request = request
+        except (RuntimeError, ValueError, OSError):
+            pass
+
+    def cancel_title(self):
+        if self.title_request:
+            self.title_request.client.cancel()
+            self.title_request = None
+
+    def apply_title(self):
+        request = self.title_request
+        if request and not request.thread.is_alive():
+            self.title_request = None
+            try:
+                if request.apply(self.session):
+                    self.app.update_header()
+            except (OSError, ValueError):
+                self.app.ui.notice("会话标题暂未保存。")
+
     def sync(self):
+        self.apply_title()
         session = self.session
         if not session.viewer or monotonic() < self.next_poll:
             return False
@@ -100,11 +133,15 @@ class SessionManager:
             if not session.messages:
                 raise ValueError("尚无对话。")
             if "title" in fields:
+                fields["title_source"] = "manual"
                 fields["title"] = self.app.redact(" ".join(fields["title"].split()))[:90]
                 if not fields["title"]:
                     raise ValueError("请输入会话标题。")
             session.data.update(fields)
             session.save()
+        if "title" in fields and session is self.session:
+            self.cancel_title()
+            self.app.update_header()
         self.app.ui.notice("会话信息已更新。")
 
     def delete(self, identifier, *, empty_only=False):
@@ -189,18 +226,26 @@ class SessionManager:
                 continue
         ui.notice(f"已删除 {count} 个空会话。")
 
-    def actions(self, row):
+    def actions(self, row, *, back=False):
+        while True:
+            action = self.app.ui.choose(
+                f"{row['model']} · {row['count']} 条 · {row['tokens']} tokens · {row['id']} · {row['title']}", [
+                    ("resume", "恢复"), ("view", "只读查看"), ("name", "重命名"),
+                    ("archive", "取消归档" if row["archived"] else "归档"), ("delete", "删除")], back=back)
+            try:
+                return self._act(row, action)
+            except MenuBack:
+                continue
+
+    def _act(self, row, action):
         ui, identifier = self.app.ui, row["id"]
-        action = ui.choose(f"{row['model']} · {row['count']} 条 · {row['tokens']} tokens", [
-            ("resume", "恢复"), ("view", "只读查看"), ("name", "重命名"),
-            ("archive", "取消归档" if row["archived"] else "归档"), ("delete", "删除")])
         if action in ("resume", "view"):
             self.app.load(identifier, view=action == "view")
         elif action == "name":
-            self.change(identifier, title=ui.ask("新标题"))
+            self.change(identifier, title=ui.ask("新标题", back=True))
         elif action == "archive":
             self.change(identifier, archived=not row["archived"])
         elif action == "delete" and ui.choose(f"永久删除 {identifier} 及附件？",
-                                               [("no", "取消"), ("yes", "删除")]) == "yes":
+                                               [("no", "取消"), ("yes", "删除")], back=True) == "yes":
             self.delete(identifier)
             ui.notice("已删除会话。")

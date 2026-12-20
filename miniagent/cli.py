@@ -19,7 +19,7 @@ from .processes import ProcessManager
 from .security import Redactor
 from .sessions import Session, now
 from .session_manager import SessionManager
-from .lifecycle import IdleTimeout, TerminalPolicy, log_event, ssh_terminal
+from .lifecycle import IdleTimeout, TerminalPolicy, log_event
 from .skills import SkillLibrary
 from .tools import ToolRegistry
 from .ui import Terminal, TurnPaused
@@ -41,8 +41,9 @@ def nonnegative(value):
 
 
 def _terminal_options(result):
+    result.add_argument("--no-auto-title", action="store_true", help="Use the first message as title without an extra model request")
     result.add_argument("--manager", action="store_true", help="Open session manager")
-    result.add_argument("--idle-timeout", type=nonnegative, metavar="MIN", help="Idle exit (SSH default 30, 0 disables)")
+    result.add_argument("--idle-timeout", type=nonnegative, metavar="MIN", help="Exit after terminal detachment (default 30 minutes, 0 disables)")
     result.add_argument("--heartbeat", type=nonnegative, metavar="SEC", help="SSH terminal round trip (default 15, 0 disables)")
     result.add_argument("--disconnect", choices=("save", "background", "exit"))
     result.add_argument("task", nargs="?", help="Run one task and exit")
@@ -202,6 +203,7 @@ class Application:
                 self.ui.close()
 
     def close_session(self):
+        self.manager.cancel_title()
         session = self.session
         try:
             session.flush()
@@ -278,7 +280,7 @@ class Application:
         if not self.ui.editor or args.prompt or args.task or not sys.stdout.isatty():
             return
         settings = self.preferences.data.get("terminal", {})
-        minutes = settings.get("idle_timeout", 30 if ssh_terminal() else 0)
+        minutes = settings.get("idle_timeout", 30)
         interval = settings.get("heartbeat", 15)
         self.policy = self.ui.policy = TerminalPolicy(
             self, minutes if args.idle_timeout is None else args.idle_timeout,
@@ -294,9 +296,9 @@ class Application:
                     session.data["draft"] = self.redact(draft)
                 session.data.update(closed_at=now(), exit_reason="idle_exit")
                 session.save(preserve_time=True)
-                self.ui.notice(f"空闲超时，已保存。恢复：miniagent --resume {session.data['id']}")
+                self.ui.notice(f"终端断连超时，已保存。恢复：miniagent --resume {session.data['id']}")
             else:
-                self.ui.notice("空闲超时，退出终端。")
+                self.ui.notice("终端断连超时，退出终端。")
             self.exit_reason = "idle_exit"
             return True
         except (OSError, ValueError) as error:
@@ -337,6 +339,8 @@ class Application:
             model += " · " + self.config.reasoning_effort
         if self.session.viewer:
             model = str(self.session.data.get("model")) + " · 只读查看 /takeover"
+        if self.ui.editor and self.session.data.get("title"):
+            model += " · " + self.session.data["title"]
         self.ui.set_header(self.workspace, self.config.provider, model, save=not self.args.no_save)
 
     def initialize(self, interactive, *, saved_only=False):
@@ -374,6 +378,8 @@ class Application:
             self.processes.close()
             ui.approval_rules.clear()
         ui.sync_viewer = self.manager.sync
+        if ui.editor and self.session.enabled and not (args.prompt or args.task):
+            self.session.on_message = self.manager.update_title
         ui.thinking_display = self.config.thinking_display
         self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key, self.exa_key))
         tools = ToolRegistry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
@@ -426,6 +432,7 @@ class Application:
         if view and not initial and any(not j["complete"] for j in self.processes.list_jobs()):
             raise ValueError("请先完成或停止当前后台进程。")
         self.session.load(name, save_current=not initial, view=view, follow_busy=not takeover)
+        self.manager.cancel_title()
         self.manager.last, self.manager.next_poll = None, 0
         self.ui.draft = ""
         if self.session.viewer:
@@ -459,6 +466,7 @@ class Application:
         self.ui.notice(f"已恢复 {self.session.data['id']}；{note}")
 
     def new_session(self, *, provider=None, clear=False):
+        self.manager.cancel_title()
         self.session.flush()
         self.session.close()
         self.ui.draft = ""
@@ -500,7 +508,7 @@ class Application:
     def refresh_models(self):
         config, ui = self.config, self.ui
         try:
-            self.connect(saved_only=config.provider == "openai")
+            self.connect(saved_only=True)
             if self.connected:
                 client = self.agent.client
                 available = ui.run_action(client.list_models, client=client)
@@ -508,13 +516,13 @@ class Application:
         except (APIError, ValueError, OSError) as error:
             ui.notice(f"未能获取模型列表：{error}；可手动输入模型名称。")
 
-    def change_model(self, model, *, announce=True):
+    def change_model(self, model, *, announce=True, back=False):
         model, _, effort = model.partition(" ")
         interactive = not model
         if interactive:
             self.refresh_models()
             picked = pick_model(self.ui, self.config, self.known_models,
-                                lambda name: self.model_config(name).reasoning_effort)
+                                lambda name: self.model_config(name).reasoning_effort, back=back)
             if not picked:
                 return
             model, effort = picked
@@ -571,6 +579,7 @@ class Application:
                   else "当前工作已中断；可以继续输入。")
 
     def handle_input(self, prompt):
+        self.manager.apply_title()
         if not prompt:
             return False
         if prompt.strip() == "继续" and self.agent.can_continue:

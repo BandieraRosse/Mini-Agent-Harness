@@ -34,6 +34,7 @@ COMMANDS = (
     Command("status", "查看模型、权限和会话状态"),
     Command("model", "选择模型与思考档位", "[名称 [档位]]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
+    Command("session", "搜索并切换当前项目会话", "[关键词]"),
     Command("manager", "搜索、查看、归档或清理会话", "[关键词]"),
     Command("view", "只读查看会话", "[ID|latest]"),
     Command("takeover", "获取已释放的会话控制权"),
@@ -62,7 +63,7 @@ COMMANDS = (
     Command("logs", "查看最近 10 条压缩诊断"),
     Command("workspaces", "查看工作目录与会话数量"),
     Command("quit", "保存会话并退出", aliases=("exit",)),
-    Command("sessions", "列出已保存的会话", hidden=True),
+    Command("sessions", "搜索并切换当前项目会话", hidden=True),
     Command("save", "保存当前会话", hidden=True),
     Command("paste", "普通输入模式下输入多行文本", hidden=True),
 )
@@ -122,6 +123,10 @@ class ActionEvent(threading.Event):
         else:
             for identifier in self.job_ids:
                 manager.cancel(identifier, observe=False)
+
+
+class MenuBack(Exception):
+    """Escape in a nested terminal prompt returns to its parent."""
 
 
 class TurnPaused(KeyboardInterrupt):
@@ -186,6 +191,16 @@ class TaskMenu:
                 ui.exit_requested = value == "exit"
                 ui._cancel()
             ui._changed()
+
+
+def menu_hint(request, choosing):
+    if request and request.get("picker"):
+        return ' 输入搜索 · ↑↓ 选择 · Enter 打开 · → 更多操作 · Ctrl+U 清空 · Esc 取消'
+    back = (request or {}).get('back')
+    if choosing:
+        return ' ↑↓ 选择 · PgUp/PgDn 翻页 · 滚轮滚动 · Enter 确认 · Esc ' + ('返回上一级' if back else '取消')
+    if back:
+        return ' Enter 确认 · Esc 返回上一级'
 
 
 def cancel_hint(terminal, buffer):

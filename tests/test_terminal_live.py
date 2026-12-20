@@ -2,6 +2,8 @@
 import contextlib
 import importlib.util
 import io
+import os
+import time
 import tempfile
 import threading
 import unittest
@@ -166,28 +168,29 @@ class LiveTerminalTests(unittest.TestCase):
     def wait(self, event):
         self.assertTrue(event.wait(3), "expected terminal state was not reached")
 
-    def test_cpr_reply_is_consumed_without_resetting_idle_or_editing_draft(self):
-        from miniagent.lifecycle import TerminalPolicy, IdleTimeout
-        with self.terminal() as env, patch("miniagent.lifecycle.ssh_terminal", return_value=True):
+    def test_cpr_reply_keeps_session_open_without_editing_draft(self):
+        from miniagent.lifecycle import TerminalPolicy
+        with self.terminal() as env, patch.dict(os.environ, {"SSH_TTY": "test"}), \
+                patch("miniagent.lifecycle.foreground_terminal", return_value=True):
             policy = env.ui.policy = TerminalPolicy(SimpleNamespace(processes=None), 1, 15, "save")
-            policy.timeout = .65
+            policy.timeout = .4
             policy.heartbeat.next = 0
             output = env.ui.editor.app.output
             env.ui.draft = "unsent"
             env.ui.set_header(Path.cwd(), "deepseek", "model", save=True)
-            baseline = []
             def probe():
-                baseline.append(policy.start)
                 env.pipe.send_text("\x1b[4;20R")
+            def submit():
+                time.sleep(.8)
+                env.pipe.send_text("\r")
             from unittest.mock import PropertyMock
             with patch.object(type(output), "responds_to_cpr", new_callable=PropertyMock, return_value=True), \
                     patch.object(output, "ask_for_cpr", side_effect=probe) as send:
-                with self.assertRaises(IdleTimeout) as exc:
-                    env.ui.read()
+                env.send(submit)
+                self.assertEqual(env.ui.read(), "unsent")
                 send.assert_called_once()
-            self.assertEqual(exc.exception.draft, "unsent")
             self.assertTrue(policy.heartbeat.confirmed)
-            self.assertEqual(baseline, [policy.start])
+            self.assertFalse(policy.expired)
 
     def test_click_fold_and_collapse_without_losing_draft(self):
         with self.terminal() as env:
@@ -1030,6 +1033,96 @@ class LiveTerminalTests(unittest.TestCase):
                 env.send(keys)
                 self.assertEqual(env.ui.read(), 'next')
                 self.assertFalse(env.ui._busy)
+
+    def test_settings_escape_returns_to_model_then_settings_with_selection(self):
+        from miniagent import commands
+        from miniagent.config import Config
+        from miniagent.model_menu import model_menu, pick_model
+
+        with self.terminal() as env:
+            config = Config()
+            menu = model_menu(config, [config.model, "other-model"])
+            def switch(name, *, back):
+                self.assertIsNone(pick_model(env.ui, config, menu, lambda _: "auto", back=back))
+
+            app = SimpleNamespace(ui=env.ui, config=config, preferences=None, change_model=switch)
+            steps = iter([("设置", 0, "\x1b[B\r"), ("模型", 0, "\x1b[B\r"),
+                          ("思考档位", 0, "\x1b"), ("模型", 1, "\x1b"), ("设置", 1, "\x1b")])
+            seen = []
+            def rendered(sender, text):
+                request = env.ui._request
+                if not request or (seen and seen[-1] is request):
+                    return
+                sender.ttimeoutlen = sender.timeoutlen = 0.05
+                seen.append(request)
+                label, index, keys = next(steps)
+                self.assertTrue(request["label"].startswith(label))
+                self.assertEqual(request["index"], index)
+                env.pipe.send_text(keys)
+
+            self.observe(env.ui, rendered)
+            commands.settings(app, "/settings", "")
+            self.assertEqual(len(seen), 5)
+
+    def test_full_input_frame_gray_and_escape_from_secret_returns(self):
+        from miniagent.input import MenuBack
+
+        with self.terminal() as env:
+            env.ui.color = True
+            colors = set()
+            def rendered(app, text):
+                screen = app.renderer.last_rendered_screen
+                if not env.ui._request or colors:
+                    return
+                y = screen.cursor_positions[app.composer_window].y
+                for row in range(y - 1, y + 2):
+                    for col in range(app.output.get_size().columns):
+                        cell = screen.data_buffer[row][col]
+                        colors.add(app.style.get_attrs_for_style_str(cell.style).bgcolor)
+                app.ttimeoutlen = app.timeoutlen = 0.05
+                env.pipe.send_text("discarded\x1b")
+
+            self.observe(env.ui, rendered)
+            with self.assertRaises(MenuBack):
+                env.ui.ask("API key", secret=True, back=True)
+            self.assertEqual(colors, {"34373d"})
+            self.assertEqual(env.ui._input_buffer.text, "")
+
+    def test_session_picker_types_filters_and_returns_from_details(self):
+        from unittest.mock import Mock
+        from miniagent.session_manager import SessionManager
+        from miniagent.session_picker import SessionPicker
+
+        with self.terminal() as env:
+            session = Mock(data={"id": "current"}, viewer=False)
+            session.list_saved.return_value = [
+                dict(id=name, title=name, search=body, updated_at="", model="model",
+                     count=1, tokens=4, archived=False)
+                for name, body in [("a", "alpha"), ("b", "命中")]]
+            app = SimpleNamespace(ui=env.ui, session=session, load=Mock())
+            manager = SessionManager(app)
+            manager.state = lambda row: "已保存"
+            picker = SessionPicker(manager, "")
+            seen = []
+            def rendered(sender, text):
+                sender.ttimeoutlen = sender.timeoutlen = 0.05
+                request = env.ui._request
+                if not request or seen and request is seen[-1]:
+                    return
+                seen.append(request)
+                if len(seen) == 1:
+                    env.pipe.send_text("x\x7f命中\x1b[C")
+                elif len(seen) == 2:
+                    env.pipe.send_text("\x1b")
+                else:
+                    env.pipe.send_text("\r")
+
+            self.observe(env.ui, rendered)
+            picker.run()
+            self.assertEqual(picker.query, "命中")
+            self.assertEqual(len(seen), 3)
+            app.load.assert_called_once_with("b")
+            self.assertEqual(list(env.ui.editor.history.get_strings()), [])
 
     def test_picker_arrows_enter_and_escape(self):
         with self.terminal() as env:

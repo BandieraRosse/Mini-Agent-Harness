@@ -31,6 +31,72 @@ class SessionManagementTests(StorageCase):
         self.addCleanup(web.close)
         return web
 
+    def test_title_request_uses_redacted_excerpt_only_and_is_not_replayed(self):
+        app = self.browser().app
+        app.session.on_message = app.manager.update_title
+        app.redact.add("test-secret")
+        first = "修复 test-secret " + "x" * 2100
+        with patch("miniagent.session_title.ChatClient") as client:
+            client.return_value.complete.return_value = {
+                "choices": [{"message": {"content": "修复登录错误"}, "finish_reason": "stop"}]}
+            app.session.append(dict(role="user", content=first))
+            request = app.manager.title_request
+            request.thread.join(2)
+            self.assertTrue(app.session.data["title"].endswith("…"))
+            app.manager.sync()
+            app.session.append(dict(role="user", content="另外一条消息"))
+            app.load(app.session.data["id"])
+            self.assertEqual(app.session.data["title"], "修复登录错误")
+            self.assertEqual(len(app.session.messages), 2)
+            client.return_value.complete.assert_called_once()
+            args, kwargs = client.return_value.complete.call_args
+            self.assertIsNone(kwargs["tools"])
+            self.assertEqual(len(args[0]), 2)
+            self.assertEqual(args[0][-1]["content"], app.redact(first)[:2000])
+
+    def test_disabled_auto_title_keeps_local_name_without_call(self):
+        app = self.browser("--no-auto-title").app
+        app.session.on_message = app.manager.update_title
+        with patch("miniagent.session_title.ChatClient") as client:
+            app.session.append(dict(role="user", content="first\n task"))
+            app.session.append(dict(role="user", content="later"))
+            client.assert_not_called()
+        self.assertEqual(read_checkpoint(app.session.path)["title"], "first task")
+
+    def test_title_failure_manual_rename_and_switch_are_safe(self):
+        app = self.browser().app
+        app.session.on_message = app.manager.update_title
+        with patch("miniagent.session_title.ChatClient") as client:
+            client.return_value.complete.side_effect = TimeoutError()
+            app.session.append(dict(role="user", content="first task"))
+            request = app.manager.title_request
+            request.thread.join(2)
+            app.manager.sync()
+            self.assertEqual(app.session.data["title"], "first task")
+            request.result = "late answer"
+            commands.dispatch(app, "/rename first task")
+            self.assertFalse(request.apply(app.session))
+            self.assertEqual(app.session.data["title_source"], "manual")
+            app.new_session()
+            self.assertFalse(request.apply(app.session))
+            self.assertNotIn("title", app.session.data)
+
+    def test_session_picker_searches_body_and_follows_busy_owner(self):
+        self.owner.append(dict(role="user", content="title"))
+        self.owner.append(dict(role="assistant", content="Body keyword"))
+        app = self.browser().app
+        with patch.object(app.ui, "choose", return_value=self.identifier) as choose:
+            commands.dispatch(app, "/session KEYWORD")
+        options = choose.call_args.args[1]
+        self.assertEqual(options[0][0], self.identifier)
+        self.assertNotIn(self.identifier, options[0][1])
+        self.assertNotIn("keyword", options[0][1])
+        self.assertTrue(app.session.viewer)
+        for command in ("/sessions", "/resume"):
+            with patch.object(app.ui, "choose", return_value=None) as choose:
+                commands.dispatch(app, command)
+                choose.assert_called_once()
+
     def test_only_real_messages_create_files(self):
         for _ in range(100):
             session = Session(self.root, "deepseek", "model")
@@ -192,6 +258,7 @@ class SessionManagementTests(StorageCase):
         self.assertFalse(beat.pending)
         self.assertEqual(output.ask_for_cpr.call_count, 3)
 
+    @patch.object(TerminalPolicy, "connected", lambda *_: False)
     def test_idle_timing_ignores_running_work_and_resets_on_input(self):
         app = self.browser().app
         policy = TerminalPolicy(app, 30, 0, "save")
@@ -211,6 +278,7 @@ class SessionManagementTests(StorageCase):
         self.assertTrue(policy.countdown(ui, 10099))
         ui._request = None
 
+    @patch.object(TerminalPolicy, "connected", lambda *_: False)
     def test_approval_timeout_cancels_without_approving(self):
         app = self.browser().app
         policy = TerminalPolicy(app, 30, 0, "save")
