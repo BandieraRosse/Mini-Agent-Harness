@@ -16,12 +16,14 @@ TOKENS_PER_IMAGE = 4096
 def supported(config, mode):
     if mode != "auto":
         return mode == "on"
-    if config.provider == "deepseek":
-        return config.model == "deepseek-flash"
+    provider = getattr(config, "provider", None)
+    model = getattr(config, "model", "") or ""
+    if provider == "deepseek":
+        return model == "deepseek-flash"
     known = (*GPT_MODELS, *GEMINI_MODELS, CLIPROXY_SONNET_MODEL, CLIPROXY_OPUS_MODEL)
     prefixes = ("gpt-4o", "gpt-4.1", "gpt-5", "gpt-6", "gemini-4-", "gemini-helium",
                 "claude-opus-5-5", "claude-sonnet-5-5")
-    return config.model in known or config.model.startswith(prefixes)
+    return model in known or model.startswith(prefixes)
 
 
 def require_images(config, mode):
@@ -29,9 +31,10 @@ def require_images(config, mode):
         raise ValueError("当前模型未启用媒体输入。请切换模型，或确认接口支持后用 --vision on 启动。")
 
 
-def mime(data):
-    if not 0 < len(data) <= MAX_BYTES:
-        raise ValueError("媒体为空或超过 4 MiB。")
+def mime(data, *, max_bytes=MAX_BYTES):
+    if not 0 < len(data) <= max_bytes:
+        mb = max_bytes // (1024 * 1024)
+        raise ValueError(f"媒体为空或超过 {mb} MiB。")
     if data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR" and data[-8:-4] == b"IEND":
         return "image/png"
     if data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"):
@@ -109,14 +112,61 @@ def snapshot(session, config, images):
             raise ValueError("媒体包含已知密钥，请先移除。")
     refs = []
     for data in images:
-        digest = hashlib.sha256(data).hexdigest()
-        if session.enabled:
-            session._ensure_writer()
-            _save(_path(session, digest), data)
-        else:
-            session.image_memory[digest] = data
-        refs.append(digest)
+        refs.append(_store_bytes(session, data))
     return {"hashes": refs, "destination": _destination(config)}
+
+
+def _store_bytes(session, data):
+    digest = hashlib.sha256(data).hexdigest()
+    if session.enabled:
+        session._ensure_writer()
+        path = _path(session, digest)
+        if not path.exists():
+            _save(path, data)
+    else:
+        session.image_memory[digest] = data
+    return digest
+
+
+def snapshot_one(session, config, data, *, max_bytes=MAX_BYTES):
+    media_type = mime(data, max_bytes=max_bytes)
+    if not media_type.startswith("image/"):
+        raise ValueError("仅支持 PNG、JPEG 或 WebP 图片。")
+    if any(secret.encode() in data for secret in session.redact.secrets if len(secret) >= 8):
+        raise ValueError("媒体包含已知密钥，请先移除。")
+    digest = _store_bytes(session, data)
+    return {"hash": digest, "destination": _destination(config)}
+
+
+def validate_tool_image(ref):
+    if not isinstance(ref, dict):
+        raise ValueError("工具图片记录无效。")
+    for key in ("hash", "destination"):
+        value = ref.get(key)
+        if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+            raise ValueError("工具图片摘要无效。")
+    media_type = ref.get("mime")
+    if media_type is not None and (not isinstance(media_type, str) or not media_type.startswith("image/")):
+        raise ValueError("工具图片类型无效。")
+    detail = ref.get("detail")
+    if detail is not None and detail not in ("high", "original"):
+        raise ValueError("工具图片清晰度无效。")
+
+
+def load_digest(session, digest, config=None, destination=None, *, max_bytes=MAX_BYTES):
+    if config and destination not in _destinations(config):
+        raise ValueError("媒体所属接口已变化，请重新查看图片。")
+    data = session.image_memory.get(digest)
+    if data is None:
+        path = _path(session, digest)
+        if not path.is_file() or path.is_symlink():
+            raise ValueError("媒体归档缺失，请重新查看图片。")
+        with path.open("rb") as stream:
+            data = stream.read(max_bytes + 1)
+        mime(data, max_bytes=max_bytes)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("媒体归档已损坏，请重新查看图片。")
+    return data
 
 
 def validate_refs(refs):
@@ -154,15 +204,53 @@ def active_id(session):
     return (session.data.get("active_turn") or {}).get("image_id")
 
 
+def reserve_tool_images(session):
+    total = 0
+    active = session.active_messages() if hasattr(session, "active_messages") else session.messages
+    for item in active:
+        if item.get("role") == "tool" and isinstance(item.get("tool_image"), dict):
+            tokens = item["tool_image"].get("estimated_tokens", TOKENS_PER_IMAGE)
+            total += tokens if isinstance(tokens, int) and tokens > 0 else TOKENS_PER_IMAGE
+    return total
+
+
 def reserve(session):
+    total = reserve_tool_images(session)
     index = active_id(session)
     if index is None:
-        return 0
+        return total
     if type(index) is not int or not 1 <= index <= len(session.messages):
         raise ValueError("媒体消息编号无效。")
     refs = session.messages[index - 1].get("images")
     validate_refs(refs)
-    return len(refs["hashes"]) * TOKENS_PER_IMAGE
+    return total + len(refs["hashes"]) * TOKENS_PER_IMAGE
+
+
+def attach_tool_images(messages, session, config, mode, *, max_bytes=20 * 1024 * 1024):
+    active = session.active_messages() if hasattr(session, "active_messages") else session.messages
+    refs = {
+        item["tool_call_id"]: item["tool_image"]
+        for item in active
+        if item.get("role") == "tool" and isinstance(item.get("tool_image"), dict) and item.get("tool_call_id")
+    }
+    if not refs or not supported(config, mode):
+        return messages
+    result = None
+    for position, item in enumerate(messages):
+        if item.get("role") != "tool" or item.get("tool_call_id") not in refs:
+            continue
+        ref = refs[item["tool_call_id"]]
+        try:
+            validate_tool_image(ref)
+            data = load_digest(session, ref["hash"], config, ref["destination"], max_bytes=max_bytes)
+            media_type = mime(data, max_bytes=max_bytes)
+        except ValueError:
+            continue
+        url = f"data:{media_type};base64," + base64.b64encode(data).decode("ascii")
+        if result is None:
+            result = list(messages)
+        result[position] = {**item, "tool_image_url": url, "tool_image_detail": ref.get("detail", "high")}
+    return messages if result is None else result
 
 
 def attach(messages, session, config, mode):

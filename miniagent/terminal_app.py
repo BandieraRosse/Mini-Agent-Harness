@@ -30,6 +30,7 @@ from .compact_display import CompactMessage
 from .input import register_approval, TaskMenu, cancel_hint, register_completion_bindings, register_editing_bindings
 from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
                               draw_collapse_bar, fold_rows, follow_frame, highlight_range, wrap_transcript)
+from .transcript import format_duration
 
 
 __all__ = ["build_app", "ensure_app", "request_input"]
@@ -63,6 +64,25 @@ def _composer(terminal, buffer, editing, available, secret):
     composer = Window(control, height=Dimension(min=1, max=8), always_hide_cursor=~available,
                       dont_extend_height=True, wrap_lines=True, style='class:input')
     return control, composer
+
+
+def _timing_state(terminal):
+    started_at = terminal.request_started or terminal._action_started_at
+    step = None
+    if started_at is not None and terminal._busy and terminal._approval is None:
+        step = int(monotonic() - started_at)
+    task = terminal.task_elapsed_seconds()
+    task_int = int(task) if task is not None else None
+    return step, task_int
+
+
+def _timing_suffix(step, task):
+    parts = []
+    if step is not None and (task is None or task != step):
+        parts.append(f'{step}s')
+    if task is not None:
+        parts.append(f'任务累计 {format_duration(task)}')
+    return (' · ' + ' · '.join(parts)) if parts else ''
 
 
 def build_app(terminal, styles):
@@ -554,12 +574,7 @@ def build_app(terminal, styles):
                          dont_extend_height=True, wrap_lines=False, right_margins=[ScrollbarMargin()])
 
     rendered_seconds = None
-
-    def elapsed_seconds():
-        started_at = terminal.request_started or terminal._action_started_at
-        if started_at is None or not terminal._busy or terminal._approval is not None:
-            return None
-        return int(monotonic() - started_at)
+    rendered_task_seconds = None
 
     policy = terminal.policy
     if policy and policy.heartbeat.interval:
@@ -571,14 +586,15 @@ def build_app(terminal, styles):
         if policy:
             policy.tick(terminal, app, buffer, finish)
         terminal.refresh_jobs()
-        if rendered_seconds is not None:
-            seconds = elapsed_seconds()
-            if seconds is not None and seconds != rendered_seconds:
+        if rendered_seconds is not None or rendered_task_seconds is not None:
+            step, task = _timing_state(terminal)
+            if (step, task) != (rendered_seconds, rendered_task_seconds):
                 app.invalidate()
 
     def footer():
-        nonlocal rendered_seconds
+        nonlocal rendered_seconds, rendered_task_seconds
         rendered_seconds = None
+        rendered_task_seconds = None
         if policy and policy.warning:
             return policy.warning
         selected = selected_text()
@@ -600,9 +616,8 @@ def build_app(terminal, styles):
                 '正在执行工具' if tool else '正在请求模型')
         else:
             state = '等待输入'
-        rendered_seconds = elapsed_seconds()
-        if rendered_seconds is not None:
-            state += f' · {rendered_seconds}s'
+        rendered_seconds, rendered_task_seconds = _timing_state(terminal)
+        state += _timing_suffix(rendered_seconds, rendered_task_seconds)
         queued = f' · 已排队 {len(terminal._pending_inputs)} 条' if terminal._pending_inputs else ''
         if withdrawable():
             queued += ' · Shift+← 撤回'

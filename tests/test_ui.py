@@ -562,6 +562,28 @@ class UITests(unittest.TestCase):
             with self.assertRaises(EOFError):
                 terminal.read()
 
+    def test_task_timer_and_round_usage_display(self):
+        from miniagent.terminal_app import _timing_suffix
+        from miniagent.transcript import format_duration
+
+        self.assertEqual(format_duration(9), '9s')
+        self.assertEqual(format_duration(125), '2m05s')
+        self.assertEqual(format_duration(3665), '1h01m05s')
+        self.assertEqual(_timing_suffix(5, 5), ' · 任务累计 5s')
+        self.assertEqual(_timing_suffix(5, 65), ' · 5s · 任务累计 1m05s')
+        self.assertEqual(_timing_suffix(None, 70), ' · 任务累计 1m10s')
+
+        ui = Terminal(Redactor(), plain=True)
+        ui.set_task_timer(125.0, running=False)
+        self.assertIn('任务累计 2m05s', ui.statistics())
+        ui.usage({'prompt_tokens': 10, 'completion_tokens': 5}, round_number=4)
+        text = ''.join(t for _, t in ui.fragments())
+        self.assertIn('第 4 轮 · 本次请求用量', text)
+        ui.usage({'prompt_tokens': 10, 'completion_tokens': 5}, compact=True, round_number=4)
+        text = ''.join(t for _, t in ui.fragments())
+        self.assertIn('压缩请求用量', text)
+        self.assertNotIn('第 4 轮 · 压缩请求用量', text)
+
 
 if __name__ == "__main__":
     unittest.main()

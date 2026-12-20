@@ -14,6 +14,9 @@ from tests.storage_case import StorageCase
 class RegexSearchTests(StorageCase):
     def setUp(self):
         super().setUp()
+        rg_patch = patch("miniagent.tools.search.detect_rg", return_value=None)
+        rg_patch.start()
+        self.addCleanup(rg_patch.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()

@@ -1,0 +1,124 @@
+"""Tests for auto-detected ripgrep search, .gitignore filtering, and UI engine tags."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from miniagent.budget import model_observation
+from miniagent.presentation import ToolRecord, tool_fragments
+from miniagent.tools import ToolRegistry, rg_search
+from tests.storage_case import StorageCase
+
+
+class RgSearchTests(StorageCase):
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.cancel = threading.Event()
+        self.registry = ToolRegistry(
+            self.root, SimpleNamespace(cancel_event=self.cancel),
+            self.fail, lambda s: s.replace("SECRET", "[redacted]"), lambda: "read-only",
+        )
+        rg_search.reset_rg_cache()
+        self.addCleanup(rg_search.reset_rg_cache)
+
+    def write(self, path: str, content: str | bytes = ""):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            target.write_bytes(content)
+        else:
+            target.write_text(content, encoding="utf-8")
+        return target
+
+    def test_detect_rg_respects_override_and_codex_versions(self):
+        with mock.patch.dict(os.environ, {"MINIAGENT_RG_PATH": "off"}):
+            rg_search.reset_rg_cache()
+            self.assertIsNone(rg_search.detect_rg())
+        fake_home = self.root / "home"
+        exe = "rg.exe" if os.name == "nt" else "rg"
+        old_rg = fake_home / ".codex/packages/app-server-daemon/releases/0.178.0/codex-path" / exe
+        new_rg = fake_home / ".codex/packages/app-server-daemon/releases/0.179.0/codex-path" / exe
+        for item in (old_rg, new_rg):
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_bytes(b"stub")
+        candidates = rg_search._codex_rg_candidates(fake_home)
+        self.assertEqual(candidates[:2], [new_rg, old_rg])
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MINIAGENT_RG_PATH", None)
+            rg_search.reset_rg_cache()
+            with mock.patch.object(rg_search.shutil, "which", return_value=None), \
+                    mock.patch.object(rg_search, "_codex_rg_candidates", return_value=[new_rg, old_rg]), \
+                    mock.patch.object(rg_search, "_probe_rg", side_effect=lambda p: rg_search.RgInfo(p, True)):
+                info = rg_search.detect_rg()
+            self.assertIsNotNone(info)
+            self.assertEqual(info.path, str(new_rg))
+            self.assertTrue(info.pcre2)
+
+    def test_python_fallback_respects_gitignore_and_game_binary_suffixes(self):
+        self.write(".gitignore", "tmp/**\nbuild-windows/\n*.generated.inc\n!keep/ok.generated.inc\n")
+        self.write("tmp/deep/junk.c", "needle")
+        self.write("build-windows/out.txt", "needle")
+        self.write("src/auto.generated.inc", "needle")
+        self.write("keep/ok.generated.inc", "needle")
+        self.write("assets/hero.ttex", "needle")
+        self.write("assets/mesh.rmesh", "needle")
+        self.write("assets/model.glb", "needle")
+        self.write("assets/shader.spv", "needle")
+        self.write("src/game.c", "int needle = 1;\n")
+        with mock.patch("miniagent.tools.search.detect_rg", return_value=None):
+            found = self.registry.execute("find_files", {})
+            self.assertEqual(found["engine"], "py")
+            self.assertEqual(found["files"], [".gitignore", "keep/ok.generated.inc", "src/game.c"])
+            hits = self.registry.execute("search_text", {"query": "needle", "files_only": True})
+            self.assertEqual(hits["engine"], "py")
+            self.assertEqual(hits["files"], ["keep/ok.generated.inc", "src/game.c"])
+
+    def test_rg_backend_live_if_available(self):
+        info = rg_search.detect_rg()
+        if info is None:
+            self.skipTest("ripgrep is not installed on this machine")
+        self.write(".gitignore", "tmp/**\nbuild-windows/\n")
+        self.write("tmp/huge/skip.c", "needle")
+        self.write("build-windows/skip.c", "needle")
+        self.write("assets/hero.ttex", "needle")
+        self.write(".env", "needle SECRET")
+        self.write("src/a.c", "first\nneedle SECRET\nthird\n")
+        self.write("src/b.c", "def foo():\nneedle\n")
+        found = self.registry.execute("find_files", {"pattern": "*.c"})
+        self.assertEqual(found["engine"], "rg")
+        self.assertEqual(found["files"], ["src/a.c", "src/b.c"])
+        result = self.registry.execute("search_text", {"query": "needle", "context_lines": 1})
+        self.assertEqual(result["engine"], "rg")
+        self.assertEqual([(m["path"], m["line"]) for m in result["matches"]], [("src/a.c", 2), ("src/b.c", 2)])
+        self.assertEqual(result["matches"][0]["text"], "needle [redacted]")
+        self.assertEqual([c["line"] for c in result["matches"][0]["context"]], [1, 3])
+        # Lookahead regex works via PCRE2 or fallback.
+        regex_res = self.registry.execute("search_text", {"query": r"def\s+foo(?=\()", "regex": True})
+        self.assertTrue(regex_res["ok"])
+        self.assertEqual([m["path"] for m in regex_res["matches"]], ["src/b.c"])
+        # Invalid regex raises INVALID_REGEX.
+        bad = self.registry.execute("search_text", {"query": "[", "regex": True})
+        self.assertEqual(bad["error_code"], "INVALID_REGEX")
+
+    def test_presentation_and_budget_for_search_engine(self):
+        for engine, label in (("rg", "rg (ripgrep)"), ("py", "Python")):
+            record = ToolRecord("search_text", {"query": "needle"}, {"ok": True, "matches": [], "engine": engine})
+            summary = "".join(t for _, t in tool_fragments(record, False))
+            detail = "".join(t for _, t in tool_fragments(record, True))
+            self.assertIn(f"· {engine} · 0 matches returned", summary)
+            self.assertIn(label, detail)
+        msg = {"role": "tool", "tool_call_id": "1",
+               "content": json.dumps({"ok": True, "files": ["a.c"], "truncated": False, "engine": "rg"})}
+        projected = json.loads(model_observation(msg, "find_files")["content"])
+        self.assertNotIn("engine", projected)
+
+
+if __name__ == "__main__":
+    unittest.main()

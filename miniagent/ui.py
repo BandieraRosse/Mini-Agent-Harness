@@ -11,7 +11,7 @@ from . import __version__
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
 from .compact_display import restore_reports, count_line
 from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
-from .transcript import TextRecord, Transcript, search_records
+from .transcript import TextRecord, Transcript, format_duration, search_records, usage_label
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
 from .presentation import ToolRecord, terminal_text, tool_fragments
 from .security import StreamRedactor
@@ -171,6 +171,8 @@ class Terminal(Transcript):
             return f"{value:,}" + ('+未知' if missing else '')
 
         label = '自恢复起累计' if totals.get('partial_history') else '本会话累计'
+        if (elapsed := self.task_elapsed_seconds()) is not None:
+            context += f' · 任务累计 {format_duration(elapsed)}'
         lines = [context, f"{label} {total(totals)} · 输入 {count('prompt', totals)}"
                  f"（含缓存 {count('cached', totals)}）· 输出 {count('completion', totals)}"
                  f"（含推理 {count('reasoning', totals)}）"]
@@ -562,14 +564,14 @@ class Terminal(Transcript):
             if report.done:
                 self._write(report.fragments(self.detailed, 100))
 
-    def usage(self, usage, *, compact=False):
+    def usage(self, usage, *, compact=False, round_number=None):
         counts = usage_counts(usage)
         with self._lock:
             if self.usage_provider is None:
                 add_usage(self.local_usage, counts)
             note = ' · 未收到公开摘要' if counts['reasoning'] and not self._had_summary else ''
             self._had_summary = False
-            label = '压缩请求用量' if compact else '本次请求用量'
+            label = usage_label(counts, compact=compact, round_number=self.current_round if round_number is None else round_number)
             text = f'  {label} · {count_line(counts)}{note}\n\n'
             self._append(TextRecord(text, 'notice' if compact else 'usage'))
         if self.editor is None:
@@ -782,12 +784,13 @@ class Terminal(Transcript):
         self._restore_calls(message, records)
         if counts:
             note = ' · 未收到公开摘要' if counts['reasoning'] and not summary else ''
-            self.events.append(TextRecord(f'  本次请求用量 · {count_line(counts)}{note}\n\n', 'usage'))
+            self.events.append(TextRecord(f'  {usage_label(counts)} · {count_line(counts)}{note}\n\n', 'usage'))
 
     def restore(self, messages, session_data=None):
         self.clear_history()
         records = {}
         data = session_data or {}
+        self._restore_timer(data)
         reports = restore_reports(data, self._safe)
         usage = data.get("message_usage", {})
         for pos, message in enumerate(messages):

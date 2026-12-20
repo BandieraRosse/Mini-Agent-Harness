@@ -34,38 +34,45 @@ class TurnLifecycleTests(StorageCase):
     def agent(self, *responses, **kwargs):
         return Agent(ScriptedClient(responses), self.session, self.tools, [], self.ui, **kwargs)
 
-    def test_exploration_notice_once_after_eight_rounds_including_shell(self):
-        from miniagent.web import BrowserUI
-        self.ui = BrowserUI('trust')
+    def test_unlimited_default_rounds_and_no_exploration_interruption(self):
         (self.root / 'sample').write_text('test', encoding='utf-8')
-        reads = [completion(None, [call(str(i), '{"path":"sample"}', 'read_file')]) for i in range(9)]
-        reads[0] = completion(None, [call('a', '{"path":"sample"}', 'read_file'),
-                                     call('b', '{}', 'list_directory')])
-        reads[3] = completion(None, [call('shell', json.dumps({'command': python_command("print(42)")}), 'run_command')])
-        agent = self.agent(*reads, completion())
-        self.assertTrue(agent.run('inspect'))
-        requests = agent.client.requests
-        self.assertEqual(requests[7]['messages'][-1]['role'], 'tool')
-        reminder = requests[8]['messages'][-1]
-        self.assertIn('Review progress', reminder['content'])
-        self.assertNotIn('runtime_notice', reminder)
-        self.assertEqual(sum('runtime_notice' in m for m in self.session.messages), 1)
-        for restored in (False, True):
-            if restored:
-                self.ui.restore(self.session.messages)
-            text = ''.join(part for _, part in self.ui.fragments())
-            self.assertEqual(text.count('连续 8 轮'), 1)
-            self.assertEqual(text.count(reminder['content']), 1)
+        reads = [completion(None, [call(f'r{i}', '{"path":"sample"}', 'read_file')]) for i in range(45)]
+        agent = self.agent(*reads, completion('all clear'))
+        self.assertTrue(agent.run('deep inspection'))
+        self.assertEqual(len(agent.client.requests), 46)
+        self.assertFalse(any('runtime_notice' in m for m in self.session.messages))
+        self.assertEqual(self.session.data['active_turn']['rounds'], 46)
         self.assertEqual(validate_and_repair(self.session.messages), self.session.messages)
 
-    def test_exploration_resets_on_edit_and_skips_read_only_mode(self):
-        reads = [completion(None, [call(str(i), '{}', 'list_directory')]) for i in range(20)]
-        edit = completion(None, [call('write', '{"path":"sample","content":"ok"}', 'create_file')])
-        agent = self.agent(*reads[:7], edit, *reads[7:10], completion(), *reads[10:], completion())
-        self.assertTrue(agent.run('edit'))
-        self.tools.permission_mode = lambda: 'read-only'
-        self.assertTrue(agent.run('review'))
-        self.assertFalse(any('runtime_notice' in m for m in self.session.messages))
+    def test_round_numbers_increment_across_continue_without_reaching_model(self):
+        from miniagent.ui import Terminal
+        from miniagent.security import Redactor
+        self.ui = Terminal(Redactor(), plain=True)
+        (self.root / 'sample').write_text('test', encoding='utf-8')
+        r1 = completion(None, [call('c1', '{"path":"sample"}', 'read_file')])
+        r2 = completion(None, [call('c2', '{"path":"sample"}', 'read_file')])
+        r3 = completion('finished')
+        for resp in (r1, r2, r3):
+            resp['usage'] = {'prompt_tokens': 50, 'completion_tokens': 10}
+        agent = self.agent(r1, r2, r3, max_rounds=2)
+        self.assertFalse(agent.run('multi-step'))
+        self.assertEqual(self.session.data['active_turn']['rounds'], 2)
+        self.assertTrue(agent.run())
+        self.assertEqual(self.session.data['active_turn']['rounds'], 3)
+        shown = ''.join(part for _, part in self.ui.fragments())
+        self.assertIn('第 1 轮 · 本次请求用量', shown)
+        self.assertIn('第 2 轮 · 本次请求用量', shown)
+        self.assertIn('第 3 轮 · 本次请求用量', shown)
+        self.assertIn('任务累计', self.ui.statistics())
+        sent = json.dumps(agent.client.requests, ensure_ascii=False)
+        self.assertNotIn('第 1 轮', sent)
+        self.assertNotIn('第 2 轮', sent)
+        self.assertNotIn('第 3 轮', sent)
+        restored_ui = Terminal(Redactor(), plain=True)
+        restored_ui.restore(self.session.messages, self.session.data)
+        restored_text = ''.join(part for _, part in restored_ui.fragments())
+        self.assertIn('第 1 轮 · 本次请求用量', restored_text)
+        self.assertIn('第 3 轮 · 本次请求用量', restored_text)
 
     def test_repeat_statistics_only_count_matching_successful_observations(self):
         (self.root / "sample").write_text("hello", encoding="utf-8")

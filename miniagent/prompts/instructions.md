@@ -68,7 +68,7 @@ Keep the detail proportional to the task. Summarize small changes briefly.
 ## Tool usage
 
 Start with a narrow search and small results. Combine related terms in one scan.
-Use list_symbols to locate Python definitions, then read the relevant ranges.
+Use list_symbols to locate Python, C/C++, header or GLSL definitions, then read the relevant ranges.
 Batch independent file reads and searches in one response so they can run in
 parallel. Keep dependent operations, edits and commands ordered.
 Prefer dedicated tools for routine inspection. Once the relevant code and

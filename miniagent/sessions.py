@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import write_private
-from .images import validate_refs
+from .images import validate_refs, validate_tool_image
 from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .lifecycle import log_event
@@ -109,10 +109,12 @@ def read_journal(path, data):
 def _validate_message_usage(rows, messages):
     if not isinstance(rows, dict):
         raise ValueError("Invalid message usage")
+    required = {"prompt", "completion", "cached", "reasoning"}
+    allowed = required | {"round"}
     for key, row in rows.items():
         if (not re.fullmatch(r"0|[1-9][0-9]{0,8}", key) or int(key) >= len(messages)
                 or messages[int(key)]["role"] != "assistant" or not isinstance(row, dict)
-                or set(row) != {"prompt", "completion", "cached", "reasoning"}
+                or not (required <= set(row) <= allowed)
                 or any(v is not None and (type(v) is not int or v < 0) for v in row.values())):
             raise ValueError("Invalid message usage entry")
 
@@ -627,9 +629,13 @@ def _validate_totals(totals):
 
 def validate_attachments(messages):
     for message in messages:
-        if "input_images" in message:
+        if "input_images" in message or "tool_image_url" in message:
             raise ValueError("Wire-format images cannot be restored from history")
         if "images" in message:
             if message["role"] != "user":
                 raise ValueError("Images require a user message")
             validate_refs(message["images"])
+        if "tool_image" in message:
+            if message["role"] != "tool":
+                raise ValueError("Tool images require a tool message")
+            validate_tool_image(message["tool_image"])

@@ -1,0 +1,60 @@
+"""Parallel read-only tool call batching with cooperative cancellation."""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from ..tool_errors import tool_failure
+
+
+def execute_tool_call(tools, call):
+    function = call.get("function", {})
+    try:
+        arguments = json.loads(function.get("arguments", ""))
+        if not isinstance(arguments, dict):
+            raise ValueError("Tool arguments must be a JSON object")
+        return tools.execute(function.get("name", "unknown"), arguments)
+    except (ValueError, TypeError) as error:
+        return tool_failure("INVALID_ARGUMENT", str(error))
+
+
+def timed_execute(tools, call):
+    started = time.monotonic()
+    result = execute_tool_call(tools, call)
+    return result, round(time.monotonic() - started, 2)
+
+
+def execute_calls(tools, calls, runner=None):
+    run = runner or (lambda call: timed_execute(tools, call))
+    safe = getattr(tools, "parallel_safe", ())
+    index = 0
+    while index < len(calls):
+        end = index + 1
+        if calls[index]["function"]["name"] in safe:
+            while end < len(calls) and calls[end]["function"]["name"] in safe:
+                end += 1
+        batch = calls[index:end]
+        if len(batch) == 1:
+            yield batch[0], None
+        else:
+            executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="miniagent-read")
+            futures = [executor.submit(run, call) for call in batch]
+            manager = tools.process_manager
+            old_event = getattr(manager, "cancel_event", None)
+            try:
+                for call, future in zip(batch, futures):
+                    yield call, future
+            finally:
+                # Stop pending scans before the next user turn; workers never mutate history.
+                if not all(future.done() for future in futures):
+                    if old_event is None:
+                        manager.cancel_event = threading.Event()
+                    manager.cancel_event.set()
+                    for future in futures:
+                        future.cancel()
+                executor.shutdown(wait=True, cancel_futures=True)
+                if old_event is None:
+                    manager.cancel_event = None
+        index = end

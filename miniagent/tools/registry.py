@@ -18,6 +18,7 @@ from .search import SearchTools
 from .shell import ShellTools
 from .web import WebTools
 from .corpus import CorpusTools, READ
+from .vision import VisionTools
 
 
 def _schema(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -98,8 +99,12 @@ SCHEMAS = [
              "offset": {"type": "integer", "minimum": 1, "description": "First line, default 1"},
              "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
              "column": {"type": "integer", "minimum": 0, "description": "Character offset within first line; default 0"}}, ["path"]),
-    _schema("list_symbols", "List Python classes and function definitions with line ranges. Use read_file for source.",
-            {"path": _string("Python .py or .pyi file"),
+    _schema("view_image", "View a local workspace PNG, JPEG or WebP image when visual inspection is needed.",
+            {"path": _string("Workspace-relative image path"),
+             "detail": {"type": "string", "enum": ["high", "original"],
+                        "description": "Image detail level. Defaults to high; use original for exact fine detail."}}, ["path"]),
+    _schema("list_symbols", "List Python/C/C++/GLSL symbols with line ranges. Use read_file for source.",
+            {"path": _string("Python, C/C++, .h/.inc or GLSL file"),
              "offset": {"type": "integer", "minimum": 0},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, ["path"]),
     _schema("create_file", "Create new UTF-8 file and parents, including outside workspace (absolute, ~/ or ..). No overwrite.",
@@ -131,8 +136,8 @@ SCHEMAS = [
 ]
 
 
-class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools):
-    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "list_symbols", "read_tool_result", "read_history", "read_skill"} | READ)
+class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, VisionTools):
+    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "list_symbols", "read_tool_result", "read_history", "read_skill"} | READ)
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
         self.skills = skills
@@ -151,6 +156,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools):
             return False
         if name == "search_corpus":
             return True
+        if name == "view_image":
+            return self.vision_enabled
         if name in ("web_search", "web_fetch"):
             return self.search_enabled
         return self.permission_mode() != "read-only" or name in self.parallel_safe | {"poll_command"}

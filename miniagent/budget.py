@@ -92,6 +92,7 @@ def model_observation(message, name):
                 result.pop("next_column", None)
         if not result.get("truncated"):
             result.pop("next_offset", None)
+        result.pop("engine", None)
         for key in ("scan_truncated", "skipped_files", "skipped_directories"):
             if not result.get(key):
                 result.pop(key, None)
@@ -246,7 +247,8 @@ def model_history(messages, preview_count=0, limit=None):
             yield {k: v for k, v in item.items() if k not in private}
         else:
             name = names.get(item["tool_call_id"])
-            projected = model_observation(item, name)
+            stripped = {k: v for k, v in item.items() if k not in {"tool_image", "tool_image_url", "tool_image_detail"}}
+            projected = model_observation(stripped, name)
             cap = limit
             if index < preview_count:
                 old_limit = 600 if name == "poll_command" else 2000

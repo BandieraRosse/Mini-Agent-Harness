@@ -1,10 +1,9 @@
 """The agent loop: checkpoint -> request -> checkpoint calls -> execute -> observe."""
 
+import itertools
 import json
-import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 from . import images
 from .sessions import now
@@ -16,23 +15,22 @@ from .user_history import UserHistory
 from .api import APIError
 from .transport import OutputLimitError
 from .config import DEFAULT_OUTPUT_TOKENS
-from .tool_errors import tool_failure
+from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute
 from .messages import unapplied_marker
 from .reply import ReplyDisplay, discard_reply, validate_reply
 from .budget import CONTEXT_TOKENS, PromptCalibration, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
-from .prompts import instruction, runtime_notice
+from .prompts import instruction
 
 
 # A well-behaved turn continues with tool calls or a final answer; stop instead of
 # re-asking a model that keeps resending commentary text.
 COMMENTARY_LIMIT = 3
-EXPLORATION_LIMIT = 8
 INTERACTIVE_WAIT_MS = 30_000
 RESUMABLE = {'interrupted', 'limit', 'waiting_jobs', 'awaiting_model', 'stalled'}
 
 
 class Agent:
-    def __init__(self, client, session, tools, fixed, ui, max_rounds=40, context_chars=None,
+    def __init__(self, client, session, tools, fixed, ui, max_rounds=None, context_chars=None,
                  context_tokens=CONTEXT_TOKENS, *, phase_diagnostics=False):
         self.client, self.session, self.tools = client, session, tools
         self.fixed, self.ui = fixed, ui
@@ -44,6 +42,11 @@ class Agent:
         self.vision = "auto"
         if hasattr(tools, "bind_session"):
             tools.bind_session(session)
+        self._sync_vision()
+
+    def _sync_vision(self):
+        if hasattr(self.tools, "bind_vision"):
+            self.tools.bind_vision(self.client.config, self.vision)
 
     @property
     def input_budget(self):
@@ -289,52 +292,13 @@ class Agent:
         return True
 
     def _execute(self, call):
-        function = call.get("function", {})
-        try:
-            arguments = json.loads(function.get("arguments", ""))
-            if not isinstance(arguments, dict):
-                raise ValueError("Tool arguments must be a JSON object")
-            return self.tools.execute(function.get("name", "unknown"), arguments)
-        except (ValueError, TypeError) as error:
-            return tool_failure("INVALID_ARGUMENT", str(error))
+        return execute_tool_call(self.tools, call)
 
     def _timed_execute(self, call):
-        started = time.monotonic()
-        result = self._execute(call)
-        return result, round(time.monotonic() - started, 2)
+        return timed_execute(self.tools, call)
 
     def execute_calls(self, calls):
-        safe = getattr(self.tools, "parallel_safe", ())
-        index = 0
-        while index < len(calls):
-            end = index + 1
-            if calls[index]["function"]["name"] in safe:
-                while end < len(calls) and calls[end]["function"]["name"] in safe:
-                    end += 1
-            batch = calls[index:end]
-            if len(batch) == 1:
-                yield batch[0], None
-            else:
-                executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="miniagent-read")
-                futures = [executor.submit(self._timed_execute, call) for call in batch]
-                manager = self.tools.process_manager
-                old_event = getattr(manager, "cancel_event", None)
-                try:
-                    for call, future in zip(batch, futures):
-                        yield call, future
-                finally:
-                    # If interrupted while consuming a batch, stop pending scans
-                    # before the next user turn can start; no worker writes history.
-                    if not all(future.done() for future in futures):
-                        if old_event is None:
-                            manager.cancel_event = threading.Event()
-                        manager.cancel_event.set()
-                        for future in futures:
-                            future.cancel()
-                    executor.shutdown(wait=True, cancel_futures=True)
-                    if old_event is None:
-                        manager.cancel_event = None
-            index = end
+        return _dispatch_tool_calls(self.tools, calls, runner=self._timed_execute)
 
     @property
     def can_continue(self):
@@ -356,7 +320,8 @@ class Agent:
             # Adopt processes started before the first turn (embedding API).
             jobs = [job['job_id'] for job in self.tools.completion_blockers()] if (
                 prior is None and not paused and hasattr(self.tools, 'completion_blockers')) else []
-            data.update(active_turn={'jobs': jobs, 'start': len(self.session.messages)},
+            data.update(active_turn={'jobs': jobs, 'start': len(self.session.messages),
+                                     'rounds': 0, 'elapsed_seconds': 0.0},
                         paused_turns=paused, status='running')
             if paused:
                 self.session.append({'role': 'user', 'content': 'MiniAgent runtime: Earlier work remains paused. '
@@ -367,6 +332,8 @@ class Agent:
                         paused_turns=paused[:-1], status=turn['status'])
         else:
             data['active_turn'] = prior or {'jobs': [], 'start': 0}
+        data['active_turn'].setdefault('rounds', 0)
+        data['active_turn'].setdefault('elapsed_seconds', 0.0)
 
     def _completion_blockers(self):
         manager = getattr(self.tools, 'process_manager', None)
@@ -423,6 +390,8 @@ class Agent:
             images.require_media(self.client.config, self.vision, attachments)
             refs = images.snapshot(self.session, self.client.config, attachments)
         started = time.monotonic()
+        self._turn_base_elapsed = 0.0
+        self._turn_started = started
         manager = self.tools.process_manager if interactive is not None else None
         if manager is not None:
             manager.turn_wait_ms = INTERACTIVE_WAIT_MS if interactive else None
@@ -435,10 +404,39 @@ class Agent:
                 manager.turn_wait_ms = None
                 manager.wait_for_tasks = False
                 manager.followup_pending = None
-            self.ui.work_summary(time.monotonic() - started)
+            total_elapsed = self._flush_turn_elapsed()
+            if hasattr(self.ui, "set_task_timer"):
+                self.ui.set_task_timer(total_elapsed, running=False)
+            self.ui.work_summary(total_elapsed)
+
+    def _flush_turn_elapsed(self):
+        total = round(self._turn_base_elapsed + max(0.0, time.monotonic() - self._turn_started), 3)
+        if isinstance(turn := self.session.data.get("active_turn"), dict):
+            turn["elapsed_seconds"] = total
+        return total
+
+    def _has_more_rounds(self, number):
+        return self.max_rounds is None or number < self.max_rounds
+
+    def _round_range(self):
+        return itertools.count(1) if self.max_rounds is None else range(1, self.max_rounds + 1)
+
+    def _record_reply(self, message, response, display, blockers, number):
+        turn = self.session.data["active_turn"]
+        round_no = int(turn.get("rounds") or 0) + 1
+        turn["rounds"] = round_no
+        self.ui.current_round = round_no
+        self.session.append(message, counts={**usage_counts(response.get("usage")), "round": round_no})
+        display.reconcile(message, admitted=not (message.get("completion_deferred")))
+        if message.get("tool_calls"):
+            return
+        self.ui.usage(response.get("usage") or {})
+        if self.phase_diagnostics and message.get("phase") is None:
+            diagnostic = {**response.get("phase_diagnostic", {}), "round": number,
+                          "stage": "reply", "phase": "missing", "deferred": bool(blockers)}
+            self.ui.notice("阶段诊断：" + json.dumps(diagnostic, sort_keys=True))
 
     def _append_user(self, prompt, refs=None):
-        self.session.data["active_turn"].pop("exploration_rounds", None)
         if refs:
             index = len(self.session.messages) + 1
             prompt += f"\n[附件 #{index} · {len(refs['hashes'])} 个]"
@@ -477,6 +475,7 @@ class Agent:
         return pending_jobs, followup
 
     def _request_reply(self, pending_jobs, number):
+        self._sync_vision()
         if images.reserve(self.session) >= self.input_budget:
             raise ValueError("请减少附件数量或增加上下文窗口。")
         self.compact()
@@ -488,6 +487,7 @@ class Agent:
         if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
+        request = images.attach_tool_images(request, self.session, self.client.config, self.vision)
         response = self.client.complete(request, self.tools.schemas, **callbacks)
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
@@ -502,22 +502,15 @@ class Agent:
             reply = next(model_history([message]))
             self.calibration.observe(messages, self.tools.schemas, self.client.config, response.get("usage"), reply)
             self.session.data["context_measurement"] = self.calibration.measurement
-        self.session.append(message, counts=usage_counts(response.get("usage")))
-        display.reconcile(message, admitted=not (final and blockers))
-        phase = message.get("phase")
-        if not calls:
-            self.ui.usage(response.get("usage") or {})
-            if self.phase_diagnostics and phase is None:
-                diagnostic = {**response.get("phase_diagnostic", {}), "round": number,
-                              "stage": "reply", "phase": "missing", "deferred": bool(blockers)}
-                self.ui.notice("阶段诊断：" + json.dumps(diagnostic, sort_keys=True))
+        self._record_reply(message, response, display, blockers, number)
         return message, calls, final, blockers, response.get("usage") or {}
 
     def _finish_or_continue(self, message, final, blockers, commentary_rounds, number):
         """Return True/False for a terminal state, None for another request."""
         if final and not blockers:
-            if number < self.max_rounds and self._append_pending_inputs():
+            if self._has_more_rounds(number) and self._append_pending_inputs():
                 return None
+            self._flush_turn_elapsed()
             self.session.data["status"] = "complete"
             self.session.save()
             return True
@@ -526,6 +519,7 @@ class Agent:
             continuation = "Final answer deferred. Required job results must be observed: " + json.dumps(blockers)
         else:
             if commentary_rounds >= COMMENTARY_LIMIT:
+                self._flush_turn_elapsed()
                 self.session.data["status"] = "stalled"
                 self.session.save()
                 self.ui.notice("连续多次仅输出中间说明且没有进展；任务未标记完成，请检查回复阶段。")
@@ -545,6 +539,7 @@ class Agent:
                              "Split large edits into smaller calls and keep each reply short."})
 
     def _repair_interruption(self, error, stage, prompt):
+        self._flush_turn_elapsed()
         discard_reply(self.ui, self.client.config, stage == "model_request")
         if stage == 'model_request':
             self.ui.notice('模型请求已中断。')
@@ -577,31 +572,19 @@ class Agent:
             dispatch.close()
             self.ui.usage(usage)
         self.ui.check_cancelled()
-        self._check_exploration(calls)
-
-    def _check_exploration(self, calls):
-        turn = self.session.data["active_turn"]
-        names = {call.get("function", {}).get("name") for call in calls}
-        # Shell commands are opaque. Count tool choices, never infer file state.
-        exploratory = set(getattr(self.tools, "parallel_safe", ())) | {"web_search", "web_fetch", "run_command"}
-        if (not names <= exploratory or turn.get("jobs")
-                or getattr(self.tools, "permission_mode", lambda: "ask")() == "read-only"):
-            turn.pop("exploration_rounds", None)
-            return
-        rounds = turn.get("exploration_rounds", 0) + 1
-        turn["exploration_rounds"] = rounds
-        if rounds == EXPLORATION_LIMIT:
-            notice = f"连续 {rounds} 轮仅调用查询工具或 Shell，已提醒模型检查进度，避免重复探索。"
-            self.session.append({"role": "user", "content": "MiniAgent runtime: " + instruction("exploration"),
-                                 "runtime_notice": notice})
-            self.ui.notice(runtime_notice(self.session.messages[-1]))
 
     def _begin_turn(self, prompt, refs):
         self.ui.check_cancelled()
         if hasattr(self.tools, "bind_session"):
             self.tools.bind_session(self.session)
+        self._sync_vision()
         self._wait_notice = False
         self._select_turn(prompt)
+        turn = self.session.data["active_turn"]
+        self._turn_base_elapsed = float(turn.get("elapsed_seconds") or 0.0)
+        self._turn_started = time.monotonic()
+        if hasattr(self.ui, "set_task_timer"):
+            self.ui.set_task_timer(self._turn_base_elapsed, running=True)
         event = getattr(self.ui, '_cancel_event', None)
         if hasattr(event, 'job_ids'):
             event.job_ids = set(self.session.data['active_turn']['jobs'])
@@ -612,21 +595,17 @@ class Agent:
 
     def _run(self, prompt, *, managed_wait=False, refs=None):
         self._begin_turn(prompt, refs)
-        commentary_rounds = 0
-        stage = 'waiting_jobs'
-        retried_output = False
-        wait_before_request = prompt is None
+        commentary_rounds, stage, retried_output, wait_before_request = 0, 'waiting_jobs', False, prompt is None
         try:
-            for number in range(1, self.max_rounds + 1):
+            for number in self._round_range():
                 stage = "waiting_jobs"
                 pending, followup = self._prepare_request(managed_wait, wait_before_request, prompt is None)
-                if followup:
-                    commentary_rounds = 0
+                commentary_rounds = 0 if followup else commentary_rounds
                 stage = "model_request"
                 try:
                     message, calls, final, blockers, usage = self._request_reply(pending, number)
                 except OutputLimitError:
-                    if retried_output or number == self.max_rounds:
+                    if retried_output or not self._has_more_rounds(number):
                         raise
                     retried_output = True
                     discard_reply(self.ui, self.client.config, True)
@@ -639,9 +618,8 @@ class Agent:
                     self._dispatch_calls(calls, usage)
                     commentary_rounds = 0
                     continue
-                self.session.data["active_turn"].pop("exploration_rounds", None)
                 commentary_rounds = 0 if final else commentary_rounds + 1
-                if commentary_rounds >= COMMENTARY_LIMIT and number < self.max_rounds and self._append_pending_inputs():
+                if commentary_rounds >= COMMENTARY_LIMIT and self._has_more_rounds(number) and self._append_pending_inputs():
                     commentary_rounds = 0
                     continue
                 outcome = self._finish_or_continue(message, final, blockers, commentary_rounds, number)
@@ -656,6 +634,7 @@ class Agent:
     def _round_limit(self, managed_wait):
         if managed_wait and (jobs := self._completion_blockers()):
             self._wait_for_jobs(jobs)
+        self._flush_turn_elapsed()
         if self.session.data['status'] != 'awaiting_model':
             self.session.data["status"] = "limit"
         self.session.save()
@@ -671,8 +650,12 @@ class Agent:
             result, elapsed = future.result() if future is not None else self._timed_execute(call)
             if name in {'run_command', 'poll_command', 'cancel_command'}:
                 self._track_job(name, result)
-            self.session.append({"role": "tool", "tool_call_id": call["id"],
-                                 "content": json.dumps(result, ensure_ascii=False)})
+            tool_image = result.pop("tool_image", None) if isinstance(result, dict) else None
+            entry = {"role": "tool", "tool_call_id": call["id"],
+                     "content": json.dumps(result, ensure_ascii=False)}
+            if isinstance(tool_image, dict):
+                entry["tool_image"] = tool_image
+            self.session.append(entry)
             self.ui.result(result, elapsed=elapsed)
 
     def _track_job(self, name, result):

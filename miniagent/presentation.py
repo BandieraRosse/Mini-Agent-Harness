@@ -125,7 +125,9 @@ def _search_heading(name, args, result, path):
         field, noun = "files", "files"
     query = " | ".join(map(str, args["queries"])) if isinstance(args.get("queries"), list) else args.get("query", args.get("pattern", "*"))
     title = label if name == "list_directory" else f"{label} {_short(query)} in"
-    suffix = f" · {len(result.get(field, []))} {noun} returned" if result.get("ok") else ""
+    engine = result.get("engine") if name in {"search_text", "find_files"} else None
+    tag = f" · {engine}" if engine in {"rg", "py"} else ""
+    suffix = f"{tag} · {len(result.get(field, []))} {noun} returned" if result.get("ok") else ""
     return title, _short(path), suffix
 
 
@@ -174,20 +176,35 @@ def _read_heading(args, result, path):
     return "Read", _short(path), title
 
 
+def _view_image_heading(path, result):
+    if not result.get("ok"):
+        return "Image", _short(path), ""
+    dims = f"{result['width']}×{result['height']}" if result.get("width") and result.get("height") else ""
+    fmt = str(result.get("mime", "")).removeprefix("image/")
+    bits = [bit for bit in (dims, fmt, result.get("detail", "")) if bit]
+    return "Image", _short(path), (" · " + " · ".join(bits)) if bits else ""
+
+
+def _edit_heading(record, name, args, result):
+    title = ""
+    diff = record.review or result.get("diff") or args.get("patch", "")
+    if diff:
+        added, removed = _diff_counts(diff)
+        title += f" · +{added} −{removed}"
+    if result.get("changed") is False:
+        title += " · no changes"
+    return ("Create" if name == "create_file" else "Edit"), _short(_edit_paths(record)), title
+
+
 def _action_heading(record, width, path):
     name, args, result = record.name, record.args, record.result or {}
+    if name == "view_image":
+        return _view_image_heading(path, result)
     if name == "list_symbols":
         suffix = f" · {len(result.get('symbols', []))} returned" if result.get("ok") else ""
         return "Symbols", _short(path), suffix
     if name in {"create_file", "replace_text", "apply_patch"}:
-        title = ""
-        diff = record.review or result.get("diff") or args.get("patch", "")
-        if diff:
-            added, removed = _diff_counts(diff)
-            title += f" · +{added} −{removed}"
-        if result.get("changed") is False:
-            title += " · no changes"
-        return ("Create" if name == "create_file" else "Edit", _short(_edit_paths(record)), title)
+        return _edit_heading(record, name, args, result)
     if name == "run_command":
         command = _short(args.get("command", ""), max(12, width - 24))
         return "Run", "", " " + command if command else ""
@@ -229,8 +246,33 @@ def _block(title, text, *, diff=False, style=""):
     return fragments
 
 
+def _image_details(args, result):
+    yield from _block("路径", result.get("path", args.get("path", "")), style="class:path")
+    if not result.get("ok"):
+        return
+    parts = []
+    if result.get("width") and result.get("height"):
+        dims = f"{result['width']}×{result['height']}"
+        if result.get("resized") and result.get("source_width") and result.get("source_height"):
+            dims += f"（原图 {result['source_width']}×{result['source_height']}）"
+        parts.append(f"尺寸 {dims}")
+    if result.get("mime"):
+        parts.append(f"格式 {result['mime']}")
+    if result.get("detail"):
+        parts.append(f"清晰度 {result['detail']}")
+    if result.get("bytes"):
+        parts.append(f"大小 {result['bytes']:,} 字节")
+    if result.get("estimated_tokens"):
+        parts.append(f"估算 ~{result['estimated_tokens']:,} tokens")
+    if parts:
+        yield from _block("图像信息", " · ".join(parts))
+
+
 def _tool_details(record, result):
     name, args = record.name, record.args
+    if name == "view_image":
+        yield from _image_details(args, result)
+        return
     if name in {"search_corpus", "read_document"}:
         from .documents import citation
         for row in result.get("results", []):
@@ -252,14 +294,20 @@ def _tool_details(record, result):
     yield from _details(record, result)
 
 
+def _search_details(name, args, result):
+    if engine := result.get("engine"):
+        yield from _block("检索引擎", "rg (ripgrep)" if engine == "rg" else "Python")
+    terms = args.get("queries") or [args.get("query", args.get("pattern", "*"))]
+    if isinstance(terms, list):
+        yield from _block("搜索词" if name == "search_text" else "匹配模式", "\n".join(map(str, terms)))
+
+
 def _details(record, result):
     name, args = record.name, record.args
     if name == "run_command" and isinstance(args.get("command"), str) and args["command"]:
         yield from _block("命令", args["command"])
     if name in {"search_text", "find_files"}:
-        terms = args.get("queries") or [args.get("query", args.get("pattern", "*"))]
-        if isinstance(terms, list):
-            yield from _block("搜索词" if name == "search_text" else "匹配模式", "\n".join(map(str, terms)))
+        yield from _search_details(name, args, result)
     if name in {"read_file", "search_text", "find_files", "list_directory", "list_symbols"}:
         yield from _block("路径", result.get("path", args.get("path", ".")), style="class:path")
     if name in {"apply_patch", "replace_text", "create_file"}:
@@ -292,8 +340,10 @@ def _details(record, result):
                     yield "", f"{row.get('text', '')}\n"
             elif key == "symbols" and isinstance(item, (list, tuple)) and len(item) == 4:
                 symbol, kind, start, end = item
+                label = {"class": "类", "function": "函数", "struct": "结构体",
+                         "union": "联合体", "enum": "枚举", "typedef": "类型别名", "macro": "宏"}.get(kind, kind)
                 yield "", f"    {symbol}"
-                yield "class:tool.muted", f" · {'类' if kind == 'class' else '函数'} · {start}–{end} 行\n"
+                yield "class:tool.muted", f" · {label} · {start}–{end} 行\n"
     diff = record.review or result.get("diff") or (args.get("patch") if name == "apply_patch" else None)
     if diff:
         yield from _block("变更预览" if record.review else "变更", diff, diff=True)

@@ -411,7 +411,8 @@ class ToolTests(StorageCase):
                 raise PermissionError(errno.EACCES, "Access denied", path)
             return scandir(path)
 
-        with mock.patch("miniagent.tools.search.os.scandir", side_effect=checked_scandir):
+        with mock.patch("miniagent.tools.search.detect_rg", return_value=None), \
+                mock.patch("miniagent.tools.search.os.scandir", side_effect=checked_scandir):
             result = self.call("search_text", query="needle", files_only=True)
             denied = self.call("search_text", query="needle", path="blocked")
         self.assertEqual(result["files"], ["readable/public.txt"])
@@ -423,7 +424,8 @@ class ToolTests(StorageCase):
     def test_search_keeps_matches_from_a_directory_at_the_entry_limit(self):
         for index in range(4):
             self.write(f"{index}.txt", "needle")
-        with mock.patch("miniagent.tools.search.MAX_SCAN_ENTRIES", 2):
+        with mock.patch("miniagent.tools.search.detect_rg", return_value=None), \
+                mock.patch("miniagent.tools.search.MAX_SCAN_ENTRIES", 2):
             result = self.call("search_text", query="needle", files_only=True)
         self.assertEqual(len(result["files"]), 2)
         self.assertEqual(result["files"], sorted(result["files"]))
@@ -448,7 +450,8 @@ class ToolTests(StorageCase):
     def test_search_default_defers_relative_path_conversion_until_a_match(self):
         self.write("miss.txt", "unrelated")
         self.write("hit.txt", "needle")
-        with mock.patch.object(self.registry, "_relative", wraps=self.registry._relative) as relative:
+        with mock.patch("miniagent.tools.search.detect_rg", return_value=None), \
+                mock.patch.object(self.registry, "_relative", wraps=self.registry._relative) as relative:
             result = self.call("search_text", query="needle")
         self.assertEqual([row["path"] for row in result["matches"]], ["hit.txt"])
         relative.assert_called_once_with(self.root / "hit.txt")
@@ -500,7 +503,8 @@ class ToolTests(StorageCase):
     def test_search_rejects_oversized_files_before_opening_them(self):
         with (self.root / "large.log").open("wb") as handle:
             handle.truncate(MAX_FILE_BYTES + 1)
-        with mock.patch.object(Path, "open", side_effect=AssertionError("oversized file opened")):
+        with mock.patch("miniagent.tools.search.detect_rg", return_value=None), \
+                mock.patch.object(Path, "open", side_effect=AssertionError("oversized file opened")):
             result = self.call("search_text", query="needle")
         self.assertEqual(result["matches"], [])
         self.assertEqual(result["skipped_files"], 1)
@@ -622,7 +626,8 @@ class ToolTests(StorageCase):
             event.set()
             return result
 
-        with mock.patch.object(self.registry, "_read", side_effect=interrupting_read) as reader:
+        with mock.patch("miniagent.tools.search.detect_rg", return_value=None), \
+                mock.patch.object(self.registry, "_read", side_effect=interrupting_read) as reader:
             with self.assertRaises(KeyboardInterrupt):
                 self.call("search_text", query="needle")
             self.assertEqual(reader.call_count, 1)

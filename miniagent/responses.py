@@ -31,6 +31,21 @@ def for_replay(message, config):
     return clean
 
 
+def _tool_output_item(message, content, runtime_polls):
+    call_id = message["tool_call_id"]
+    if call_id in runtime_polls:
+        arguments = runtime_polls[call_id]
+        return {"type": "message", "role": "user",
+                "content": f"MiniAgent runtime: Automatic poll_command observation for {arguments}:\n" + content}
+    if url := message.get("tool_image_url"):
+        image_item = {"type": "input_image", "image_url": url}
+        if detail := message.get("tool_image_detail"):
+            image_item["detail"] = detail
+        return {"type": "function_call_output", "call_id": call_id,
+                "output": [{"type": "input_text", "text": content}, image_item]}
+    return {"type": "function_call_output", "call_id": call_id, "output": content}
+
+
 def payload(config, messages, tools, stream):
     items = []
     runtime_polls = {}
@@ -40,14 +55,7 @@ def payload(config, messages, tools, stream):
         if urls := message.get("input_images"):
             content = parts(content, urls, responses=True)
         if role == "tool":
-            call_id = message["tool_call_id"]
-            if call_id in runtime_polls:
-                arguments = runtime_polls[call_id]
-                items.append({"type": "message", "role": "user",
-                              "content": f"MiniAgent runtime: Automatic poll_command observation for {arguments}:\n"
-                                         + content})
-            else:
-                items.append({"type": "function_call_output", "call_id": call_id, "output": content})
+            items.append(_tool_output_item(message, content, runtime_polls))
             continue
         if role != "assistant":
             items.append({"type": "message", "role": role, "content": content})

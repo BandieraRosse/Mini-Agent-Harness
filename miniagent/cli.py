@@ -76,7 +76,8 @@ def parser(*, web=False):
     result.add_argument("--model", help="Override the provider's model")
     result.add_argument("--base-url", help=f"Model API base URL (OpenAI-compatible default: {PROVIDERS['openai'][0]})")
     result.add_argument("--timeout", type=positive_int, default=120, help="HTTP timeout in seconds")
-    result.add_argument("--max-rounds", type=positive_int, default=40)
+    result.add_argument("--max-rounds", type=positive_int, default=None,
+                        help="Maximum model rounds per run (default: unlimited)")
     result.add_argument("--max-output-tokens", type=positive_int,
                         help="Output limit per request (default up to 32768, capped at half the context by default)")
     result.add_argument("--context-tokens", type=positive_int, default=CONTEXT_TOKENS, help="Context window in estimated tokens, default 256000")

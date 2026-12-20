@@ -12,16 +12,20 @@ from ..tool_errors import ToolError
 
 from .regex_worker import regex_worker
 from .files import _bounded_text, _protected, _credential_directory, MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE
+from .rg_search import GitIgnore, RgContext, detect_rg, rg_find_files, rg_search_text
 
 
 MAX_SCAN_FILES = 10_000
 MAX_SCAN_ENTRIES = 30_000
 IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
-                "build", "dist", "target", ".mypy_cache", ".pytest_cache", ".next"}
+                "build", "dist", "target", ".mypy_cache", ".pytest_cache", ".next", ".worktrees"}
 BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".pdf", ".zip",
                    ".gz", ".tar", ".7z", ".exe", ".dll", ".so", ".pyc", ".pyo",
                    ".mp3", ".mp4", ".woff", ".woff2", ".ttf", ".sqlite", ".db",
-                   ".bin", ".class", ".o", ".obj", ".a", ".lib", ".dylib", ".bmp"}
+                   ".bin", ".class", ".o", ".obj", ".a", ".lib", ".dylib", ".bmp",
+                   ".ttex", ".rmesh", ".glb", ".tsnd", ".tmesh", ".ssfs", ".rgb",
+                   ".wav", ".ogg", ".flac", ".spv", ".pdb", ".fbx", ".blend",
+                   ".dds", ".ktx", ".ktx2", ".wasm", ".ilk", ".exp"}
 # Line boundaries recognized by str.splitlines() besides CR and LF.
 _OTHER_LINE_BREAKS = "\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 
@@ -126,6 +130,33 @@ class _SearchPage:
 
 
 class SearchTools:
+    def _rg_context(self) -> RgContext | None:
+        rg = detect_rg()
+        if rg is None:
+            return None
+        return RgContext(
+            rg=rg, workspace=self.workspace, ignored_dirs=IGNORED_DIRS,
+            binary_suffixes=BINARY_SUFFIXES, glob_matches=_glob_matches,
+            redact=self.redact, check=self._check_cancelled,
+        )
+
+    def _gitignored(self, ignore: GitIgnore, entry: Path, *, is_dir: bool) -> bool:
+        try:
+            rel = entry.relative_to(self.workspace).as_posix()
+        except ValueError:
+            return False
+        return ignore.is_ignored(rel, is_dir=is_dir)
+
+    def _accept_dir(self, ignore: GitIgnore, entry: Path, directory_prefix: tuple[str, ...], workspace_depth: int) -> bool:
+        if self._gitignored(ignore, entry, is_dir=True):
+            return False
+        if directory_prefix:
+            parts = entry.parts[workspace_depth:]
+            depth = min(len(parts), len(directory_prefix))
+            if parts[:depth] != directory_prefix[:depth]:
+                return False
+        return True
+
     def _safe_entry(self, entry: Path) -> bool:
         return (not entry.is_symlink() and not _protected((entry.name,))
                 and entry.name.lower() not in IGNORED_DIRS
@@ -134,12 +165,14 @@ class SearchTools:
     def _walk(self, base: Path, scan: _ScanState, directory_prefix: tuple[str, ...], check, excluded=BINARY_SUFFIXES):
         """Discover files in name order within each directory."""
         keys = _credential_directory()
+        ignore = GitIgnore(self.workspace)
         workspace_depth = len(self.workspace.parts) if directory_prefix else 0
         pending = [base]
         scanned = found = 0
         while pending:
             check()
             folder = pending.pop()
+            ignore.load_dir(folder)
             entries = []
             try:
                 with os.scandir(folder) as iterator:
@@ -173,13 +206,10 @@ class SearchTools:
                             continue
                         entry = self._path(str(entry), read_only=True)
                     if item.is_dir(follow_symlinks=False):
-                        if directory_prefix:
-                            parts = entry.parts[workspace_depth:]
-                            depth = min(len(parts), len(directory_prefix))
-                            if parts[:depth] != directory_prefix[:depth]:
-                                continue
-                        directories.append(entry)
-                    elif entry.suffix.lower() not in excluded and item.is_file(follow_symlinks=False):
+                        if self._accept_dir(ignore, entry, directory_prefix, workspace_depth):
+                            directories.append(entry)
+                    elif (entry.suffix.lower() not in excluded and item.is_file(follow_symlinks=False)
+                          and not self._gitignored(ignore, entry, is_dir=False)):
                         found += 1
                         if found > MAX_SCAN_FILES:
                             scan.truncated = True
@@ -224,6 +254,8 @@ class SearchTools:
 
     def _find_files(self, pattern: str = "*", path: str = ".", offset: int = 0, limit: int = 100) -> dict:
         base = self._path(path, directory=True, read_only=True)
+        if (ctx := self._rg_context()) is not None:
+            return rg_find_files(ctx, base, pattern, offset, limit)
         files = []
         total = chars = 0
         scan = _ScanState()
@@ -242,7 +274,7 @@ class SearchTools:
             chars += len(relative)
         return {"ok": True, "files": files, "next_offset": offset + len(files),
                 "truncated": more or scan.truncated, "scan_truncated": scan.truncated,
-                "skipped_directories": scan.skipped_directories}
+                "skipped_directories": scan.skipped_directories, "engine": "py"}
 
     def _search_text(self, query=None, queries=None, regex=False, **options):
         params = _SearchOptions(**options)
@@ -252,6 +284,11 @@ class SearchTools:
         base = self._path(params.path, read_only=True)
         if not base.exists():
             raise ToolError("Search path does not exist.", "NOT_FOUND")
+        if base.is_dir() and (ctx := self._rg_context()) is not None:
+            prefix = _glob_directory_prefix(params.include_glob)
+            rg_result = rg_search_text(ctx, base, params, terms, regex=regex, prefix=prefix)
+            if rg_result is not None:
+                return rg_result
         context = regex_worker(query, params.case_sensitive, self._check_cancelled) if regex else nullcontext()
         with context as worker:
             return self._scan_text(base, params, terms, worker)
@@ -274,7 +311,7 @@ class SearchTools:
         return {"ok": True, "files" if params.files_only else "matches": page.matches,
                 "next_offset": params.offset + len(page.matches), "truncated": more or scan.truncated,
                 "scan_truncated": scan.truncated, "skipped_files": page.skipped,
-                "skipped_directories": scan.skipped_directories}
+                "skipped_directories": scan.skipped_directories, "engine": "py"}
 
     def _search_files(self, base, page, scan, check):
         include_glob, exclude_glob = page.options.include_glob, page.options.exclude_glob

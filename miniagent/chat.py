@@ -13,33 +13,58 @@ CHAT_PHASE_INSTRUCTION = (
 )
 
 
+def _flush_tool_images(clean_messages, pending_images):
+    if not pending_images:
+        return
+    content = [{"type": "text", "text": "Images loaded by the preceding view_image tool call(s)."}]
+    for url, detail in pending_images:
+        part = {"type": "image_url", "image_url": {"url": url}}
+        if detail:
+            part["image_url"]["detail"] = "high" if detail == "original" else detail
+        content.append(part)
+    clean_messages.append({"role": "user", "content": content})
+    pending_images.clear()
+
+
+_STRIP_FIELDS = (
+    "tool_image", "summary_seconds", "reply_seconds", "deepseek_thinking",
+    "reasoning_source", "search_notes", "search_lead", "reasoning_summary",
+    "responses_reasoning", "responses_items", "phase_confirmation",
+)
+
+
+def _clean_message(message, config):
+    clean = dict(message)
+    tool_image_url = clean.pop("tool_image_url", None)
+    tool_image_detail = clean.pop("tool_image_detail", None)
+    if urls := clean.pop("input_images", None):
+        clean["content"] = parts(clean["content"], urls, responses=False)
+    for field in _STRIP_FIELDS:
+        clean.pop(field, None)
+    phase = clean.pop("phase", None)
+    if clean.pop("phase_missing", False):
+        clean["content"] = "Previous reply with unconfirmed phase:\n" + (clean.get("content") or "")
+    if clean.pop("completion_deferred", False):
+        phase = "commentary"
+        clean["content"] = "Unaccepted draft; required job results were still pending:\n" + (clean.get("content") or "")
+    if phase and isinstance(clean.get("content"), str):
+        clean["content"] = f"[{phase}]\n" + clean["content"]
+    if not replay_chat(message, config):
+        clean.pop("reasoning_content", None)
+    return clean, (tool_image_url, tool_image_detail) if tool_image_url else None
+
+
 def payload(config, messages, tools, stream):
     clean_messages = []
+    pending_tool_images = []
     for message in messages:
-        clean = dict(message)
-        if urls := clean.pop("input_images", None):
-            clean["content"] = parts(clean["content"], urls, responses=False)
-        clean.pop("summary_seconds", None)
-        clean.pop("reply_seconds", None)
-        clean.pop("deepseek_thinking", None)
-        clean.pop("reasoning_source", None)
-        clean.pop("search_notes", None)
-        clean.pop("search_lead", None)
-        clean.pop("reasoning_summary", None)
-        clean.pop("responses_reasoning", None)
-        clean.pop("responses_items", None)
-        clean.pop("phase_confirmation", None)
-        phase = clean.pop("phase", None)
-        if clean.pop('phase_missing', False):
-            clean['content'] = 'Previous reply with unconfirmed phase:\n' + (clean.get('content') or '')
-        if clean.pop('completion_deferred', False):
-            phase = 'commentary'
-            clean['content'] = 'Unaccepted draft; required job results were still pending:\n' + (clean.get('content') or '')
-        if phase and isinstance(clean.get("content"), str):
-            clean["content"] = f"[{phase}]\n" + clean["content"]
-        if not replay_chat(message, config):
-            clean.pop("reasoning_content", None)
+        if message.get("role") != "tool":
+            _flush_tool_images(clean_messages, pending_tool_images)
+        clean, tool_img = _clean_message(message, config)
         clean_messages.append(clean)
+        if tool_img is not None:
+            pending_tool_images.append(tool_img)
+    _flush_tool_images(clean_messages, pending_tool_images)
     if clean_messages and clean_messages[0]["role"] == "system":
         clean_messages[0]["content"] += "\n\n" + CHAT_PHASE_INSTRUCTION
     payload: dict = {"model": config.model, "messages": clean_messages, "stream": stream}

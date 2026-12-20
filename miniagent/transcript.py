@@ -1,6 +1,7 @@
 """Render history independently of the terminal input loop."""
 import json
 from dataclasses import dataclass, field
+from time import monotonic
 
 from .budget import estimate_tokens
 from .compact_display import CompactMessage, CompactRecord, CompactSection, count_line
@@ -8,6 +9,28 @@ from .markdown_display import markdown_fragments
 from .presentation import SEARCH_PROGRESS, ToolRecord, poll_summary, search_note_record, tool_fragments, _clip
 from .prompts import runtime_notice
 from .tables import plain_table
+
+
+def format_duration(seconds):
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f'{hours}h{minutes:02d}m{secs:02d}s'
+    if minutes:
+        return f'{minutes}m{secs:02d}s'
+    return f'{secs}s'
+
+
+def usage_label(counts=None, *, compact=False, round_number=None):
+    if compact:
+        return '压缩请求用量'
+    number = round_number if type(round_number) is int else (
+        counts.get('round') if isinstance(counts, dict) else None
+    )
+    if type(number) is int and number > 0:
+        return f'第 {number} 轮 · 本次请求用量'
+    return '本次请求用量'
 
 
 @dataclass
@@ -86,6 +109,26 @@ def search_records(message, safe, group):
 
 class Transcript:
     thinking_display = "auto"
+    current_round = None
+    _task_base_seconds = None
+    _task_started_at = None
+
+    def set_task_timer(self, base_seconds, *, running):
+        with self._lock:
+            self._task_base_seconds = max(0.0, float(base_seconds))
+            self._task_started_at = monotonic() if running else None
+            self._changed()
+
+    def task_elapsed_seconds(self):
+        if self._task_base_seconds is None:
+            return None
+        extra = (monotonic() - self._task_started_at) if self._task_started_at is not None else 0.0
+        return max(0.0, self._task_base_seconds + extra)
+
+    def _restore_timer(self, data):
+        elapsed = (data.get("active_turn") or {}).get("elapsed_seconds")
+        self._task_base_seconds = float(elapsed) if isinstance(elapsed, (int, float)) and elapsed > 0 else None
+        self._task_started_at = None
 
     def _summary_record(self, text="", *, full=False):
         return SummaryRecord(text, full=full, expanded=self.thinking_display == "full")

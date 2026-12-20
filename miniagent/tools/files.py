@@ -1,7 +1,6 @@
 """Workspace paths, UTF-8 reads and transactional file edits."""
 from __future__ import annotations
 
-import ast
 import difflib
 import errno
 import os
@@ -17,6 +16,7 @@ from ..tool_errors import ToolError, tool_failure
 
 
 from .patch import _newline, _apply_hunks, _parse_patch, _parse_context_patch, _locate_context_hunks
+from .symbols import PYTHON_SUFFIXES, is_supported_path, list_c_symbols, list_python_symbols
 
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -172,40 +172,23 @@ class FileTools:
 
     def _list_symbols(self, path: str, offset: int = 0, limit: int = 100) -> dict:
         target = self._path(path, read_only=True)
-        if target.suffix.lower() not in {".py", ".pyi"}:
-            raise ToolError("Symbol listing supports Python .py and .pyi files. Use search_text or read_file for this file.")
+        if not is_supported_path(target):
+            raise ToolError("Symbol listing supports Python (.py/.pyi) and C/C++/header/GLSL files. Use search_text or read_file for this file.")
         _, source = self._read(target)
-        try:
-            tree = ast.parse(source, filename=self._relative(target))
-        except SyntaxError as exc:
-            raise ToolError(f"Cannot parse Python at line {exc.lineno}: {exc.msg}. Inspect the source with read_file.") from exc
-        except RecursionError as exc:
-            raise ToolError("Python source is too deeply nested to list symbols. Use read_file.") from exc
-
-        symbols = []
-        count = chars = 0
-        stack = [(ast.iter_child_nodes(tree), "")]
-        while stack:
-            self._check_cancelled()
-            children, parent = stack[-1]
-            node = next(children, None)
-            if node is None:
-                stack.pop()
-                continue
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                name = _bounded_text(f"{parent}.{node.name}" if parent else node.name, 1000)
-                parent = name
-                count += 1
-                if count > offset:
-                    if len(symbols) >= limit or chars + len(name) > MAX_OUTPUT_CHARS:
-                        return {"ok": True, "path": self._relative(target), "symbols": symbols,
-                                "next_offset": offset + len(symbols), "truncated": True}
-                    kind = "class" if isinstance(node, ast.ClassDef) else "function"
-                    start = node.decorator_list[0].lineno if node.decorator_list else node.lineno
-                    symbols.append([name, kind, start, node.end_lineno])
-                    chars += len(name)
-            stack.append((ast.iter_child_nodes(node), parent))
-        return {"ok": True, "path": self._relative(target), "symbols": symbols, "truncated": False}
+        rel = self._relative(target)
+        if target.suffix.lower() in PYTHON_SUFFIXES:
+            try:
+                symbols, truncated = list_python_symbols(source, rel, offset, limit, MAX_OUTPUT_CHARS, self._check_cancelled)
+            except SyntaxError as exc:
+                raise ToolError(f"Cannot parse Python at line {exc.lineno}: {exc.msg}. Inspect the source with read_file.") from exc
+            except RecursionError as exc:
+                raise ToolError("Python source is too deeply nested to list symbols. Use read_file.") from exc
+        else:
+            symbols, truncated = list_c_symbols(source, offset, limit, MAX_OUTPUT_CHARS, self._check_cancelled)
+        result = {"ok": True, "path": rel, "symbols": symbols, "truncated": truncated}
+        if truncated:
+            result["next_offset"] = offset + len(symbols)
+        return result
 
     def _diff(self, path: Path, before: str, after: str) -> str:
         name = self._relative(path)

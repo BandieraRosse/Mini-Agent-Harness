@@ -47,7 +47,8 @@
 | `find_files(pattern="*", path=".", offset=0, limit=100)` | 对工作区相对路径做 glob 匹配，无斜杠的模式匹配文件名。`**` 可匹配零级或多级目录，`*?[]` 不跨目录；返回 `files`，用 `next_offset` 翻页。 |
 | `search_text(query 或 queries, regex=false, path=".", case_sensitive=true, offset=0, limit=100, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次。 |
 | `read_file(path, offset=1, limit=200, column=0)` | 返回带行号的 `content`。`offset` 从第 1 行起，`column` 从第 0 个字符起。 |
-| `list_symbols(path, offset=0, limit=100)` | 用 Python 标准库静态解析 `.py` / `.pyi`，返回 `[限定名, 类型, 起始行, 结束行]`。用 `next_offset` 翻页，再用 `read_file` 读取对应范围。语法错误时可直接读取源码。 |
+| `view_image(path, detail="high")` | 只读可并行看图工具，读取工作区内 PNG/JPEG/WebP 图像供模型查看。仅在当前模型支持视觉且未设置 `--vision off` 时暴露。`detail` 支持 `high`（默认，最长边 2048 px / 2500 patches）或 `original`（最长边 6000 px / 10000 patches）。单文件上限 20 MiB、解码像素上限 10.24M。 |
+| `list_symbols(path, offset=0, limit=100)` | 静态提取 `.py`/`.pyi`（Python `ast`）及 C/C++/头文件/GLSL（`.c`/`.h`/`.inc`/`.cc`/`.cpp`/`.hpp`/`.glsl`/`.vert`/`.frag`/`.comp` 等）的符号定义，返回 `[限定名, 类型, 起始行, 结束行]`。用 `next_offset` 翻页，再用 `read_file` 读取对应范围。 |
 | `read_tool_result(tool_call_id, offset=0, limit=8000)` | 读取当前会话归档中的完整工具结果，不重新执行。偏移按序列化结果的字符计数；`limit` 为 1–24,000；返回 `content`、`next_offset`、`truncated`、`total_chars`。 |
 
 目录、查找、搜索和符号列表的 `limit` 范围为 1–200，`read_file` 为 1–1000。读取输出最多约 24,000 个文本字符；若返回非零 `next_column`，应连同 `next_offset` 继续读取同一行。`truncated` 表示还有结果，`scan_truncated` 表示需要缩小扫描范围。模型侧只在还有结果时提供下一页偏移。密钥在分页前脱敏，字符偏移对应脱敏后的文本。
@@ -66,7 +67,9 @@
 
 文本文件必须是 UTF-8（可有 BOM），单文件上限为 2 MiB；含 NUL 的二进制内容和无效 UTF-8 会被拒绝。搜索结果每行最多约 1,000 个字符，可用 `read_file` 查看完整行。搜索跳过的不可读、过大或非文本文件计入 `skipped_files`。
 
-发现文件时默认跳过 `.git`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、二进制扩展名、符号链接和 Windows 目录联接（junction）。`find_files` 和 `search_text` 遇到受保护的子路径时会跳过该项，无法枚举的子目录计入 `skipped_directories`，扫描继续进行。显式指定受保护的 `path` 会返回 `PATH_DENIED`，指定无法枚举的目录会返回 I/O 错误。
+`find_files` 与 `search_text` 采用自动检测本机 `rg`（ripgrep，依次查找 `PATH` 及 `~/.codex/packages/**/codex-path/rg(.exe)`）的 `auto` 策略：检测到可用 `rg` 时优先借用其目录遍历与文本/正则检索，未安装或遇到不支持特性时自动回退到纯 Python 实现；界面标题及详情会标明本次使用的是 `rg` 还是 `py`（该引擎标识仅用于界面展示，不发给模型）。
+
+发现文件时默认遵循 `.gitignore`（含多级目录 `.gitignore` 与 `.git/info/exclude`）并跳过 `.git`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、常见二进制与 3D/游戏资产扩展名（如 `.obj`/`.fbx`/`.glb`/`.gltf`/`.dds`/`.ktx`/`.ktx2`/`.tga`/`.pak`/`.spv`/`.wav`/`.ogg`/`.mp3`/`.ttf`/`.otf` 等）、符号链接和 Windows 目录联接（junction）。`find_files` 和 `search_text` 遇到受保护的子路径时会跳过该项，无法枚举的子目录计入 `skipped_directories`，扫描继续进行。显式指定受保护的 `path` 会返回 `PATH_DENIED`，指定无法枚举的目录会返回 I/O 错误。
 
 工作区内的发行源码及资源、非密钥配置 `config.json`、`.miniagent/` 和自定义存储目录中的日志与会话均按普通文件处理。可用 `list_directory`、`find_files`、`search_text`、`read_file` 和 Python 的 `list_symbols`，写入沿用当前审批模式。递归搜索可能将其他项目的历史对话带入模型上下文，建议指定所需目录。MiniAgent 用户配置目录下的 `keys/`、`*.key` 凭证文件和 ChatGPT 认证文件仍受保护。
 
