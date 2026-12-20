@@ -90,6 +90,13 @@ def payload(config, messages, tools, stream):
     return request_body(config, items, tools, stream)
 
 
+def _response_tool(config, function):
+    if config.native_search and function["name"] == "web_search":
+        return {"type": config.native_search_tool}
+    # Responses may otherwise promote optional parameters to required.
+    return {"type": "function", "strict": False, **function}
+
+
 def request_body(config, items, tools, stream):
     result = {"model": config.model, "input": items, "stream": stream,
               "max_output_tokens": config.max_tokens, "instructions": PHASE_INSTRUCTION}
@@ -97,9 +104,7 @@ def request_body(config, items, tools, stream):
     if config.reasoning_effort != "auto":
         result["reasoning"]["effort"] = config.reasoning_effort
     if tools:
-        result["tools"] = [{"type": config.native_search_tool}
-                           if config.native_search and tool["function"]["name"] == "web_search"
-                           else {"type": "function", **tool["function"]} for tool in tools]
+        result["tools"] = [_response_tool(config, tool["function"]) for tool in tools]
     return result
 
 

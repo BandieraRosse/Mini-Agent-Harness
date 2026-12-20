@@ -20,7 +20,7 @@ class PatchSyntax(ValueError):
         where = f"{path} hunk {hunk}, " if path else ""
         super().__init__(f"{where}patch line {line}: {message}")
         self.result = tool_failure("PATCH_SYNTAX_ERROR", str(self), patch_line=line,
-                                   path=path, hunk=hunk, offending_line=text[:180],
+                                   path=path, hunk=hunk, offending_line=text,
                                    files_modified=False)
 
 
@@ -61,6 +61,13 @@ def _envelope(patch):
         lines.pop()
     if start >= len(lines) or lines[start] != "*** Begin Patch":
         raise PatchSyntax("Expected *** Begin Patch.", start + 1)
+    for number, line in enumerate(lines, 1):
+        if line.startswith("*** End Patch") and line != "*** End Patch":
+            error = PatchSyntax("Unexpected characters after *** End Patch.", number, text=line)
+            error.result["expected"] = "*** End Patch"
+            raise error
+        if line == "*** End Patch" and number < len(lines):
+            raise PatchSyntax("Unexpected content after *** End Patch.", number + 1, text=lines[number])
     if lines[-1] != "*** End Patch":
         raise PatchSyntax("Missing *** End Patch. Check for truncation.", len(lines) + 1)
     return lines, start

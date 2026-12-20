@@ -27,6 +27,19 @@ def _schema(name: str, description: str, properties: dict, required: list[str]) 
                            "required": required, "additionalProperties": False}}}
 
 
+def normalize_arguments(name, arguments, spec):
+    """Accept provider placeholders without changing the archived call."""
+    if not isinstance(arguments, dict):
+        raise ToolError("Tool arguments must be an object.")
+    result = arguments.copy()
+    for key in spec["properties"].keys() - set(spec["required"]):
+        value = arguments.get(key)
+        if value is None or (name == "apply_patch" and key == "patch_id"
+                             and isinstance(value, str) and not value.strip()):
+            result.pop(key, None)
+    return result
+
+
 def _string(description: str) -> dict:
     return {"type": "string", "description": description}
 
@@ -225,6 +238,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
                 if name in ("web_search", "web_fetch"):
                     raise ToolError("Web tool disabled.", "WEB_DENIED")
                 raise ToolError("This operation is unavailable in read-only mode.", "PERMISSION_DENIED")
+            arguments = normalize_arguments(name, arguments, self._specs[name])
             self._validate(name, arguments)
             self._check_cancelled()
             result = getattr(self, "_" + name)(**arguments)

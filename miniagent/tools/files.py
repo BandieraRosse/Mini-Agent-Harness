@@ -324,6 +324,8 @@ class FileTools:
     _pending_patch = None
 
     def _apply_patch(self, patch: str, patch_id: str | None = None) -> dict:
+        if isinstance(patch_id, str) and not patch_id.strip():
+            patch_id = None
         try:
             if patch_id is not None or patch.lstrip().startswith("***"):
                 sections = parse_context(patch)
@@ -335,6 +337,7 @@ class FileTools:
                 return self._prepare_edits(sections.items(), True, pending)
             return self._prepare_edits(_parse_patch(patch), False, None)
         except PatchSyntax as exc:
+            exc.result["offending_line"] = self.redact(exc.result["offending_line"])[:180]
             return exc.result
         except ToolError as exc:
             return tool_failure(exc.code, str(exc)[:2000], files_modified=False)
