@@ -35,6 +35,8 @@ def edit_result(name, result, can_repair):
         recovery["tool"] = "apply_patch"
     elif action == "correct_arguments":
         recovery["tool"] = name
+    if code == "PATCH_SYNTAX_ERROR":
+        recovery["preserve_intent"] = True
     if reread is not None:
         recovery["requires_reread"] = reread
     if code != "IO_ERROR":

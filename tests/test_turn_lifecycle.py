@@ -34,6 +34,37 @@ class TurnLifecycleTests(StorageCase):
     def agent(self, *responses, **kwargs):
         return Agent(ScriptedClient(responses), self.session, self.tools, [], self.ui, **kwargs)
 
+    def test_synthetic_edit_trace_and_turn_changes(self):
+        from scripts.analyze_tool_traces import analyze
+        path = Path(__file__).parent / "fixtures" / "tool_traces" / "patch_empty_id.json"
+        trace = json.loads(path.read_text(encoding="utf-8"))
+        target = self.root / "ui.py"
+        target.write_bytes(b"old\n")
+        responses = [completion(None, item["tool_calls"]) for item in trace["messages"] if "tool_calls" in item]
+        agent = self.agent(*responses, completion(), completion())
+        self.assertTrue(agent.run("Update ui.py"))
+        self.assertEqual(target.read_bytes(), b"new\n")
+        self.assertEqual(analyze([self.session.data]), analyze([trace]))
+        report = analyze([trace])
+        self.assertEqual(report["recovery_rate"], 1)
+        self.assertEqual(report["syntax_errors"], 1)
+        self.assertEqual(report["first_success_rate"], 0)
+        sent = agent.client.requests[1]["messages"]
+        first = json.loads(next(m["content"] for m in sent if m["role"] == "tool"))
+        self.assertEqual(first["recovery"]["action"], "resubmit_full")
+        change, = self.tools.changes.records
+        self.assertEqual((change.tool, change.path, change.status), ("apply_patch", "ui.py", "applied"))
+        self.assertNotEqual(change.before_hash, change.after_hash)
+
+        def read(path):
+            return (self.root / path).read_bytes()
+
+        self.assertEqual(self.tools.changes.needs_review(read), [])
+        target.write_bytes(b"user\n")
+        self.assertEqual(self.tools.changes.needs_review(read), ["ui.py"])
+        self.assertTrue(agent.run("next task"))
+        self.assertEqual(self.tools.changes.records, [])
+
     def test_unlimited_default_rounds_and_no_exploration_interruption(self):
         (self.root / 'sample').write_text('test', encoding='utf-8')
         reads = [completion(None, [call(f'r{i}', '{"path":"sample"}', 'read_file')]) for i in range(45)]

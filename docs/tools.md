@@ -18,7 +18,9 @@
 | `REGEX_WORKER_FAILED` | 检查本机 Python 安装，或明确改用字面搜索。 |
 | `PATH_DENIED` / `COMMAND_DENIED` | 遵守限制，不通过其他工具绕过。 |
 | `NOT_FOUND` / `FILE_EXISTS` / `UNSUPPORTED_FILE` | 检查路径、现有内容和文件格式。 |
-| `EDIT_CONFLICT` / `PATCH_CONTEXT_MISMATCH` | 重新读取受影响文件，再生成修改。 |
+| `EDIT_CONFLICT` | 重新读取受影响文件，再生成修改。 |
+| `PATCH_CONTEXT_MISMATCH` | 按诊断修正失败块。有 ID 时使用 `repair_patch`，否则重新构造完整补丁。 |
+| `PATCH_SYNTAX_ERROR` | 按行号纠正语法并维持原编辑意图，遵循 `recovery.tool`。 |
 | `APPROVAL_DENIED` / `APPROVAL_FAILED` | 尊重拒绝，或先解决审批故障。 |
 | `PERMISSION_DENIED` | 当前为只读模式；需要用户切换权限，不能绕过。 |
 | `COMMAND_FAILED` / `COMMAND_TIMEOUT` / `COMMAND_CANCELLED` | 查看退出码、输出及可能已产生的副作用。 |

@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from ..tool_errors import ToolError, tool_failure
 from ..edit_recovery import edit_result
+from ..change_tracker import ChangeTracker
 
 
 from .files import MAX_FILE_BYTES, FileTools, _bounded_text, _protected
@@ -171,6 +172,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         self._specs["apply_patch"] = {**spec, "properties": {
             **spec["properties"], "patch_id": _string("Legacy retry ID")}}
         self.session = None
+        self.changes = ChangeTracker()
 
     def _allowed(self, name):
         if not self.permitted(name):
@@ -211,6 +213,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
     def bind_session(self, session):
         if self.session is not session:
             self._pending_patch = None
+            self.changes = ChangeTracker()
         self.session = session
 
     def _read_history(self, id: int, offset: int = 0, limit: int = 8000):
@@ -236,10 +239,17 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         raise ToolError("No archived result for this tool_call_id.", "NOT_FOUND")
 
     def execute(self, name: str, arguments: dict) -> dict:
-        result = self._execute(name, arguments)
-        if name in ("apply_patch", "repair_patch", "replace_text", "create_file"):
-            return edit_result(name, result, self._allowed("repair_patch"))
-        return result
+        if name not in ("apply_patch", "repair_patch", "replace_text", "create_file"):
+            return self._execute(name, arguments)
+        self.changes.begin(name)
+        try:
+            result = self._execute(name, arguments)
+        except BaseException:
+            self.changes.finish({"error_code": "OUTCOME_UNKNOWN"})
+            raise
+        self.changes.finish(result)
+        can_repair = "patch_id" in result and self._allowed("repair_patch")
+        return edit_result(name, result, can_repair)
 
     def _execute(self, name, arguments):
         try:

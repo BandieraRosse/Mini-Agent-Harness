@@ -18,7 +18,7 @@ NEXT_ACTIONS = {
     "PATCH_NOT_PENDING": "No live repair. Send the full intended patch without an ID, never a partial replacement.",
     "PATCH_ID_INVALID": "Rebuild the full patch without a repair ID.",
     "PATCH_EXPIRED": "Check the affected files and rebuild the full patch.",
-    "PATCH_CONTEXT_MISMATCH": "Read the affected file again and regenerate the patch.",
+    "PATCH_CONTEXT_MISMATCH": "Inspect failed hunks, read missing context as needed and rebuild the full patch.",
     "PATCH_SYNTAX_ERROR": "Fix the indicated patch line and resubmit the complete patch.",
     "APPROVAL_DENIED": "Respect the denial; do not retry through another tool.",
     "APPROVAL_FAILED": "Resolve the approval failure before requesting the action again.",

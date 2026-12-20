@@ -224,6 +224,7 @@ class FileTools:
         if len(data) > MAX_FILE_BYTES:
             raise ToolError("New file exceeds the file size limit.")
         _text(data)
+        self.changes.prepare(self._relative(target), None, data)
         diff = self._diff(target, "", content)
         label = "Create" if target.is_relative_to(self.workspace) else "Create outside workspace"
         if not self._approve_file(f"{label} {self._relative(target)}\n{diff}"):
@@ -233,6 +234,7 @@ class FileTools:
                 raise ToolError("Path changed while awaiting approval; retry after reading the workspace.", "EDIT_CONFLICT")
             target.parent.mkdir(parents=True, exist_ok=True)
             self._publish_new_file(target, data)
+            self.changes.applied(self._relative(target))
         return {"ok": True, "path": self._relative(target),
                 "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
 
@@ -286,7 +288,9 @@ class FileTools:
         if before.find(old_text, first + 1) >= 0:
             raise ToolError("old_text matched at least 2 times; exactly one match is required.", "EDIT_CONFLICT")
         after = before.replace(old_text, new_text, 1)
-        return self._commit([(target, original, after.encode("utf-8"))])
+        updated = after.encode("utf-8")
+        self.changes.prepare(self._relative(target), original, updated)
+        return self._commit([(target, original, updated)])
 
     def _commit(self, changes: list[tuple[Path, bytes, bytes]]) -> dict:
         for _, _, data in changes:
@@ -310,6 +314,7 @@ class FileTools:
                 for target, temporary in staged:
                     os.replace(temporary, target)
                     applied.append(self._relative(target))
+                    self.changes.applied(applied[-1])
         except OSError as exc:
             # Multi-file filesystem transactions do not exist here; explicitly report partial writes.
             return tool_failure("PARTIAL_WRITE" if applied else "IO_ERROR", str(exc), applied_files=applied,
@@ -375,7 +380,9 @@ class FileTools:
                     continue
                 hunks = found
             updated = _apply_hunks(content, hunks)
-            changes.append((target, original, updated.encode("utf-8")))
+            data = updated.encode("utf-8")
+            self.changes.prepare(self._relative(target), original, data)
+            changes.append((target, original, data))
         if missed:
             self._pending_patch, result = mismatch(dict(sections), fingerprints, failures, missed, self.redact)
             return result

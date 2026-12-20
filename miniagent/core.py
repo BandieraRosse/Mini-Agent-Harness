@@ -7,6 +7,7 @@ import uuid
 
 from . import images
 from .edit_recovery import EditRecovery
+from .change_tracker import ChangeTracker
 from .sessions import now
 from .compaction import Budgets, compact_tool, CompactionError, check_view, excerpt, failure_details, failure_message
 from .compaction import history_index, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, validated
@@ -585,8 +586,13 @@ class Agent:
         self._sync_vision()
         self._wait_notice = False
         self._select_turn(prompt)
-        self._edit_recovery = EditRecovery()
         turn = self.session.data["active_turn"]
+        key = (id(self.session), turn.get("start"))
+        if prompt is not None or getattr(self, "_edit_turn", None) != key:
+            self._edit_turn = key
+            self._edit_recovery = EditRecovery()
+            if hasattr(self.tools, "changes"):
+                self.tools.changes = ChangeTracker()
         self._turn_base_elapsed = float(turn.get("elapsed_seconds") or 0.0)
         self._turn_started = time.monotonic()
         if hasattr(self.ui, "set_task_timer"):

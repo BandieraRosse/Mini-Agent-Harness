@@ -661,6 +661,7 @@ class ToolTests(StorageCase):
             partial = self.call("apply_patch", patch=patch)
         self.assertEqual(partial["error_code"], "PARTIAL_WRITE")
         self.assertEqual(partial["applied_files"], ["a.txt"])
+        self.assertEqual([r.status for r in self.registry.changes.records[-2:]], ["applied", "unconfirmed"])
         self.assertNotIn("SECRET", json.dumps(partial))
         self.assertEqual((self.root / "b.txt").read_bytes(), b"old\n")
 

@@ -86,3 +86,18 @@ Windows 排查编码问题时，可在已激活的虚拟环境中用 `python -c 
 - `make complexity` 使用固定版本 Lizard 检查核心包。函数 CCN、有效行数、参数数目和模块物理行数的建议值分别是 10、50、5 和 500，超过 15、80、7 和 700 则需要例外，超过 25、120、10 和 1000 时重点审查。
 - `scripts/complexity.json` 逐项保留历史上限。新增超标项或已有超标项变差会使检查失败。用 `python scripts/check_complexity.py --snapshot` 查看候选基线，人工核对迁移与例外后收紧上限。不要自动覆盖基线来消除失败。
 - `make coverage` 等价于 `python -m coverage run -m unittest discover -s tests -q` 后执行 `python -m coverage report`，报告包含分支。根据未覆盖的行为补测试，不以拆短函数代替验证。
+
+## 编辑回放与离线统计
+
+`make dev` 安装仅用于开发的 Lark。可用以下命令运行合成案例及离线统计。
+
+```bash
+.venv/bin/python -m unittest tests.test_tool_protocol tests.test_patch_recovery tests.test_responses_custom_tools tests.test_turn_lifecycle -q
+.venv/bin/python scripts/analyze_tool_traces.py tests/fixtures/tool_traces/patch_empty_id.json
+```
+
+统计脚本只读命令行指定的已脱敏 JSON，可同时给出多个文件。要求每个文件包含完整的 `messages` 与成对的工具调用和结果，不自动加载增量日志，不执行工具，不输出参数、路径或正文。输入 token 和输出 token 取自可用的会话累计值。不要提交真实会话。
+
+按用户消息划分任务，连续失败到首次成功视为一次恢复序列。首次成功率的分母是首次成功次数加失败序列数，恢复率的分母是失败序列数。各错误率按编辑调用数计算，分母为零时返回 null。重发量统计失败后下一次编辑中的补丁字符数。每次失败到下次编辑前最多记录一个 Shell 候选，候选率以失败调用数为分母。格式或协议错误后读取文件只记录候选次数。跨文件切换和同轮独立意图可能干扰统计，需人工复核。
+
+可复测的任务包括单文件、三文件、五万行以上文件的 60 块修改、转义字符、Makefile 和脚本、重复上下文、审批期间并发写入、局部修复和会话重开。对照实验应固定模型、推理强度、权限、初始内容和任务，分别记录请求次数、用量、耗时和逐字节结果。合成回放不用于推算模型实际成功率。
