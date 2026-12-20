@@ -434,7 +434,7 @@ class APITests(unittest.TestCase):
         request = opener.call_args.args[0]
         self.assertEqual(request.full_url, "https://api.deepseek.com/responses")
         body = json.loads(request.data)
-        self.assertEqual(body["tools"], [{"type": "function", **tools[0]["function"]}])
+        self.assertEqual(body["tools"], [{"type": "function", "strict": False, **tools[0]["function"]}])
         self.assertEqual(body["input"][1:], [reasoning, commentary,
                          {key: value for key, value in call.items() if key != "id"},
                          {"type": "function_call_output", "call_id": "call-1", "output": "README.md"}])
