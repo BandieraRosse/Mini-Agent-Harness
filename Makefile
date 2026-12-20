@@ -15,7 +15,7 @@ run:
 install dev check complexity test coverage:
 	@$(PYTHON) scripts/dev.py --venv "$(VENV)" $@
 
-.PHONY: release rollback
+.PHONY: deploy release rollback
 export VERSION
-release rollback:
+deploy release rollback:
 	$(PYTHON) -m scripts.release $@

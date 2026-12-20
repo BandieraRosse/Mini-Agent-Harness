@@ -175,17 +175,21 @@ def _atomic_write(path, data):
         temporary.unlink(missing_ok=True)
 
 
-def build_release(output, wheel_dir=None, *, commit=None):
-    """Publish archive then manifest; reuse verified wheels or accept offline inputs."""
-    output = Path(output).resolve()
-    if output == (ROOT / "dist/releases").resolve():
-        raise ValueError("Use make release VERSION=x.y.z to publish")
-    print("Building MiniAgent release...", file=sys.stderr, flush=True)
+def source_version():
     version_text = (ROOT / "miniagent" / "__init__.py").read_text(encoding="utf-8")
     match = re.search(r'^__version__\s*=\s*[\'"]([0-9]+\.[0-9]+\.[0-9]+)[\'"]', version_text, re.M)
     if not match:
         raise ValueError("Cannot read MiniAgent version")
-    version = match.group(1)
+    return match.group(1)
+
+
+def build_release(output, wheel_dir=None, *, commit=None):
+    """Publish archive then manifest; reuse verified wheels or accept offline inputs."""
+    output = Path(output).resolve()
+    if output == (ROOT / "dist/releases").resolve():
+        raise ValueError("Use make deploy or make release VERSION=x.y.z to publish")
+    print("Building MiniAgent release...", file=sys.stderr, flush=True)
+    version = source_version()
     files = _source_files()
     if commit is not None:
         if not re.fullmatch("[0-9a-f]{40}", commit):

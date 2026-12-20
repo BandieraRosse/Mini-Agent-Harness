@@ -67,7 +67,9 @@ miniagent --provider openai --base-url https://your-server:8443/v1 --model your-
 
 ## 分发到 Linux、Windows 和 Android Termux
 
-在主服务器按[分发与安装](docs/distribution.md#4-发布更新)发布。已有正式包的主机在项目目录启动分发服务：
+主服务器完成[版本准备](docs/distribution.md#4-发布更新)且分发服务运行后，在干净的 `main` 上执行 `make deploy` 即可部署。命令自动读取版本，只读访问 Git。需要创建正式发布标签时使用 `make release VERSION=x.y.z`。
+
+已有正式包的主机可在项目目录启动分发服务：
 
 ```bash
 python3 scripts/distribute.py --bind 0.0.0.0 --port 8765

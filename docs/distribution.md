@@ -15,7 +15,7 @@ python3 scripts/distribute.py --build --port 8766
 
 第一次构建需要访问 PyPI，下载固定版本的三个纯 Python wheel 并校验 SHA-256；不调用 pip、不安装到系统环境。依赖缓存在项目的 `dist/wheels/`，后续 `--build` 校验本地摘要后直接复用，不再联网。缺失、损坏或不完整的缓存会重新下载；依赖版本变化只下载缺少的新版本。构建时显示下载、缓存命中及完成进度。预览文件位于 `dist/preview/`，服务默认监听 `127.0.0.1`。
 
-正式服务从 `dist/releases/` 读取已发布的清单和压缩包。迁移时同时保留 history 目录、Git 标签和对应提交。已有正式包的主机可直接启动服务：
+正式服务从 `dist/releases/` 读取已发布的清单和压缩包。迁移时同时保留 history 目录、对应提交和已有 Git 标签。已有正式包的主机可直接启动服务：
 
 ```bash
 python3 scripts/distribute.py --bind 0.0.0.0 --port 8765
@@ -72,7 +72,7 @@ PYTHON=/usr/bin/python3.11 sh install-miniagent.sh http://SERVER:8765 \
 
 同一条安装命令也用于更新，保留用户配置和项目会话；更新后退出旧 MiniAgent 并重新启动。需要升级 Termux 软件包时会提示此步骤可能较慢；重定向输出、`TERM=dumb` 或设置 `NO_COLOR` 时使用无色文字。
 
-云服务器更新代码、构建发布包并重启分发服务后，在手机 Termux 输入这一行即可安装或升级（默认分发端口 8765）：
+云服务器部署完成后，在手机 Termux 输入这一行即可安装或升级（默认分发端口 8765）：
 
 ```bash
 curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install-termux.sh | sh
@@ -172,9 +172,23 @@ $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scr
 
 0.4.19 起，交互更新只接受更高版本。同版本不同摘要视为发布冲突。更新源使用 HTTP，请在可信网络中安装。SHA-256 能核对内容，无法单独认证服务身份。使用 `miniagent --version --verbose` 查看发行包对应的提交、摘要与默认更新源。
 
-### 发布流程
+### 日常部署
 
-在 Linux 主服务器上使用 Git、Make、Python 3.10+ 和已安装开发依赖的 .venv。分发服务应在本机 8765 端口运行。先将功能分支合入 main，同步 `miniagent/__init__.py`、`pyproject.toml` 和 [CHANGELOG](../CHANGELOG.md)，提交修改。以 0.4.19 为例：
+已有分发源的 Linux 主服务器需要 Git、Make、Python 3.10+ 和装好开发依赖的 `.venv`（首次运行 `make dev`）。确认本机 8765 端口的分发服务正在运行，并使用当前项目的 `dist/releases/`。
+
+将功能合入 `main`。新版本在提交前同步 `miniagent/__init__.py`、`pyproject.toml` 和 [CHANGELOG](../CHANGELOG.md)。工作树干净后，在项目根目录执行：
+
+```bash
+make deploy
+```
+
+命令读取源码版本，检查提交、现有标签和归档，运行 `make check` 并构建、试装、切换分发清单和服务器启动器。它只读访问 Git，不拉取、提交、打标签或推送。包和历史记录保存在 Git 忽略的 `dist/releases/` 下。没有标签时历史记录中的 `git_tag` 为 `null`。不要用 `git clean -x` 清理分发主机的归档。
+
+同一提交可重复部署。版本已被其他提交占用时，先递增版本并提交上述文件。部署命令不会自动修改版本。更新服务路由时仍需重启服务。
+
+### 正式发布与标签
+
+需要 Git 标签时可直接执行以下流程，也可在日常部署后对同一提交执行。以 0.4.19 为例：
 
 ```bash
 make release VERSION=0.4.19

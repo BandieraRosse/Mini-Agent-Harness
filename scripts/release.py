@@ -26,7 +26,7 @@ def version_key(version):
 
 
 def git(*args):
-    return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+    return subprocess.check_output(["git", "--no-optional-locks", *args], cwd=ROOT, text=True).strip()
 
 
 def preflight(version):
@@ -35,7 +35,9 @@ def preflight(version):
     commit = git("rev-parse", "HEAD")
     tag = "v" + version
     if git("tag", "--list", tag) and git("rev-list", "-1", tag) != commit:
-        raise ValueError("Release tag belongs to another commit")
+        raise ValueError(f"{tag} belongs to another commit. Bump the version and update CHANGELOG.md.")
+    if record_path(version).exists() and recorded(version)["git_commit"] != commit:
+        raise ValueError(f"{version} already archived for another commit. Bump the version and update CHANGELOG.md.")
     for name, prefix in (("miniagent/__init__.py", "__version__ = "), ("pyproject.toml", "version = "),
                          ("CHANGELOG.md", "## ")):
         expected = prefix + (version if name.endswith(".md") else json.dumps(version))
@@ -86,7 +88,7 @@ def check_candidate(manifest, commit):
         raise ValueError("Version is older than release history")
 
 
-def save_candidate(manifest, commit, data):
+def save_candidate(manifest, commit, data, *, git_tag=None):
     verify(manifest, data)
     check_candidate(manifest, commit)
     archive = PUBLIC / manifest["filename"]
@@ -94,7 +96,7 @@ def save_candidate(manifest, commit, data):
         build_release._atomic_write(archive, data)
     path = record_path(manifest["version"])
     if not path.exists():
-        record = {"manifest": manifest, "git_commit": commit, "git_tag": "v" + manifest["version"],
+        record = {"manifest": manifest, "git_commit": commit, "git_tag": git_tag,
                   "built_at": datetime.now(timezone.utc).isoformat()}
         build_release._atomic_write(path, encode(record))
 
@@ -181,14 +183,16 @@ def publish(version):
         if manifest["version"] != version:
             raise ValueError("Unexpected build version")
         tag = "v" + version
-        if git("tag", "--list", tag) and git("tag", "-l", tag, "--format=%(contents:subject)") != tag_message(manifest):
+        tagged = git("tag", "--list", tag)
+        if tagged and git("tag", "-l", tag, "--format=%(contents:subject)") != tag_message(manifest):
             raise ValueError("Release conflicts with tagged archive digest")
         check_candidate(manifest, commit)
         smoke_test(stage, manifest, commit)
         if preflight(version) != commit:
             raise ValueError("Source changed during build")
         check_sources(commit)
-        save_candidate(manifest, commit, (stage / manifest["filename"]).read_bytes())
+        save_candidate(manifest, commit, (stage / manifest["filename"]).read_bytes(),
+                       git_tag=tag if tagged else None)
     return manifest, commit
 
 
@@ -196,19 +200,35 @@ def tag_message(manifest):
     return f"MiniAgent {manifest['version']} SHA-256 {manifest['sha256']}"
 
 
-def main():
+def tag_release(manifest, commit):
+    version = manifest["version"]
+    tag = "v" + version
+    if not git("tag", "--list", tag):
+        git("tag", "-a", tag, commit, "-m", tag_message(manifest))
+    record = recorded(version)
+    if record.get("git_tag") != tag:
+        record["git_tag"] = tag
+        build_release._atomic_write(record_path(version), encode(record))
+
+
+def main(argv=None):
     import fcntl
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("release", "rollback"))
-    args = parser.parse_args()
+    parser.add_argument("action", choices=("deploy", "release", "rollback"))
+    args = parser.parse_args(argv)
     version = os.environ.get("VERSION", "")
+    if args.action == "deploy":
+        source = build_release.source_version()
+        if version and version != source:
+            parser.error(f"VERSION must match source version {source}")
+        version = source
     version_key(version)
     (PUBLIC / "history").mkdir(parents=True, exist_ok=True)
     bin_dir = Path.home() / ".local/bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     with (PUBLIC / ".publish.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.action == "release":
+        if args.action != "rollback":
             manifest, commit = publish(version)
         else:
             record = recorded(version)
@@ -216,11 +236,13 @@ def main():
             if version_key(version) > version_key(distribute._manifest(PUBLIC)["version"]):
                 raise ValueError("Use release to upgrade")
         activate(manifest, commit, install.default_prefix(), bin_dir)
-        tag = "v" + version
-        if args.action == "release" and not git("tag", "--list", tag):
-            git("tag", "-a", tag, commit, "-m", tag_message(manifest))
+        if args.action == "release":
+            tag_release(manifest, commit)
         print(f"Active MiniAgent {version} SHA-256 {manifest['sha256']}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"Deployment failed: {error}") from error

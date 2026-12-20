@@ -1,5 +1,6 @@
 """Local release invariants without a live service or a real launcher."""
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -31,6 +32,35 @@ class ReleaseTests(unittest.TestCase):
         for branch, status in (("feature", ""), ("main", "?? untracked"), ("main", " M tracked")):
             with patch.object(release, "git", side_effect=[branch, status]), self.assertRaises(ValueError):
                 release.preflight("1.0.0")
+
+    @unittest.skipUnless(os.name == "posix", "Linux distribution host")
+    def test_deploy_uses_source_version_without_tagging(self):
+        with (patch.dict(os.environ, VERSION=""),
+              patch.object(Path, "home", return_value=self.root),
+              patch.object(release.build_release, "source_version", return_value="1.0.0"),
+              patch.object(release, "publish", return_value=(manifest(), "abc")) as publish,
+              patch.object(release, "activate") as activate,
+              patch.object(release, "git") as git):
+            release.main(["deploy"])
+            publish.assert_called_once_with("1.0.0")
+            activate.assert_called_once_with(manifest(), "abc", release.install.default_prefix(),
+                                             self.root / ".local/bin")
+            git.assert_not_called()
+
+    def test_release_can_tag_previous_deployment(self):
+        release.save_candidate(manifest(), "abc", b"package")
+        before = release.recorded("1.0.0")
+        self.assertIsNone(before["git_tag"])
+        with patch.object(release, "git", return_value="") as git:
+            release.tag_release(manifest(), "abc")
+            git.assert_called_with("tag", "-a", "v1.0.0", "abc", "-m", release.tag_message(manifest()))
+        self.assertEqual(release.recorded("1.0.0"), dict(before, git_tag="v1.0.0"))
+
+    def test_untagged_version_conflict_stops_before_build(self):
+        release.save_candidate(manifest(), "abc", b"package")
+        with (patch.object(release, "git", side_effect=["main", "", "other", ""]),
+              self.assertRaisesRegex(ValueError, "Bump the version")):
+            release.preflight("1.0.0")
 
     def test_license_must_match_release_commit(self):
         content = b"Test license\n"

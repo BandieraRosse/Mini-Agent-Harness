@@ -26,7 +26,7 @@ python -m miniagent --help
 
 ## 发布
 
-日常调试用 `python scripts/dev.py run`、`make` 或 `python -m miniagent`。临时分支合入 main 后再发布。开发包用 `python3 scripts/build_release.py` 生成到 `dist/preview/`。正式发布和回滚只使用[分发指南](distribution.md#4-发布更新)中的 Make 目标。不要用开发包替换服务器的已安装命令。
+日常调试用 `python scripts/dev.py run`、`make` 或 `python -m miniagent`。开发包用 `python3 scripts/build_release.py` 生成到 `dist/preview/`，不要用开发包替换服务器的已安装命令。合入 main 并按[分发指南](distribution.md#4-发布更新)准备版本后，使用 `make deploy` 部署。需要创建 Git 标签时用 `make release VERSION=x.y.z`，回滚用 `make rollback VERSION=x.y.z`。
 
 ## 验证
 

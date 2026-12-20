@@ -40,7 +40,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 
 ## 正式发布
 
-- 主仓库只从干净的 `main` 执行 `make release VERSION=x.y.z`，服务器也从正式源安装。一个版本对应一个提交和一个 SHA-256。开发包仅用于预览，禁止手动覆盖 `dist/releases/`。
+- 主仓库只从干净的 `main` 部署。日常执行 `make deploy`，只读访问 Git。正式发布并创建标签使用 `make release VERSION=x.y.z`。服务器也从正式源安装。一个版本对应一个提交和一个 SHA-256。开发包仅用于预览，禁止手动覆盖 `dist/releases/`。
 - 先同步版本号和 CHANGELOG，提交后按 [分发指南](docs/distribution.md#4-发布更新) 发布并核对标签。已发布版本有变动时递增版本号。回滚用 `make rollback VERSION=x.y.z`。
 
 ## Windows / PowerShell 文本编辑
