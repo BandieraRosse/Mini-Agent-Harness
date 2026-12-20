@@ -41,10 +41,17 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(Config(model="legacy-model").uses_responses)
         self.assertEqual(Config(model="legacy-model", base_url=Config().endpoint).endpoint, Config().endpoint)
         config = Config(provider="openai")
-        self.assertEqual(config.model, "gpt-6-astra")
+        self.assertEqual(config.model, "gpt-6.3-astra")
         self.assertEqual(config.endpoint, "https://124.221.221.10:8443/v1/responses")
         self.assertEqual(Config(base_url="https://example.com/v1/chat/completions/").endpoint,
                          "https://example.com/v1/chat/completions")
+
+    def test_openai_default_preserves_saved_and_explicit_models(self):
+        prefs = Preferences()
+        self.assertEqual(prefs.config("openai").model, "gpt-6.3-astra")
+        prefs.save(Config(provider="openai", model="gpt-6-astra"))
+        self.assertEqual(Preferences().config().model, "gpt-6-astra")
+        self.assertEqual(Preferences().config(model="gpt-6.2-astra").model, "gpt-6.2-astra")
 
     @unittest.skipIf(os.name == "nt", "POSIX permission bits require Linux/macOS")
     def test_first_key_save_creates_private_directories_and_file(self):

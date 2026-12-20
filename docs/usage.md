@@ -82,7 +82,7 @@ miniagent --no-save --plain
 
 Chat Completions 流解析失败时，会话 `last_failure.stream` 记录事件计数、生成状态、是否读到 [DONE] 等信息。启用 `--phase-diagnostics` 后还保存最近五个 JSON 事件的结构摘要，包括已知字段名、文本长度、工具数量、结束原因及用量标记。摘要不记录正文、工具参数、未知字段名或请求头。
 
-提供 `deepseek` 和 `openai` 两种来源，后者使用 OpenAI 兼容接口及服务 API key。默认模型分别为 `deepseek-flash` 和 `gpt-6-astra`。`login`、`logout`、`login-status` 和 `--account` 已移除。
+提供 `deepseek` 和 `openai` 两种来源，后者使用 OpenAI 兼容接口及服务 API key。默认模型分别为 `deepseek-flash` 和 `gpt-6.3-astra`。显式指定的模型优先于已保存的选择，两者都未指定时使用默认模型。`login`、`logout`、`login-status` 和 `--account` 已移除。
 
 OpenAI 兼容 API 的内置默认地址是本项目服务器的 CLIProxy `https://124.221.221.10:8443/v1`，8444 端口是用量面板。已有保存的地址仍优先使用，可在 `/settings` 修改。旧 `.openai_api_key` 仅迁移到 OpenAI 官方地址。
 

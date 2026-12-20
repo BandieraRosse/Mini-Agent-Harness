@@ -202,7 +202,9 @@ class SettingsTests(unittest.TestCase):
             "gpt-6.2-sol", "gemini-4-neon-xhigh", "claude-sonnet-5-5", "gpt-6.1-sol",
             "gpt-image-2", "claude-sonnet-4-6"])
         self.assertEqual(list(menu.values())[:4], [NEW] * 4)
-        self.assertNotIn(config.model, menu)
+        self.assertEqual(menu[config.model], "ChatGPT · 最新代")
+        absent = Config(provider="openai", model="gpt-6-astra")
+        self.assertNotIn(absent.model, model_menu(absent, names))
         other = Config(provider="openai", model="claude-sonnet-5-5")
         self.assertEqual(list(menu), list(model_menu(other, reversed(names))))
         self.assertEqual(model_menu(other, ["gpt-6.3-astra"]), {"gpt-6.3-astra": "ChatGPT · 最新代"})

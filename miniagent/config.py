@@ -19,7 +19,7 @@ DEFAULT_OUTPUT_TOKENS = 32_768
 
 PROVIDERS = {
     "deepseek": ("https://api.deepseek.com", "deepseek-flash", ".deepseek_api_key"),
-    "openai": ("https://124.221.221.10:8443/v1", "gpt-6-astra", ".openai_api_key"),
+    "openai": ("https://124.221.221.10:8443/v1", "gpt-6.3-astra", ".openai_api_key"),
 }
 API_MODES = ("auto", "responses", "chat")
 EFFORTS = ("auto", "none", "low", "medium", "high", "xhigh", "max")
