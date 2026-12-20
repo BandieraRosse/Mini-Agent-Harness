@@ -403,6 +403,12 @@ class Session:
         if self._pending_appends >= 32:
             self.save()
 
+    def record_traffic(self, sent, received):
+        totals = self.data["usage"].copy()
+        totals["sent_bytes"] = totals.get("sent_bytes", 0) + sent
+        totals["received_bytes"] = totals.get("received_bytes", 0) + received
+        self.data["usage"] = totals
+
     def record_usage(self, usage, *, compact=False, manual=False):
         totals = self.data["usage"].copy()
         counts = usage_counts(usage)
@@ -645,7 +651,7 @@ class Session:
 def _validate_totals(totals):
     if not isinstance(totals, dict):
         raise ValueError("Invalid session usage totals")
-    for key in ("prompt", "completion", "cached", "reasoning"):
+    for key in ("prompt", "completion", "cached", "reasoning", "sent_bytes", "received_bytes"):
         value = totals.get(key, 0)
         if type(value) is not int or value < 0 or type(totals.get(key + "_missing", False)) is not bool:
             raise ValueError("Invalid session usage count")

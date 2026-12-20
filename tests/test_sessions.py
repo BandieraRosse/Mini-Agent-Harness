@@ -42,11 +42,14 @@ class SessionTests(StorageCase):
 
     def test_request_usage_survives_journal_recovery(self):
         self.session.append({"role": "user", "content": "work"})
+        self.session.record_traffic(100, 200)
         self.session.record_usage({"input_tokens": 100, "output_tokens": 10}, compact=True)
+        self.session.record_traffic(300, 500)
         self.session.record_usage({"prompt_tokens": 50, "completion_tokens": 25})
         self.session.append({"role": "assistant", "content": "done"})
         totals = self.reopen().data["usage"]
         self.assertEqual((totals["prompt"], totals["completion"]), (150, 35))
+        self.assertEqual((totals["sent_bytes"], totals["received_bytes"]), (400, 700))
         self.assertEqual(totals["compression"]["prompt"], 100)
         self.assertTrue(totals["cached_missing"])
 

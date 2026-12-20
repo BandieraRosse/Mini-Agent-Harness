@@ -155,14 +155,33 @@ class APITests(unittest.TestCase):
         for mode, data in [('chat', chat), ('responses', responses)]:
             client = ChatClient(Config(provider='openai', api_mode=mode, max_retries=0), 'fake')
             client.activity = Activity()
-            with patch.object(client._opener, 'open', return_value=io.BytesIO(data)):
+            traffic = []
+            client.record_traffic = lambda up, down: traffic.append((up, down))
+            with patch.object(client._opener, 'open', return_value=io.BytesIO(data)) as opened:
                 client.complete([])
+            sent = len(opened.call_args.args[0].data)
+            self.assertEqual(traffic, [(sent, len(data))])
+            self.assertEqual(client.activity.sent, sent)
+            self.assertIn('↑ ', client.activity.label())
             self.assertEqual(client.activity.received, len(data))
             self.assertIn(f'≈{estimate_tokens("".join(parts))} tokens', client.activity.label())
             client.activity.retry(1, 2, 3)
             self.assertIn('1/2', client.activity.label())
             client.activity.attempt()
+            self.assertEqual(client.activity.sent, 0)
             self.assertEqual((client.activity.received, client.activity.units), (0, 0))
+
+    def test_traffic_json_and_rejected_attempt_without_activity(self):
+        client = ChatClient(Config(api_mode="chat", max_retries=1), "fake")
+        traffic = []
+        client.record_traffic = lambda up, down: traffic.append((up, down))
+        error = urllib.error.HTTPError(client.config.endpoint, 503, "busy", Message(), io.BytesIO(b"busy"))
+        raw = b'{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}'
+        with patch.object(client._opener, "open", side_effect=[error, io.BytesIO(raw)]) as opened, \
+                patch("miniagent.transport.time.sleep"):
+            client.complete([], stream=False)
+        sent = len(opened.call_args.args[0].data)
+        self.assertEqual(traffic, [(sent, 4), (sent, len(raw))])
 
     def test_chat_empty_trailers_preserve_text_and_usage(self):
         client = ChatClient(Config(provider='openai', api_mode='chat', max_retries=0), 'secret-token')

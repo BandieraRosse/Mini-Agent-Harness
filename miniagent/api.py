@@ -9,6 +9,7 @@ import socket
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import replace
 
 from . import __version__
@@ -23,8 +24,30 @@ MISSING_REASONING = re.compile(
 )
 
 
+class _CountedBody:
+    """Count only body bytes consumed by the JSON and SSE decoders."""
+
+    def __init__(self, response):
+        self.response = response
+        self.received = 0
+
+    def __getattr__(self, name):
+        return getattr(self.response, name)
+
+    def read(self, size):
+        data = self.response.read(size)
+        self.received += len(data)
+        return data
+
+    def readline(self, size):
+        data = self.response.readline(size)
+        self.received += len(data)
+        return data
+
+
 class ChatClient(Transport):
     activity = None
+    record_traffic = staticmethod(lambda sent, received: None)
     notice = staticmethod(lambda message: None)
     ask_mode = staticmethod(lambda: False)
 
@@ -115,11 +138,14 @@ class ChatClient(Transport):
         self.check_cancelled()
         return result
 
-    def _http_failure(self, error):
+    def _http_failure(self, error, sent=0):
         retry_after = 0
         request_id = self._response_request_id(error)
         try:
-            detail = self._error_body(error.read(16384))
+            raw = error.read(16384)
+            if sent:
+                self.record_traffic(sent, len(raw))
+            detail = self._error_body(raw)
         except (OSError, http.client.HTTPException):
             detail = "Unable to read the provider error"
         finally:
@@ -208,17 +234,26 @@ class ChatClient(Transport):
                 self.config = replace(self.config, grammar_mode="off")
                 self.notice("接口拒绝编辑工具 Grammar，已回退 JSON 函数。")
 
-    def _start_attempt(self, stream):
+    @contextmanager
+    def _completion_response(self, request):
+        with self._opener.open(request, timeout=self.config.timeout) as response:
+            body = _CountedBody(response)
+            try:
+                yield body
+            finally:
+                self.record_traffic(len(request.data), body.received)
+
+    def _start_attempt(self, stream, sent):
         activity = self.activity if stream else None
         if activity:
-            activity.attempt()
+            activity.attempt(sent)
         return {"generated": False, "activity": activity}
 
     def _send(self, config, body, callbacks, stream, diagnostics, once):
         decoder = responses if config.uses_responses else chat
         for attempt in range(self.config.max_retries + 1):
             self.check_cancelled()
-            progress = self._start_attempt(stream)
+            progress = self._start_attempt(stream, len(body))
             retry_after = 0
             request_id = status = None
             phase_fields = set() if diagnostics else None
@@ -231,7 +266,7 @@ class ChatClient(Transport):
                 method="POST",
             )
             try:
-                with self._opener.open(request, timeout=self.config.timeout) as response:
+                with self._completion_response(request) as response:
                     status = getattr(response, "status", None)
                     request_id = self._response_request_id(response)
                     self.check_cancelled()
@@ -239,7 +274,7 @@ class ChatClient(Transport):
                         return decoder.stream(self, response, callbacks, progress, phase_fields)
                     return self._read_json(response, phase_fields, progress, callbacks.text, decoder)
             except urllib.error.HTTPError as error:
-                failure, request_id, retry_after, missing = self._http_failure(error)
+                failure, request_id, retry_after, missing = self._http_failure(error, len(body))
                 failure.http_rejection = not progress["generated"]
                 failure.missing_reasoning = missing
             except (TimeoutError, socket.timeout):

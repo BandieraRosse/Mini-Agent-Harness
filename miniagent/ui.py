@@ -8,12 +8,12 @@ import threading
 from time import monotonic
 
 from . import __version__
-from .activity import Activity
+from .activity import Activity, byte_count
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
 from .composer import PendingQueue
 from .compact_display import restore_reports, count_line
 from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
-from .transcript import TextRecord, Transcript, format_duration, search_records, usage_label
+from .transcript import TextRecord, Transcript, search_records, usage_label
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
 from .presentation import ToolRecord, terminal_text, tool_fragments, preview_args, tool_arguments
 from .security import StreamRedactor
@@ -178,11 +178,12 @@ class Terminal(Transcript):
             return f"{value:,}" + ('+未知' if missing else '')
 
         label = '自恢复起累计' if totals.get('partial_history') else '本会话累计'
-        if (elapsed := self.task_elapsed_seconds()) is not None:
-            context += f' · 任务累计 {format_duration(elapsed)}'
         lines = [context, f"{label} {total(totals)} · 输入 {count('prompt', totals)}"
                  f"（含缓存 {count('cached', totals)}）· 输出 {count('completion', totals)}"
                  f"（含推理 {count('reasoning', totals)}）"]
+        if 'sent_bytes' in totals:
+            sent, received = totals['sent_bytes'], totals.get('received_bytes', 0)
+            lines[1] += f' · 流量 {byte_count(sent + received)}（↑ {byte_count(sent)} · ↓ {byte_count(received)}）'
         if include_compression:
             compact = totals.get('compression', {})
             lines.append(f"其中压缩请求 · 输入 {count('prompt', compact)} · 输出 {count('completion', compact)}")

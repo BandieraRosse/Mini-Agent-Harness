@@ -10,11 +10,12 @@ class Activity:
     def reset(self, phase=''):
         self.phase = phase
         self.started = monotonic()
-        self.received = self.units = 0
+        self.sent = self.received = self.units = 0
         self.retry_until = 0
 
-    def attempt(self):
+    def attempt(self, sent=0):
         self.reset('正在等待模型响应')
+        self.sent = sent
 
     def retry(self, number, limit, delay):
         self.reset(f'正在重试请求 · {number}/{limit}')
@@ -34,6 +35,8 @@ class Activity:
         if self.retry_until:
             return f'{self.phase} · {max(0, self.retry_until - monotonic()):.1f}s 后重试'
         parts = [self.phase, f'{int(monotonic() - self.started)}s']
+        if self.sent:
+            parts.append('↑ ' + byte_count(self.sent))
         if self.received:
             parts.append('↓ ' + byte_count(self.received))
         if self.units:
@@ -54,7 +57,9 @@ def byte_count(size):
         return f'{size} B'
     if size < 1024**2:
         return f'{size / 1024:.1f} KiB'
-    return f'{size / 1024**2:.2f} MiB'
+    if size < 1024**3:
+        return f'{size / 1024**2:.2f} MiB'
+    return f'{size / 1024**3:.2f} GiB'
 
 
 @contextmanager

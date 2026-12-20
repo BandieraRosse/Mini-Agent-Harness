@@ -178,6 +178,15 @@ class UITests(unittest.TestCase):
         self.assertIn('输入 100（缓存 60） · 输出 30（推理 20）', text)
         self.assertIn('输入 50（缓存 0） · 输出 10（推理 0）', text)
 
+    def test_traffic_follows_token_totals_without_extra_row(self):
+        ui = Terminal(Redactor(), plain=True)
+        self.assertNotIn('流量', ui.statistics())
+        ui.usage_provider = lambda: dict(sent_bytes=2**30, received_bytes=2**20)
+        context, totals = ui.statistics().splitlines()
+        self.assertNotIn('流量', context)
+        self.assertTrue(totals.endswith(' · 流量 1.00 GiB（↑ 1.00 GiB · ↓ 1.00 MiB）'))
+        self.assertIn(totals, ui.statistics(include_compression=True))
+
     def test_missing_usage_is_unknown_and_context_cannot_be_negative(self):
         terminal = Terminal(Redactor(), plain=True)
         terminal.context_provider = lambda: (300000, 256000)
@@ -575,7 +584,9 @@ class UITests(unittest.TestCase):
 
         ui = Terminal(Redactor(), plain=True)
         ui.set_task_timer(125.0, running=False)
-        self.assertIn('任务累计 2m05s', ui.statistics())
+        self.assertNotIn('任务累计', ui.statistics())
+        self.assertIn('本会话累计', ui.statistics())
+        self.assertEqual(_timing_suffix(None, ui.task_elapsed_seconds()), ' · 任务累计 2m05s')
         ui.usage({'prompt_tokens': 10, 'completion_tokens': 5}, round_number=4)
         text = ''.join(t for _, t in ui.fragments())
         self.assertIn('第 4 轮 · 本次请求用量', text)
