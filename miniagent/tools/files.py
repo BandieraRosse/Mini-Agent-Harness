@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import difflib
 import errno
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -15,7 +16,10 @@ from ..sessions import COMPACT_LOG, safe_compact_log
 from ..tool_errors import ToolError, tool_failure
 
 
-from .patch import _newline, _apply_hunks, _parse_patch, _parse_context_patch, _locate_context_hunks
+from .patch import _newline, _apply_hunks, _parse_patch
+from .context_patch import PatchSyntax, parse_context
+from .patch_match import locate
+from .patch_retry import mismatch
 from .symbols import PYTHON_SUFFIXES, is_supported_path, list_c_symbols, list_python_symbols
 
 
@@ -294,7 +298,7 @@ class FileTools:
             return {"ok": True, "changed": False, "files": [], "diff": ""}
         diff = "\n".join(self._diff(path, _text(before), _text(after)) for path, before, after in changes)
         if not self._approve_file(diff):
-            return tool_failure("APPROVAL_DENIED", "User declined file changes.", declined=True)
+            return tool_failure("APPROVAL_DENIED", "User declined file changes.", declined=True, files_modified=False)
         staged: list[tuple[Path, Path]] = []
         applied = []
         try:
@@ -317,19 +321,46 @@ class FileTools:
                 "files": [{"path": self._relative(path)} for path, _, _ in changes],
                 "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
 
-    def _apply_patch(self, patch: str) -> dict:
-        context_format = patch.startswith("*** Begin Patch")
-        sections = _parse_context_patch(patch) if context_format else _parse_patch(patch)
-        changes = []
-        seen: set[Path] = set()
+    _pending_patch = None
+
+    def _apply_patch(self, patch: str, patch_id: str | None = None) -> dict:
+        try:
+            if patch_id is not None or patch.lstrip().startswith("***"):
+                sections = parse_context(patch)
+                pending = self._pending_patch if patch_id is not None else None
+                if patch_id is not None:
+                    if not pending:
+                        raise ToolError("No pending edit. Send a fresh full patch.", "EDIT_CONFLICT")
+                    sections = pending.repair(patch_id, sections)
+                return self._prepare_edits(sections.items(), True, pending)
+            return self._prepare_edits(_parse_patch(patch), False, None)
+        except PatchSyntax as exc:
+            return exc.result
+        except ToolError as exc:
+            return tool_failure(exc.code, str(exc)[:2000], files_modified=False)
+
+    def _prepare_edits(self, sections, context, pending):
+        changes, failures, fingerprints = [], [], {}
+        missed = 0
         for name, hunks in sections:
             target = self._path(name)
-            if target in seen:
+            if target in fingerprints:
                 raise ToolError("A patch must contain only one section per file.")
-            seen.add(target)
             original, content = self._read(target)
-            if context_format:
-                hunks = _locate_context_hunks(content, hunks)
+            fingerprints[target] = hashlib.sha256(original).digest()
+            if pending and pending.fingerprints.get(target) != fingerprints[target]:
+                self._pending_patch = None
+                raise ToolError(f"{name} changed since preflight. Send a fresh full patch.", "EDIT_CONFLICT")
+            if context:
+                found = locate(content, name, hunks, failures)
+                missed += len(hunks) - len(found)
+                if len(found) != len(hunks):
+                    continue
+                hunks = found
             updated = _apply_hunks(content, hunks)
             changes.append((target, original, updated.encode("utf-8")))
+        if missed:
+            self._pending_patch, result = mismatch(dict(sections), fingerprints, failures, missed, self.redact)
+            return result
+        self._pending_patch = None
         return self._commit(changes)

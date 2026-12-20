@@ -14,7 +14,7 @@ from .compact_display import restore_reports, count_line
 from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
 from .transcript import TextRecord, Transcript, format_duration, search_records, usage_label
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
-from .presentation import ToolRecord, terminal_text, tool_fragments
+from .presentation import ToolRecord, terminal_text, tool_fragments, preview_args, tool_arguments
 from .security import StreamRedactor
 from .reply import thought
 
@@ -397,12 +397,7 @@ class Terminal(Transcript):
             record = self._stream_tools.get(index)
             if record is None and not (name or safe_arguments):
                 return
-            try:
-                parsed = json.loads(safe_arguments)
-            except ValueError:
-                parsed = {}
-            if not isinstance(parsed, dict):
-                parsed = {}
+            parsed = preview_args(name, safe_arguments)
             if record is None:
                 record = ToolRecord(self._safe(name or '工具调用'), self.redact.value(parsed))
                 record.group = self._group
@@ -435,17 +430,8 @@ class Terminal(Transcript):
             self._stream_tool_redactors.clear()
             self._changed()
 
-    @staticmethod
-    def _tool_arguments(arguments):
-        if isinstance(arguments, str):
-            try:
-                arguments = json.loads(arguments)
-            except ValueError:
-                return {'raw_arguments': arguments}
-        return arguments if isinstance(arguments, dict) else {'arguments': arguments}
-
     def tool(self, name, arguments=None, *, call_id=None):
-        arguments = self._tool_arguments(arguments) if arguments is not None else {}
+        arguments = tool_arguments(arguments) if arguments is not None else {}
         with self._lock:
             index = next((i for i, r in self._stream_tools.items() if call_id and r.call_id == call_id), None)
             if index is None:
@@ -617,6 +603,17 @@ class Terminal(Transcript):
         return self.request_approval(details, rule if rememberable else None)
 
     def request_approval(self, details, rule=None):
+        record = self.current_tool
+        if record:
+            record.awaiting_approval = True
+        try:
+            return self._wait_approval(details, rule)
+        finally:
+            if record:
+                record.awaiting_approval = False
+                self._changed()
+
+    def _wait_approval(self, details, rule):
         request = {'details': details, 'event': threading.Event(), 'allowed': False,
                    'rule': rule}
         with self._lock:
@@ -756,7 +753,7 @@ class Terminal(Transcript):
     def _restore_calls(self, message, records):
         for call in message.get('tool_calls', []):
             function = call['function']
-            args = self._tool_arguments(function['arguments'])
+            args = tool_arguments(function['arguments'])
             record = ToolRecord(function['name'], self.redact.value(args), group=self._group)
             records[call['id']] = record
             self.events.append(record)

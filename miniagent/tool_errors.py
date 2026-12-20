@@ -16,6 +16,7 @@ NEXT_ACTIONS = {
     "UNSUPPORTED_FILE": "Select a supported UTF-8 text file.",
     "EDIT_CONFLICT": "Read the affected file again before preparing a new edit.",
     "PATCH_CONTEXT_MISMATCH": "Read the affected file again and regenerate the patch.",
+    "PATCH_SYNTAX_ERROR": "Fix the indicated patch line and resubmit the complete patch.",
     "APPROVAL_DENIED": "Respect the denial; do not retry through another tool.",
     "APPROVAL_FAILED": "Resolve the approval failure before requesting the action again.",
     "COMMAND_DENIED": "Respect the command restriction; do not bypass it.",

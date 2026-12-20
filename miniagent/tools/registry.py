@@ -113,8 +113,9 @@ SCHEMAS = [
             {"path": _string("Workspace-relative file"), "old_text": _string("Nonempty unique existing text"),
              "new_text": _string("Replacement text")},
             ["path", "old_text", "new_text"]),
-    _schema("apply_patch", "Edit existing files using unique exact context, without line numbers: *** Begin Patch, *** Update File: path, @@, space/minus/plus lines, *** End Patch. Strict unified diff also supported. All files are preflighted; ambiguous context fails. Use create_file for new files.",
-            {"patch": _string("Context patch (preferred) or strict unified diff; no renames/additions/deletions")},
+    _schema("apply_patch", "Edit existing files: *** Begin Patch, *** Update File: path, @@ or @@ exact anchor line, space/minus/plus lines, optional *** End of File, *** End Patch. Match uniquely after anchor. All files preflighted. Use create_file for new files.",
+            {"patch": _string("Context patch (preferred) or strict unified diff; no renames/additions/deletions"),
+             "patch_id": _string("Retry only: send only failed context hunks in original order per file with normal patch headers.")},
             ["patch"]),
     _schema("run_command", "Run a shell command. Shows recent output while running and both ends of long completed logs. If complete=false, pass job_id to poll_command.",
             {"command": _string("Shell command"), "cwd": _string("Workspace-relative directory, default '.'"),
@@ -188,6 +189,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         return result
 
     def bind_session(self, session):
+        if self.session is not session:
+            self._pending_patch = None
         self.session = session
 
     def _read_history(self, id: int, offset: int = 0, limit: int = 8000):

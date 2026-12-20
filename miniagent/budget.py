@@ -153,7 +153,7 @@ def preview_result(message, limit):
             "partial_write", "applied_files", "uncertain", "interrupted", "denied", "declined", "next_offset",
             "has_more", "output_mode", "omitted_range", "skipped_range", "output_tail_end_offset",
             "next_column", "truncated", "scan_truncated", "skipped_files",
-            "skipped_directories")
+            "skipped_directories", "patch_id", "failed_count", "files_modified", "patch_line")
     result = {key: value[key] for key in keep if isinstance(value, dict) and key in value}
     result.update(result_ref=message["tool_call_id"], context_truncated=True,
                   preview=content[:limit // 2] + "\n[... omitted ...]\n" + content[-limit // 2:])

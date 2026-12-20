@@ -7,6 +7,7 @@ The tuples work with prompt_toolkit, but this module needs only the stdlib.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import re
 import unicodedata
 
@@ -37,6 +38,35 @@ class ToolRecord:
     group: int = 0
     elapsed: float | None = None
     expanded: bool = False
+    awaiting_approval: bool = False
+
+
+def tool_arguments(arguments):
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return {"raw_arguments": arguments}
+    return arguments if isinstance(arguments, dict) else {"arguments": arguments}
+
+
+def preview_args(name, arguments):
+    """Display complete lines from a cumulative JSON stream. Never used for execution."""
+    try:
+        parsed = json.loads(arguments)
+        return parsed if isinstance(parsed, dict) else {}
+    except ValueError:
+        if name != "apply_patch":
+            return {}
+    end = arguments.rfind("\\n")
+    if end >= 0:
+        try:
+            parsed = json.loads(arguments[:end + 2] + '"}')
+            if isinstance(parsed, dict) and isinstance(parsed.get("patch"), str):
+                return parsed
+        except ValueError:
+            pass
+    return {}
 
 
 def _clip(text, limit):
@@ -110,8 +140,9 @@ def _edit_paths(record):
     paths = [item.get("path", "?") if isinstance(item, dict) else str(item)
              for item in result.get("files", [])]
     if not paths:
-        paths = [line[6:].split("\t", 1)[0] for line in str(record.args.get("patch", "")).splitlines()
-                 if line.startswith("+++ b/")]
+        paths = [line.removeprefix("*** Update File: ").removeprefix("+++ b/").split("\t", 1)[0]
+                 for line in str(record.args.get("patch", "")).splitlines()
+                 if line.startswith(("+++ b/", "*** Update File: "))]
     return ", ".join(paths) or str(result.get("path", record.args.get("path", "files")))
 
 
@@ -190,7 +221,10 @@ def _edit_heading(record, name, args, result):
     diff = record.review or result.get("diff") or args.get("patch", "")
     if diff:
         added, removed = _diff_counts(diff)
-        title += f" · +{added} −{removed}"
+        prefix = "计划 " if name == "apply_patch" and not result.get("ok") else ""
+        title += f" · {prefix}+{added} −{removed}"
+    if result.get("files_modified") is False:
+        title += " · 未写入"
     if result.get("changed") is False:
         title += " · no changes"
     return ("Create" if name == "create_file" else "Edit"), _short(_edit_paths(record)), title
@@ -349,6 +383,25 @@ def _details(record, result):
         yield from _block("变更预览" if record.review else "变更", diff, diff=True)
 
 
+def _status(record, failed, running, result):
+    if record.interrupted:
+        return "已中断"
+    if result.get("denied") or result.get("declined"):
+        return "已拒绝"
+    if result.get("status") in {"timed_out", "cancelled"}:
+        return {"timed_out": "超时", "cancelled": "已取消"}[result["status"]]
+    if record.streaming:
+        return "生成中"
+    if record.name == "apply_patch":
+        if record.awaiting_approval:
+            return "等待审批"
+        if running and not record.review:
+            return "预检查中"
+        if failed and result.get("files_modified") is False:
+            return "预检查失败"
+    return "失败" if failed else "执行中" if running else "完成"
+
+
 def _tool_heading(record, width, state, failed, running, result):
     action, path, suffix = _heading(record, width)
     fragments = [(f"class:tool.{state}", "• "), ("class:tool.command", action)]
@@ -356,13 +409,7 @@ def _tool_heading(record, width, state, failed, running, result):
         fragments.extend([("", " "), ("class:path", _clip(path, max(12, width - 24)))])
     if suffix:
         fragments.append(("" if record.name == "run_command" else "class:tool.muted", suffix))
-    status = "失败" if failed else "生成中" if record.streaming else "执行中" if running else "完成"
-    if result.get("status") in {"timed_out", "cancelled"}:
-        status = {"timed_out": "超时", "cancelled": "已取消"}[result["status"]]
-    if result.get("denied") or result.get("declined"):
-        status = "已拒绝"
-    if record.interrupted:
-        status = "已中断"
+    status = _status(record, failed, running, result)
     fragments.append((f"class:tool.{state}", f" · {status}"))
     return fragments
 
@@ -504,9 +551,30 @@ def search_note_record(notes, group=0) -> ToolRecord | None:
     )
 
 
+def _patch_info(record, result, detailed):
+    if record.name != "apply_patch":
+        return
+    if record.streaming:
+        patch = str(record.args.get("patch", ""))
+        for section in patch.split("*** Update File: ")[1:7]:
+            path, _, body = section.partition("\n")
+            added, removed = _diff_counts(body)
+            yield "class:tool.muted", f"  {_short(path)}  +{added} −{removed}\n"
+    for item in result.get("failed_hunks", ()):
+        where = item.get("near_line") or item.get("candidate_lines", "")
+        yield "class:tool.error", f"  {item['path']} · 块 {item['hunk']} · {item['reason']} {where}\n"
+        if detailed and "expected" in item:
+            yield from _block("预期原文", repr(item["expected"]))
+        if detailed and "actual" in item:
+            yield from _block("附近原文", repr(item["actual"]))
+    if result.get("diagnostics_truncated"):
+        yield "class:tool.muted", f"  共 {result['failed_count']} 个失败块，仅显示前 5 个。\n"
+
+
 def _tool_body(record, result, detailed, failed, width, interactive):
     fragments = []
     generic_exit = result.get("error_code") == "COMMAND_FAILED" and result.get("exit_code") is not None
+    fragments.extend(_patch_info(record, result, detailed))
     if result.get("error") and (detailed or not generic_exit):
         error = result["error"] if detailed else _short(result["error"], max(8, width - 4))
         fragments.extend(_block("错误", error, style="class:tool.error"))
