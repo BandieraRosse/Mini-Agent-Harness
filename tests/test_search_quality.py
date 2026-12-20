@@ -45,6 +45,8 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(item["published_date"], "")
         self.assertEqual(item["date_source"], "bing_rss_pubDate")
         self.assertEqual(item["date_confidence"], "low")
+        self.assertIn("feed timestamp", result["date_note"])
+        self.assertNotIn("source_note", result)
         self.assertEqual(bing.result_date("Thu, 17 Dec 2026 12:00:00 GMT"), "2026-12-17")
         self.assertEqual(bing.result_date("not a date"), "")
 
@@ -54,6 +56,8 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(result["results"], [])
         self.assertEqual(result["quality"], "empty")
         self.assertEqual(result["suggested_sources"], ["https://openai.com/news/"])
+        self.assertIn("unvisited", result["source_note"])
+        self.assertNotIn("date_note", result)
         self.assertEqual(self.approve.call_count, 3)
         urls = [parse_qs(urlsplit(call.args[0]).query) for call in self.send.call_args_list]
         self.assertTrue(all("site:openai.com" in item["q"][0] for item in urls))

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..tool_errors import ToolError, tool_failure
+from ..tool_protocol import PATCH_LINES
 from ..edit_recovery import edit_result
 from ..change_tracker import ChangeTracker
 
@@ -137,7 +138,9 @@ SCHEMAS = [
             {"path": _string("Workspace-relative file"), "old_text": _string("Nonempty unique existing text"),
              "new_text": _string("Replacement text")},
             ["path", "old_text", "new_text"]),
-    _schema("apply_patch", "Edit existing files: *** Begin Patch, *** Update File: path, @@ or @@ exact anchor line, space/minus/plus lines, optional *** End of File, *** End Patch. Match uniquely after anchor. All files preflighted. Use create_file for new files.",
+    _schema("apply_patch", "Edit existing files: *** Begin Patch, *** Update File: path, @@ or @@ exact anchor line, "
+            "space/minus/plus lines, optional *** End of File, *** End Patch. All files preflighted. "
+            "Use create_file for new files. " + PATCH_LINES,
             {"patch": _string("Full context patch or strict unified diff; no renames/additions/deletions")},
             ["patch"]),
     _schema("repair_patch", "Only after PATCH_CONTEXT_MISMATCH with patch_id. Send all failed hunks only, in original order per file, with normal context patch headers.",
@@ -228,7 +231,9 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         return [*(turn or {}).get("skills", []), *(self.profile or {}).get("skills", [])]
 
     def skill_catalog(self):
-        return self.redact(self.skills.catalog(self._selected_skills())) if self.skills else ""
+        if not self.skills or not self._allowed("read_skill"):
+            return ""
+        return self.redact(self.skills.catalog(self._selected_skills()))
 
     def _read_skill(self, name: str, path: str = "SKILL.md", offset: int = 0):
         if not self.skills:

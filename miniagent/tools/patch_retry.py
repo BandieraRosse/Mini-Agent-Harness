@@ -59,6 +59,7 @@ def mismatch(sections, fingerprints, failures, missed, redact):
     if missed == len(failures) and cacheable(sections):
         pending = PendingPatch(secrets.token_hex(8), time.monotonic() + 600, sections, fingerprints, failures)
         result.update(patch_id=pending.id, next_action=(
-            "Use repair_patch with patch_id and a context patch containing only the failed hunks "
+            "Nearby text is a hint, not a match. Check every failed hunk. "
+            "Use repair_patch with patch_id and a context patch containing only the corrected failed hunks "
             "in original order per file. All files will be rechecked."))
     return pending, result

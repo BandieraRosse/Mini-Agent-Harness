@@ -50,6 +50,14 @@ class CustomPatch(StorageCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_patch_guidance_in_both_formats(self):
+        for grammar in (False, True):
+            wire = self.client._payload([], self.tools.schemas, False)["tools"] if grammar else self.tools.schemas
+            specs = [tool.get("function", tool) for tool in wire]
+            spec = next(s for s in specs if s.get("name") == "apply_patch")
+            self.assertEqual(spec.get("type") == "custom", grammar)
+            self.assertIn("\\ No newline at end of file", spec["description"])
+
     @skipUnless(lark, "Optional grammar validation requires lark")
     def test_grammar(self):
         parser = lark.Lark(patch_grammar(), parser="lalr")

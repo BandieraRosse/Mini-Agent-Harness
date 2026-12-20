@@ -220,6 +220,18 @@ def _summary(provider, queries, rows, limit):
                 total_candidates=len(rows), returned_count=len(results), results=results)
 
 
+def _bing_summary(queries, rows, limit, domains):
+    result = _summary("bing", queries, rows, limit)
+    if any("search_result_date" in row for row in result["results"]):
+        result["date_note"] = "search_result_date is a feed timestamp, not proof of publication. Check the page."
+    if domains and result["quality"] != "good":
+        sources = [{"url": "https://openai.com/news/"}, {"url": "https://www.anthropic.com/news"}]
+        result["suggested_sources"] = [item["url"] for item in bing.restrict(sources, domains)]
+        if result["suggested_sources"]:
+            result["source_note"] = "suggested_sources are unvisited leads. Verify before citing."
+    return result
+
+
 def _site_filter(query, domains):
     # Only interpret one unquoted, standalone site operator. Preserve complex syntax.
     matches = list(re.finditer(r"(?i)(?<!\S)site:([a-z0-9.-]{1,253})(?!\S)", query))
@@ -388,11 +400,7 @@ class WebTools:
                 if retry:
                     current, prefix = retry
                     formats.insert(0, True)
-        result = _summary("bing", queries, rows, limit)
-        if domains and result["quality"] != "good":
-            sources = [{"url": "https://openai.com/news/"}, {"url": "https://www.anthropic.com/news"}]
-            result["suggested_sources"] = [item["url"] for item in bing.restrict(sources, domains)]
-        return result
+        return _bing_summary(queries, rows, limit, domains)
 
     def _web_fetch(self, url, offset=0, limit=8000):
         for _ in range(4):

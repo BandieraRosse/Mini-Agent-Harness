@@ -43,6 +43,8 @@ class PatchRecovery(StorageCase):
         self.approve.assert_not_called()
         self.assertEqual(other.read_bytes(), b"first\n")
         token = result["patch_id"]
+        self.assertIn("repair_patch", result["next_action"])
+        self.assertIn("only the corrected failed hunks", result["next_action"])
         correction = ("@@\n-from .transcript import TextRecord, Transcript, search_records\n+updated import\n"
                       "@@\n-    def usage(self, usage, *, compact=False):\n+updated method")
         self.assertFalse(self.edit("@@\n-first\n+bad", patch_id=token)["ok"])

@@ -100,6 +100,23 @@ class AgentTests(StorageCase):
         self.assertEqual(agent.request_messages(), original)
         self.assertEqual(agent.fixed, original)
 
+    def test_prompt_selects_only_visible_capabilities(self):
+        from miniagent.prompts import active_instructions, instruction
+        from miniagent.tools.registry import SCHEMAS
+        full = instruction("instructions")
+        self.assertLessEqual(estimate_tokens(full), 2000)
+        fixed = [{"role": "system", "content": full + "\n\nWorkspace: example"}]
+        cases = {"Planning": "update_plan", "Skills": "read_skill", "Editing": "replace_text",
+                 "Background tasks": "run_command", "Web sources": "web_fetch"}
+        for title, name in cases.items():
+            with self.subTest(name=name):
+                schemas = [s for s in SCHEMAS if s["function"]["name"] == name]
+                text = active_instructions(fixed, schemas)[0]["content"]
+                self.assertEqual([key for key in cases if f"## {key}\n" in text], [title])
+                self.assertIn("## Permissions", text)
+                self.assertTrue(text.endswith("Workspace: example"))
+                self.assertNotIn("No newline at end of file", text)
+
     def test_responses_preview_reconciles_once_after_validation_and_redacts(self):
         from miniagent.ui import Terminal
         ui = self.ui = Terminal(Redactor("test-secret-key"), plain=True)

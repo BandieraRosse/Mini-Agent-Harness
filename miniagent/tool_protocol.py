@@ -40,10 +40,16 @@ def parse_repair(text):
     return {"patch_id": match[1], "patch": body}
 
 
+PATCH_LINES = (
+    "Match uniquely after the optional @@ anchor line. Prefix blank lines too (space, + or -). "
+    "For a final line without LF, follow it with a separate `\\ No newline at end of file` line "
+    "on each affected side."
+)
+
+
 CUSTOM_TOOLS = {
     "apply_patch": (patch_grammar, lambda text: {"patch": text},
-                    "Edit existing files. Write a full context patch with exact anchors and unique context. "
-                    "Use create_file for new files."),
+                    "Edit existing files with a full context patch. Use create_file for new files. " + PATCH_LINES),
     "create_file": (create_grammar, parse_create,
                     "Create a new UTF-8 file and parents, including outside workspace. No overwrite. "
                     "First line: *** Create File: <path> then newline and exact file content. No end marker or + prefix."),

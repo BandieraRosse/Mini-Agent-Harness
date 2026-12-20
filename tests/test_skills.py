@@ -60,6 +60,18 @@ class SkillTests(StorageCase):
         self.assertEqual(result["tool_call_id"], "s1")
         self.assertEqual(json.loads(result["content"])["content"], "Private instructions")
 
+    def test_skill_catalog_follows_tool_allowlist(self):
+        self.skill("review")
+        tools = self.registry()
+        client = ScriptedClient([completion(), completion()])
+        agent = Agent(client, self.session, tools, [], self.ui)
+        tools.profile = {"tools": ["read_file"]}
+        self.assertTrue(agent.run("inspect"))
+        self.assertNotIn("Available Skills", str(client.requests[0]["messages"]))
+        tools.profile = {"tools": ["read_skill"]}
+        self.assertTrue(agent.run("inspect again"))
+        self.assertIn("workspace:review", str(client.requests[1]["messages"]))
+
     def test_policy_multiple_mentions_shadow_and_turn_scope(self):
         self.skill("demo", implicit=False)
         self.skill("demo", base=self.home, body="global version")
