@@ -256,6 +256,7 @@ class Application:
         self.configure_terminal()
         self.update_header()
         ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · /search 联网 · / 查看命令")
+        ui.mark_startup()
         task = args.prompt or args.task
         interactive = not task and ui.tty
         if interactive and not args.no_update_check:
@@ -265,6 +266,8 @@ class Application:
         selected = self.initial_source() if interactive and not (args.resume or args.manager) else None
         self.initialize(interactive)
         commands.search(self, "")
+        if not args.resume:
+            ui.mark_startup()
         if selected:
             try:
                 self.connect()
@@ -342,9 +345,8 @@ class Application:
             model += " · " + self.config.reasoning_effort
         if self.session.viewer:
             model = str(self.session.data.get("model")) + " · 只读查看 /takeover"
-        if self.ui.editor and self.session.data.get("title"):
-            model += " · " + self.session.data["title"]
-        self.ui.set_header(self.workspace, self.config.provider, model, save=not self.args.no_save)
+        self.ui.set_header(self.workspace, self.config.provider, model, save=not self.args.no_save,
+                           session_title=self.session.data.get("title"))
 
     def initialize(self, interactive, *, saved_only=False):
         ui, args = self.ui, self.args

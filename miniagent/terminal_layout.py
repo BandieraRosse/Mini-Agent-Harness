@@ -5,13 +5,98 @@ from typing import NamedTuple
 
 from prompt_toolkit.application import get_app
 from prompt_toolkit.data_structures import Point
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.layout import Window
-from prompt_toolkit.layout.containers import HSplit
+from prompt_toolkit.layout.containers import ConditionalContainer, Float, FloatContainer, HSplit
 from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import Processor, Transformation
 from prompt_toolkit.layout.screen import Char, WritePosition
 from prompt_toolkit.mouse_events import MouseButton, MouseEventType
 from prompt_toolkit.utils import get_cwidth
+
+from . import __version__
+from .activity import byte_count
+
+
+def root_layout(terminal, body, composer_pane, menu_pane, footer, get_columns):
+    return FloatContainer(HSplit([
+        ConditionalContainer(Window(FormattedTextControl(f'MiniAgent {__version__}'),
+                                    height=1, style='class:heading'),
+                             filter=Condition(lambda: terminal._header is not None and terminal.show_welcome())),
+        body,
+        menu_pane,
+        *composer_pane,
+        ConditionalContainer(Window(FormattedTextControl(lambda: terminal.session_status(get_columns())),
+                                    height=1, style='class:pending'),
+                             filter=Condition(lambda: terminal._header is not None)),
+        Window(FormattedTextControl(lambda: terminal.statistics(columns=get_columns())), dont_extend_height=True,
+               wrap_lines=True, style='class:stats'),
+        Window(FormattedTextControl(footer), height=1, style='class:toolbar'),
+    ]), floats=[Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=9))])
+
+
+def _fit_line(text, budget):
+    if budget <= 0:
+        return ''
+    used = 0
+    cut = None
+    for i, char in enumerate(text):
+        used += get_cwidth(char)
+        if used >= budget and cut is None:
+            cut = i
+        if used > budget:
+            return text[:cut] + '…'
+    return text
+
+
+def short_tokens(value):
+    if value < 1000:
+        return str(value)
+    # Promote at the rounding boundary rather than displaying 1000K.
+    scale, unit = (1_000_000, 'M') if value >= 999_950 else (1000, 'K')
+    decimals = 2 if value < 10 * scale else 1
+    return f'{value / scale:.{decimals}f}'.rstrip('0').rstrip('.') + unit
+
+
+def usage_line(totals, columns):
+    """Keep the token total visible before optional breakdowns and traffic."""
+    def count(*keys):
+        value = short_tokens(sum(totals.get(key, 0) for key in keys))
+        return value + '+未知' if any(totals.get(key + '_missing') for key in keys) else value
+
+    label = '恢复后累计' if totals.get('partial_history') else '累计'
+    total = f"{label} {count('prompt', 'completion')} tokens"
+    inputs, outputs = count('prompt'), count('completion')
+    summary = f'{total} · 输入 {inputs} · 输出 {outputs}'
+    detail = f"{summary} · 缓存 {count('cached')} · 推理 {count('reasoning')}"
+    traffic = ''
+    if 'sent_bytes' in totals:
+        traffic = ' · 流量 ' + byte_count(totals['sent_bytes'] + totals.get('received_bytes', 0))
+    for line in (detail + traffic, detail, summary + traffic, summary, total):
+        if get_cwidth(line) <= columns:
+            return line
+    return _fit_line(total.removesuffix(' tokens'), columns)
+
+
+def session_line(columns, model, directory, title, approval, saving, heartbeat):
+    """Share spare cells between variable fields, reserving permission visibility."""
+    compact = columns < 74
+    sep = ' · ' if not compact else ' '
+    suffix = approval if compact else f'权限: {approval} · 保存: {saving}'
+    if heartbeat:
+        suffix += sep + (heartbeat[-1:] if compact else heartbeat)
+    available = columns - get_cwidth(suffix) - 3 * len(sep)
+    if available < 6:
+        return [('class:heading', _fit_line(suffix, columns))]
+    fields = [model, directory, title]
+    widths = [get_cwidth(field) for field in fields]
+    for n, i in enumerate(sorted(range(3), key=widths.__getitem__)):
+        widths[i] = min(widths[i], available // (3 - n))
+        available -= widths[i]
+    return [('class:heading', _fit_line(model, widths[0])), ('', sep),
+            ('class:path', _fit_line(directory, widths[1])), ('', sep),
+            ('', _fit_line(title, widths[2])), ('', sep + suffix)]
 
 
 class FoldRow(NamedTuple):
@@ -20,7 +105,7 @@ class FoldRow(NamedTuple):
     clickable: bool
 
 
-def fold_rows(fragments, targets):
+def fold_rows(fragments, targets, user_headings=None):
     """Map logical rows, including multi-line fragments and the user band margin."""
     result = {}
     headings = {}
@@ -28,6 +113,10 @@ def fold_rows(fragments, targets):
     for index, (style, text) in enumerate(fragments):
         if style == 'class:user' and text.startswith('› '):
             row += 1
+            if user_headings is not None:
+                # The final row is either padding or the inline token count.
+                body = text[2:].rsplit('\n', 2)[0]
+                user_headings.append((row, ' '.join(body.split())))
         if index in targets:
             event, size = targets[index]
             heading, end = headings.setdefault(id(event), row), index + size
@@ -42,12 +131,30 @@ def fold_rows(fragments, targets):
     return result
 
 
-def draw_collapse_bar(screen, handlers, position, title):
-    """Draw one viewport-only line, keeping it out of selection and scrollback."""
+def pinned_user(headings, row, col):
+    """Find the turn at the viewport edge, including its leading margin."""
+    index = bisect_right(headings, row + 1, key=lambda item: item[0]) - 1
+    if index >= 0:
+        heading, preview = headings[index]
+        if heading < row or (heading == row and col):
+            return heading, preview
+    return None
+
+
+def draw_transcript_bar(screen, handlers, position, user, title):
+    """Share one overlay row so paging with one line of overlap skips no text."""
     area = WritePosition(position.xpos, position.ypos, position.width, 1)
-    label = '  ▴ 收起 · ' + title.removeprefix('• ')
-    bar = Window(FormattedTextControl(label), style='class:fold reverse', always_hide_cursor=True)
+    parts = []
+    if title is not None:
+        label = '  ▴ 收起 ' if user else '  ▴ 收起 · ' + title.removeprefix('• ')
+        parts.append(('class:fold reverse', label))
+    split = get_cwidth(parts[0][1]) if parts else 0
+    if user:
+        parts.append(('class:user bold', _fit_line(' ↑ › ' + user[1], position.width - split)))
+    style = 'class:user' if user else 'class:fold reverse'
+    bar = Window(FormattedTextControl(parts), style=style, always_hide_cursor=True)
     bar.write_to_screen(screen, handlers, area, '', True, 0)
+    return split if user else position.width
 
 
 class TranscriptActivity:

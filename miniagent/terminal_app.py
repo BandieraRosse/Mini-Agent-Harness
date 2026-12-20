@@ -14,10 +14,9 @@ from prompt_toolkit.key_binding.bindings.mouse import load_mouse_bindings
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
-from prompt_toolkit.layout.containers import ConditionalContainer, Float, FloatContainer
+from prompt_toolkit.layout.containers import ConditionalContainer
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.margins import ScrollbarMargin
-from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import BeforeInput, ConditionalProcessor, PasswordProcessor
 from prompt_toolkit.layout.screen import Char
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType, MouseModifier
@@ -32,7 +31,8 @@ from .composer import (PasteStore, handle_composer_selection_key, paste_highligh
 from .input import (MenuBack, menu_hint, register_approval, TaskMenu, cancel_hint, highlight_command,
                     register_completion_bindings, register_editing_bindings)
 from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
-                              draw_collapse_bar, fold_rows, follow_frame, highlight_range, wrap_transcript)
+                              draw_transcript_bar, fold_rows, follow_frame, highlight_range, pinned_user, root_layout,
+                              wrap_transcript)
 from .session_picker import register_picker_keys
 from .transcript import format_duration
 
@@ -115,20 +115,6 @@ def _composer_pane(terminal, composer, choosing, activity, show_follow_control, 
             ConditionalContainer(follow_frame(composer, activity, show_follow_control, last), filter=~choosing))
 
 
-def _root_layout(terminal, body, composer_pane, menu_pane, footer, get_columns):
-    return FloatContainer(HSplit([
-        ConditionalContainer(Window(FormattedTextControl(lambda: terminal.header(get_columns())),
-                                    height=Dimension(max=4), dont_extend_height=True, wrap_lines=True),
-                             filter=Condition(lambda: terminal._header is not None)),
-        body,
-        menu_pane,
-        *composer_pane,
-        Window(FormattedTextControl(terminal.statistics), dont_extend_height=True,
-               wrap_lines=True, style='class:stats'),
-        Window(FormattedTextControl(footer), height=1, style='class:toolbar'),
-    ]), floats=[Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=9))])
-
-
 def build_app(terminal, styles):
     bindings = KeyBindings()
     editing = KeyBindings()
@@ -194,6 +180,7 @@ def build_app(terminal, styles):
         get_prefix_width=lambda: get_cwidth(terminal._safe((terminal._request or {}).get('label', '') + ' › ')),
         reading=reading, secret=secret, has_menu=has_menu)
     user_rows, indented = set(), set()
+    user_headings = []
     snapshot, rows, row_starts = [], [Point(0, 0)], [0]
     cached, fold_map, viewport_width = None, {}, 1
     selection = {'start': None, 'end': None, 'dragging': False, 'edge': 0, 'text': '', 'tabs': [], 'decorations': []}
@@ -202,6 +189,7 @@ def build_app(terminal, styles):
 
     def clear_selection():
         selection.update(start=None, end=None, dragging=False, edge=0, target=None)
+        selection.pop('bar', None)
 
     def holding_selection():
         return selection['dragging'] or selection['start'] != selection['end']
@@ -247,7 +235,8 @@ def build_app(terminal, styles):
             fragments, _, targets = cached
         if cached is None or cached[0] is not fragments or cached[1] != width:
             fold_map.clear()
-            fold_map.update(fold_rows(fragments, targets))
+            user_headings.clear()
+            fold_map.update(fold_rows(fragments, targets, user_headings))
             (snapshot, selection['tabs'], selection['decorations'],
              user_rows, indented) = _transcript_layout(fragments)
             selection['text'] = fragment_list_to_text(snapshot)
@@ -282,7 +271,8 @@ def build_app(terminal, styles):
         height = info.window_height if info else 13
         top = max(0, len(rows) - height) if terminal._scroll_line is None else terminal._scroll_line
         # Keep the heading visible even when the bottom collapse link was used.
-        terminal._scroll_line = min(top, row_starts[heading])
+        reserve = height > 1 and pinned_user(user_headings, heading, 0) is not None
+        terminal._scroll_line = min(top, max(0, row_starts[heading] - int(reserve)))
         terminal.toggle_record(target)
         activity.observed = None
 
@@ -321,14 +311,19 @@ def build_app(terminal, styles):
                 return entry
             return None
 
-        def bar_click(self, event, entry):
+        def bar_click(self, event, entry, user):
+            target = entry.event if entry else user
             if event.event_type == MouseEventType.MOUSE_DOWN:
+                buffer.exit_selection()
                 clear_selection()
-                selection['bar'] = (entry.event, event.position)
+                selection['bar'] = (target, event.position)
             elif event.event_type == MouseEventType.MOUSE_UP:
-                target, point = selection.pop('bar', (None, None))
-                if target is entry.event and point == event.position:
-                    toggle_target(target, entry.heading)
+                pressed, point = selection.pop('bar', (None, None))
+                if point == event.position:
+                    if entry and pressed is target:
+                        toggle_target(target, entry.heading)
+                    elif not entry and pressed == user:
+                        terminal._scroll_line = row_starts[user[0]]
 
         def _write_to_screen_at_index(self, screen, mouse_handlers, write_position, parent_style, erase_bg):
             super()._write_to_screen_at_index(screen, mouse_handlers, write_position, parent_style, erase_bg)
@@ -347,18 +342,20 @@ def build_app(terminal, styles):
                             line[x] = Char(' ', 'class:user ' + cell.style)
 
             pinned = self.pinned_heading(info)
-            if pinned:
-                title = fragment_list_to_text(info.ui_content.get_line(pinned.heading))
-                draw_collapse_bar(screen, mouse_handlers, write_position, title)
+            user = pinned_user(user_headings, *info.visible_line_to_row_col[0]) if info.window_height > 1 else None
+            if pinned or user:
+                title = fragment_list_to_text(info.ui_content.get_line(pinned.heading)) if pinned else None
+                split = draw_transcript_bar(screen, mouse_handlers, write_position, user, title)
 
             def handle(mouse_event):
                 release = selection['dragging'] and mouse_event.event_type == MouseEventType.MOUSE_UP
                 if (mouse_event.button != MouseButton.LEFT and not release
                         or self not in app.layout.walk_through_modal_area()):
                     return original(mouse_event)
-                if (pinned and mouse_event.position.y == write_position.ypos
+                if ((pinned or user) and mouse_event.position.y == write_position.ypos
                         and not selection['dragging'] and not mouse_event.modifiers):
-                    return self.bar_click(mouse_event, pinned)
+                    entry = pinned if mouse_event.position.x < write_position.xpos + split else None
+                    return self.bar_click(mouse_event, entry, user)
                 selection.pop('bar', None)
                 return self.select_at(mouse_event, write_position, original)
 
@@ -680,7 +677,7 @@ def build_app(terminal, styles):
         follow_hint = ' · Enter 立即发送' if withdrawable() else (' · Enter 追加指令' if following() else '')
         return f' {state}{queued}{follow_hint} · {cancel_hint(terminal, buffer)} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
-    root = _root_layout(terminal, body,
+    root = root_layout(terminal, body,
         _composer_pane(terminal, composer, choosing, activity, show_follow_control, last, lambda: app.output.get_size().columns),
         _menu_pane(terminal, task_menu, menu_window, choosing), footer, lambda: app.output.get_size().columns)
     app = UnifiedApplication(layout=Layout(root, focused_element=control), key_bindings=bindings,

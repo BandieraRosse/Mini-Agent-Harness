@@ -178,6 +178,27 @@ class UITests(unittest.TestCase):
         self.assertIn('输入 100（缓存 60） · 输出 30（推理 20）', text)
         self.assertIn('输入 50（缓存 0） · 输出 10（推理 0）', text)
 
+    @unittest.skipUnless(importlib.util.find_spec('prompt_toolkit'), 'requires enhanced terminal')
+    def test_footer_compacts_token_counts_but_status_keeps_exact_usage(self):
+        from miniagent.terminal_layout import short_tokens
+        from prompt_toolkit.utils import get_cwidth
+        for value, expected in [(0, '0'), (999, '999'), (1000, '1K'), (1234, '1.23K'),
+                                (12500, '12.5K'), (999949, '999.9K'), (999950, '1M'),
+                                (1000000, '1M'), (1234567, '1.23M'), (12300000, '12.3M')]:
+            self.assertEqual(short_tokens(value), expected)
+        ui = Terminal(Redactor(), plain=True)
+        ui.usage_provider = lambda: dict(prompt=1200000, completion=34567, cached=10000,
+                                         reasoning=1234, sent_bytes=2048, received_bytes=1024)
+        wide = ui.statistics(columns=120).splitlines()[1]
+        self.assertEqual(wide, '累计 1.23M tokens · 输入 1.2M · 输出 34.6K · 缓存 10K · 推理 1.23K · 流量 3.0 KiB')
+        for width in (20, 40, 60, 80):
+            line = ui.statistics(columns=width).splitlines()[1]
+            self.assertIn('累计 1.23M', line)
+            self.assertLessEqual(get_cwidth(line), width)
+        self.assertIn('本会话累计 1,234,567', ui.statistics(include_compression=True))
+        ui.usage_provider = lambda: dict(prompt=1234, completion_missing=True, partial_history=True)
+        self.assertIn('恢复后累计 1.23K+未知', ui.statistics(columns=40))
+
     def test_traffic_follows_token_totals_without_extra_row(self):
         ui = Terminal(Redactor(), plain=True)
         self.assertNotIn('流量', ui.statistics())

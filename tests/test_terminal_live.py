@@ -327,6 +327,86 @@ class LiveTerminalTests(unittest.TestCase):
             env.send(keys)
             self.assertEqual(ui.read(), 'draft')
 
+    def test_pinned_user_tracks_scrolling_and_jumps_without_changing_draft(self):
+        with self.terminal() as env:
+            ui = env.ui
+            ui.user('第一轮')
+            ui.notice('\n'.join(str(i) for i in range(12)))
+            ui.user('第二轮\n继续处理')
+            ui.notice('\n'.join(str(i) for i in range(100)))
+            ui._scroll_line = 4
+            first, second, jumped = [threading.Event() for _ in range(3)]
+
+            def inspect(app, text):
+                line = app.renderer.last_rendered_screen.data_buffer[0]
+                shown = ''.join(line[x].char for x in range(60))
+                self.assertNotIn('↑ ›', text)
+                if '↑ › 第一轮' in shown:
+                    first.set()
+                if '↑ › 第二轮 继续处理' in shown:
+                    second.set()
+                if shown.startswith('› 第二轮'):
+                    jumped.set()
+
+            def keys():
+                self.wait(first)
+                env.pipe.send_text('draft\x1b[6~')
+                self.wait(second)
+                env.pipe.send_text('\x1b[<0;35;1M\x1b[<0;35;1m')
+                self.wait(jumped)
+                env.pipe.send_text('\r')
+
+            self.observe(ui, inspect)
+            env.send(keys)
+            self.assertEqual(ui.read(), 'draft')
+
+    def test_pinned_collapse_and_user_jump_have_separate_targets(self):
+        with self.terminal() as env:
+            ui = env.ui
+            ui.user('review')
+            ui.tool('run_command', {'command': 'long-job'})
+            ui.result({'ok': True, 'output': '\n'.join(str(i) for i in range(100))})
+            ui.toggle_record(ui.events[-1])
+            ui.notice('\n'.join(str(i) for i in range(60)))
+            ui._scroll_line = 20
+            pinned, collapsed, jumped = [threading.Event() for _ in range(3)]
+
+            def inspect(app, text):
+                screen = app.renderer.last_rendered_screen.data_buffer
+                top, below = [''.join(screen[y][x].char for x in range(60)) for y in (0, 1)]
+                if '↑ › review' in top and '收起' in top:
+                    pinned.set()
+                if '↑ › review' in top and 'Run long-job' in below and '已折叠' in text:
+                    collapsed.set()
+                if top.startswith('› review'):
+                    jumped.set()
+
+            def keys():
+                self.wait(pinned)
+                env.pipe.send_text('\x1b[<0;4;1M\x1b[<0;4;1m')
+                self.wait(collapsed)
+                env.pipe.send_text('\x1b[<0;24;1M\x1b[<0;24;1m')
+                self.wait(jumped)
+                env.pipe.send_text('done\r')
+
+            self.observe(ui, inspect)
+            env.send(keys)
+            self.assertEqual(ui.read(), 'done')
+
+    def test_session_status_fits_long_unicode_fields_on_one_line(self):
+        from prompt_toolkit.utils import get_cwidth
+        with self.terminal() as env:
+            ui = env.ui
+            ui.set_header('/tmp/项目目录', 'provider', 'model', save=True, session_title='中文标题\n' * 30)
+            for width in (24, 40, 80, 120):
+                status = ''.join(value for _, value in ui.session_status(width))
+                self.assertLessEqual(get_cwidth(status), width)
+                self.assertNotIn('\n', status)
+                self.assertIn('ask', status)
+                if width >= 80:
+                    self.assertIn('provider/model · 项目目录 · 中文标题', status)
+                    self.assertIn('…', status)
+
     def test_header_updates_in_place_after_slash_commands(self):
         from miniagent.cli import main
 
@@ -342,20 +422,26 @@ class LiveTerminalTests(unittest.TestCase):
                 screen = app.renderer.last_rendered_screen
                 if screen is None or not request or request['kind'] != 'read':
                     return
-                title, status = [''.join(cell.char for _, cell in sorted(screen.data_buffer[y].items()))
-                                 for y in (0, 1)]
-                if 'MiniAgent' not in title or '保存: 关闭' not in status or 'MiniAgent' in text:
+                lines = [''.join(cell.char for _, cell in sorted(screen.data_buffer[y].items()))
+                         for y in range(screen.height)]
+                stats = next((i for i, line in enumerate(lines) if line.startswith('上下文')), None)
+                if not stats or '保存: 关闭' not in lines[stats - 1]:
                     return
-                if 'deepseek/model-before' in title and '权限: ask' in status:
+                status = lines[stats - 1]
+                if 'deepseek/model-before' in status and '权限: ask' in status:
+                    self.assertIn('MiniAgent', lines[0])
+                    self.assertIn(workspace.name, status)
+                    self.assertIn('新会话', status)
                     initial.set()
-                if 'deepseek/model-after' in title and '权限: ask' in status and '已切换模型' in text:
+                if 'deepseek/model-after' in status and '权限: ask' in status and '已切换模型' in text:
+                    self.assertNotIn('MiniAgent', lines[0])
                     switched.set()
-                if 'deepseek/model-after' in title and '权限: read-only' in status:
+                if 'deepseek/model-after' in status and '权限: read-only' in status:
                     if '已切换模型' in text:
                         updated.set()
                     if '已新建内存会话' in text and '已切换模型' not in text:
                         cleared.set()
-                if 'openai/' in title and '权限: read-only' in status and '已切换来源' in text:
+                if 'openai/' in status and '权限: read-only' in status and '已切换来源' in text:
                     provider_changed.set()
 
             self.observe(env.ui, capture)

@@ -3,6 +3,7 @@ import json
 from dataclasses import dataclass, field
 from time import monotonic
 
+from .activity import byte_count
 from .budget import estimate_tokens
 from .change_tracker import ChangeSummary
 from .tool_groups import Fold, grouped
@@ -22,6 +23,29 @@ def format_duration(seconds):
     if minutes:
         return f'{minutes}m{secs:02d}s'
     return f'{secs}s'
+
+
+def usage_statistics(context, totals, include_compression):
+    def count(key, source):
+        value = f"{source.get(key, 0):,}"
+        return value + '+未知' if source.get(key + '_missing') else value
+
+    def total(source):
+        value = source.get('prompt', 0) + source.get('completion', 0)
+        missing = source.get('prompt_missing') or source.get('completion_missing')
+        return f"{value:,}" + ('+未知' if missing else '')
+
+    label = '自恢复起累计' if totals.get('partial_history') else '本会话累计'
+    lines = [context, f"{label} {total(totals)} · 输入 {count('prompt', totals)}"
+             f"（含缓存 {count('cached', totals)}）· 输出 {count('completion', totals)}"
+             f"（含推理 {count('reasoning', totals)}）"]
+    if 'sent_bytes' in totals:
+        sent, received = totals['sent_bytes'], totals.get('received_bytes', 0)
+        lines[1] += f' · 流量 {byte_count(sent + received)}（↑ {byte_count(sent)} · ↓ {byte_count(received)}）'
+    if include_compression:
+        compact = totals.get('compression', {})
+        lines.append(f"其中压缩请求 · 输入 {count('prompt', compact)} · 输出 {count('completion', compact)}")
+    return '\n'.join(lines)
 
 
 def usage_label(counts=None, *, compact=False, round_number=None):

@@ -8,12 +8,12 @@ import threading
 from time import monotonic
 
 from . import __version__
-from .activity import Activity, byte_count
+from .activity import Activity
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
 from .composer import PendingQueue
 from .compact_display import restore_reports, count_line
 from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
-from .transcript import TextRecord, Transcript, search_records, usage_label
+from .transcript import TextRecord, Transcript, search_records, usage_label, usage_statistics
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
 from .presentation import ToolRecord, terminal_text, tool_fragments, preview_args, tool_arguments
 from .security import StreamRedactor
@@ -83,6 +83,7 @@ class Terminal(Transcript):
         self.threshold_provider = None
         self.context_provider = None
         self._header = None
+        self._startup_events = 0
         self._app = None
         self._lock = threading.RLock()
         self.activity = Activity()
@@ -130,37 +131,39 @@ class Terminal(Transcript):
     def _safe(self, text):
         return terminal_text(self.redact(text))
 
-    def set_header(self, workspace, provider, model, *, save):
+    def set_header(self, workspace, provider, model, *, save, session_title=None):
         initial = self._header is None
-        title = f'MiniAgent {__version__} · {provider}/{model}'
         saving = '开启' if save else '关闭'
-        self._header = title, workspace, saving
+        self._header = provider, model, workspace, session_title or '新会话', saving
         if self.editor is None and initial:
-            self.print(title, '36')
+            self.print(f'MiniAgent {__version__} · {provider}/{model}', '36')
             self.notice(f'目录: {workspace} | 权限: {self.approval} | 保存: {saving}')
         elif self._app is not None:
             self._app.invalidate()
 
-    def header(self, columns=0):
+    def mark_startup(self):
+        """Startup hints can be present before the first interactive request."""
+        self._startup_events = len(self.events)
+
+    def show_welcome(self):
+        return not self._history_generation and len(self.events) <= self._startup_events
+
+    def session_status(self, columns):
         if self._header is None:
             return []
-        title, workspace, saving = self._header
-        heading = [('class:user', self._safe(title))]
-        if self.policy and self.policy.label:
-            from prompt_toolkit.utils import get_cwidth
-            space = columns - get_cwidth(heading[0][1])
-            label = self.policy.label if space > get_cwidth(self.policy.label) else self.policy.label[-1:]
-            heading.append(('class:path', ' ' * max(1, space - get_cwidth(label)) + label))
-        return [*heading, ('', '\n'),
-                ('class:notice', self._safe(f'权限: {self.approval} | 保存: {saving} | 目录: ')),
-                ('class:path', self._safe(os.path.basename(os.path.normpath(workspace)) or workspace))]
+        from .terminal_layout import session_line
+        provider, model, workspace, title, saving = self._header
+        directory = os.path.basename(os.path.normpath(workspace)) or str(workspace)
+        fields = [self._safe(' '.join(value.split())) for value in
+                  (f'{provider}/{model}', directory, title, self.approval)]
+        return session_line(columns, *fields, saving, self.policy.label if self.policy else '')
 
     @staticmethod
     def _input_lexer():
         from prompt_toolkit.lexers import SimpleLexer
         return SimpleLexer('class:input')
 
-    def statistics(self, *, include_compression=False):
+    def statistics(self, *, include_compression=False, columns=None):
         context = '上下文占用未知'
         if self.context_provider is not None:
             used, window = self.context_provider()
@@ -169,27 +172,11 @@ class Terminal(Transcript):
             if threshold is not None:
                 context += f' · 距自动压缩 ≈{max(0, threshold - used):,} tokens'
         totals = self.usage_provider() if self.usage_provider else self.local_usage
+        if columns is not None and not include_compression:
+            from .terminal_layout import usage_line
+            return context + '\n' + usage_line(totals, columns)
 
-        def count(key, source):
-            value = f"{source.get(key, 0):,}"
-            return value + '+未知' if source.get(key + '_missing') else value
-
-        def total(source):
-            value = source.get('prompt', 0) + source.get('completion', 0)
-            missing = source.get('prompt_missing') or source.get('completion_missing')
-            return f"{value:,}" + ('+未知' if missing else '')
-
-        label = '自恢复起累计' if totals.get('partial_history') else '本会话累计'
-        lines = [context, f"{label} {total(totals)} · 输入 {count('prompt', totals)}"
-                 f"（含缓存 {count('cached', totals)}）· 输出 {count('completion', totals)}"
-                 f"（含推理 {count('reasoning', totals)}）"]
-        if 'sent_bytes' in totals:
-            sent, received = totals['sent_bytes'], totals.get('received_bytes', 0)
-            lines[1] += f' · 流量 {byte_count(sent + received)}（↑ {byte_count(sent)} · ↓ {byte_count(received)}）'
-        if include_compression:
-            compact = totals.get('compression', {})
-            lines.append(f"其中压缩请求 · 输入 {count('prompt', compact)} · 输出 {count('completion', compact)}")
-        return '\n'.join(lines)
+        return usage_statistics(context, totals, include_compression)
 
     def _changed(self):
         self._fragments_cache = None
