@@ -5,8 +5,8 @@ import json
 from .messages import PHASES
 from .presentation import SEARCH_PROGRESS
 from .images import parts
-from .capabilities import custom_patch, replayable
-from .tool_protocol import patch_arguments, project_call, replay_items, response_tool
+from .capabilities import grammar_tools, replayable
+from .tool_protocol import CUSTOM_TOOLS, custom_arguments, project_call, replay_items, response_tool
 from .protocol import _phase_fields, _validate_completion
 from .transport import APIError, OutputLimitError, _events
 
@@ -92,7 +92,7 @@ def payload(config, messages, tools, stream, *, allow_grammar=True):
 
 
 def request_body(config, items, tools, stream, allow_grammar=True):
-    grammar = allow_grammar and custom_patch(config)
+    grammar = grammar_tools(config) if allow_grammar else ()
     items = list(replay_items(items, grammar))
     result = {"model": config.model, "input": items, "stream": stream,
               "max_output_tokens": config.max_tokens, "instructions": PHASE_INSTRUCTION}
@@ -417,10 +417,11 @@ def stream(client, response, callbacks, progress, phase_fields):
     def start_preview(item, index):
         if item.get("type") == "custom_tool_call":
             raw = item.get("input", "")
-            if not isinstance(raw, str) or item.get("name") != "apply_patch":
-                raise APIError("Invalid custom patch preview")
+            name = item.get("name")
+            if not isinstance(raw, str) or not isinstance(name, str) or name not in CUSTOM_TOOLS:
+                raise APIError("Invalid custom tool preview")
             custom_inputs[index] = raw
-            item = {**item, "type": "function_call", "arguments": patch_arguments(raw)}
+            item = {**item, "type": "function_call", "arguments": custom_arguments(name, raw, preview=True)}
         if item.get("type") == "function_call":
             preview = {"index": len(previews), "id": item.get("call_id", ""),
                        "name": item.get("name", ""), "arguments": item.get("arguments", "")}
@@ -452,7 +453,7 @@ def stream(client, response, callbacks, progress, phase_fields):
             custom_inputs[index] = chunk["input"]
         else:
             return
-        previews[index]["arguments"] = patch_arguments(custom_inputs[index])
+        previews[index]["arguments"] = custom_arguments(previews[index]["name"], custom_inputs[index], preview=True)
         on_tool(previews[index].copy())
 
     def update_text(kind, chunk):

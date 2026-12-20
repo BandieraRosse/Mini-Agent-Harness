@@ -3,13 +3,54 @@ import hashlib
 import os
 from dataclasses import replace
 
-from .config import DEEPSEEK_OFFICIAL_BASES
+from .config import DEEPSEEK_OFFICIAL_BASES, PROVIDERS
+from .tool_protocol import CUSTOM_TOOLS
 from .transport import APIError
 
 
-def custom_patch(config):
-    # Endpoint opt-in includes the API prefix, so switching providers is conservative.
-    return config.uses_responses and os.getenv("MINIAGENT_PATCH_GRAMMAR_BASE") == config.api_base
+VERIFIED_GRAMMAR = {("openai", PROVIDERS["openai"][0], "gpt-6.3-astra")}
+
+
+def grammar_tools(config):
+    if not config.uses_responses or config.grammar_mode == "off":
+        return frozenset()
+    legacy = os.getenv("MINIAGENT_PATCH_GRAMMAR_BASE")
+    if legacy is not None and config.grammar_mode == "auto":
+        return {"apply_patch"} if legacy == config.api_base else frozenset()
+    if config.grammar_mode == "on" or (config.provider, config.api_base, config.model) in VERIFIED_GRAMMAR:
+        return CUSTOM_TOOLS.keys()
+    return frozenset()
+
+
+def grammar_status(config, disabled, available=None):
+    names = grammar_tools(config)
+    if available is not None:
+        names = names & set(available)
+    if "grammar" in disabled:
+        return "JSON（Grammar 已回退）"
+    elif names:
+        mode = "Grammar: " + ", ".join(sorted(names))
+    else:
+        mode = "JSON"
+    return f"{config.grammar_mode} → {mode}"
+
+
+def capability_status(agent, vision):
+    from .images import supported, allows_audio_video
+    config = agent.client.config
+    disabled = getattr(agent.client, 'disabled', ())
+    names = {s['function']['name'] for s in agent.tools.schemas}
+    verified = (config.provider, config.api_base, config.model) in VERIFIED_GRAMMAR
+    search = '关闭'
+    if 'web_search' in names:
+        search = config.search_mode
+        if config.native_search:
+            search = '受审批限制' if agent.client.ask_mode() else '厂商优先'
+    return (f'编辑格式 {grammar_status(config, disabled, names)} · Responses Grammar 路由'
+            f'{"已验证" if verified else "未验证"} · 搜索 {search} · '
+            f'图片 {"启用" if supported(config, vision) else "关闭"} · '
+            f'音视频 {"允许 Chat" if allows_audio_video(config, vision) else "关闭"} · '
+            '服务端并行声明未知')
 
 
 def source(config):
@@ -106,10 +147,10 @@ def adapt(payload, disabled):
 
 
 def check_message(message, payload, config):
-    if any(item.get("type") == "custom_tool_call" for item in message.get("responses_items", ())):
-        if not any(t.get("type") == "custom" and t.get("name") == "apply_patch"
-                   for t in payload.get("tools", ())):
-            raise APIError("Received an undeclared custom patch call. No tools executed.")
+    declared = {t["name"] for t in payload.get("tools", ()) if t.get("type") == "custom"}
+    for item in message.get("responses_items", ()):
+        if item.get("type") == "custom_tool_call" and item["name"] not in declared:
+            raise APIError("Received an undeclared custom tool call. No tools executed.")
     if message.get("reasoning_content"):
         message["reasoning_source"] = source(config)
     if {"type": config.native_search_tool} in payload.get("tools", ()) and any(

@@ -1,6 +1,9 @@
 start: "*** Begin Patch\n" section+ "*** End Patch" "\n"?
 section: FILE hunk+
-hunk: HEADER ADD* EXISTING (ADD | EXISTING)* EOF?
+hunk: HEADER add* existing (add | existing)* EOF?
+add: ADD NO_LF?
+existing: EXISTING NO_LF?
+NO_LF: "\\ No newline at end of file\n"
 FILE: /\*\*\* Update File: [^\r\n]*[^ \t\r\n][^\r\n]*\n/
 HEADER: /@@( [^\r\n]*[^ \t\r\n][^\r\n]*)?\n/
 ADD: /\+[^\r\n]*\n/

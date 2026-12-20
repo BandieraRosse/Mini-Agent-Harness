@@ -203,7 +203,9 @@ class ChatClient(Transport):
         elif reason != "history":
             self.disabled.add(reason)
             if reason == "grammar":
-                self.notice("接口拒绝补丁语法约束，已回退 JSON 函数。")
+                # Budget estimates use the client's effective config, not the retry payload.
+                self.config = replace(self.config, grammar_mode="off")
+                self.notice("接口拒绝编辑工具 Grammar，已回退 JSON 函数。")
 
     def _send(self, config, body, callbacks, stream, diagnostics, once):
         decoder = responses if config.uses_responses else chat

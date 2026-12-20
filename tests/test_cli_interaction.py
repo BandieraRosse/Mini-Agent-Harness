@@ -104,7 +104,11 @@ class CLIInteractionTests(StorageCase):
         self.assertEqual(results[0], {"ok": True, "path": "sample.txt"})
         self.assertEqual(results[1]["error_code"], "FILE_EXISTS")
 
-        status, output, requests, _ = self.invoke("/resume latest\n/stats\n/stats create_file\n/quit\n")
+        status, output, requests, _ = self.invoke(
+            "/resume latest\n/usage\n/stats create_file\n/usage audit\n/usage history 7\n/usage budget\n/quit\n")
+        self.assertIn("FILE_EXISTS 1", output)
+        self.assertIn("其余固定请求", output)
+        self.assertIn("会话 1 · 跳过 0", output)
         self.assertEqual(status, 0)
         self.assertEqual(requests, [])
         self.assertIn("create_file  2 次 | 失败 1 | 未知 0", output)

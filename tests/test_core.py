@@ -524,7 +524,7 @@ class AgentTests(StorageCase):
             agent = self.agent(completion(None, [search]), completion())
             self.assertTrue(agent.run("search"))
         result = json.loads(agent.client.requests[-1]["messages"][-1]["content"])
-        self.assertEqual(result, {"ok": True, "truncated": False, "matches": [{
+        self.assertEqual(result, {"ok": True, "matches": [{
             "path": "sample.py", "lines": [[2, "needle NEST"], [4, "nest"]],
             "context": [[1, "before"], [3, "shared"], [5, "end"]],
         }]})

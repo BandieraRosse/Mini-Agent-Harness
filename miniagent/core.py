@@ -665,6 +665,7 @@ class Agent:
             self._edit_recovery.observe(name, result)
             tool_image = result.pop("tool_image", None) if isinstance(result, dict) else None
             entry = {"role": "tool", "tool_call_id": call["id"],
+                     "tool_ms": round(elapsed * 1000), "parallel": future is not None,
                      "content": json.dumps(result, ensure_ascii=False)}
             if isinstance(tool_image, dict):
                 entry["tool_image"] = tool_image

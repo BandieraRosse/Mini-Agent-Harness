@@ -34,7 +34,7 @@ def _source_config(ui, preferences, current, provider, back):
         return None
     if provider not in PROVIDERS:
         raise ValueError("Unknown provider; use deepseek or openai")
-    saved = preferences.config(provider=provider, timeout=current.timeout)
+    saved = replace(preferences.config(provider=provider, timeout=current.timeout), grammar_mode=current.grammar_mode)
     if provider == "openai" and ui.tty:
         default_url = PROVIDERS['openai'][0]
         url = ui.ask(f"OpenAI 兼容 API 地址（留空保留 {saved.base_url}；输入 default 恢复内置默认 {default_url}）", back=back) or saved.base_url

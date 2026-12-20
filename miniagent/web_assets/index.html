@@ -9,7 +9,7 @@
   <button id="manage">▤　知识库与 Agent 管理</button>
   <h3>工作目录</h3><div id="folder"></div><small id="path"></small>
   <h3>历史会话 <span id="count"></span></h3><nav></nav>
-  <div class="sidefoot"><button data-task="/skills">◇　Skills</button><button data-task="/stats">工具统计</button></div>
+  <div class="sidefoot"><button data-task="/skills">◇　Skills</button><button data-task="/usage">工具统计</button></div>
 </aside>
 <main>
   <header><button id="menu" aria-label="显示会话">会话</button><strong id="title">新会话</strong><span id="status"></span><button id="info">会话详情</button></header>
@@ -18,7 +18,7 @@
     <p>输入开发任务，或先查看项目和会话信息。</p>
     <div class="choices"><button data-task="/status">查看状态 <code>/status</code></button>
     <button data-task="/skills">可用技能 <code>/skills</code></button>
-    <button data-task="/stats turns">逐轮用量 <code>/stats turns</code></button></div>
+    <button data-task="/usage turns">逐轮用量 <code>/usage turns</code></button></div>
   </div><div id="records"></div></div></section>
   <div class="column bottom">
     <div id="error" role="alert" hidden></div>
@@ -36,7 +36,7 @@
     <footer><span id="permission"></span><span id="saving"></span><button id="budget"></button></footer>
   </div>
 </main>
-<dialog id="details"><button class="x" aria-label="关闭">×</button><h2>会话详情</h2><pre></pre><progress></progress><div><button data-task="/compact">压缩上下文</button><button data-task="/stats turns">逐轮用量</button></div></dialog>
+<dialog id="details"><button class="x" aria-label="关闭">×</button><h2>会话详情</h2><pre></pre><progress></progress><div><button data-task="/compact">压缩上下文</button><button data-task="/usage turns">逐轮用量</button></div></dialog>
 <dialog id="preview"><button class="x" aria-label="关闭">×</button><div></div></dialog>
 <dialog id="library">
   <button class="x" aria-label="关闭">×</button>

@@ -56,10 +56,14 @@ def _av_mime(data):
     raise ValueError("请使用 PNG、JPEG、WebP、WAV、MP3、MP4 或 WebM。")
 
 
+def allows_audio_video(config, mode):
+    return mode == "on" and config.provider == "openai" and (not config.uses_responses or config.automatic)
+
+
 def require_media(config, mode, batch):
     require_images(config, mode)
     if any(not mime(data).startswith("image/") for data in batch):
-        if mode != "on" or config.provider != "openai" or (config.uses_responses and not config.automatic):
+        if not allows_audio_video(config, mode):
             raise ValueError("音视频需要支持该格式的 OpenAI 兼容 Chat 接口，并显式指定 --vision on。")
 
 

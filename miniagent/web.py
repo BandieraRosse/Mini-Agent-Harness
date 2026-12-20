@@ -90,7 +90,7 @@ def attachments(data):
     return [base64.b64decode(item, validate=True) for item in batch]
 
 
-LOCAL = {"/view", "/takeover", "/detach", "/rename", "/archive", "/api", "/thinking", "/search", "/new", "/logs", "/status", "/stats", "/sessions", "/save", "/resume", "/cancel", "/jobs"} | set(commands.management.ACTIONS)
+LOCAL = {"/view", "/takeover", "/detach", "/rename", "/archive", "/api", "/thinking", "/search", "/new", "/logs", "/status", "/usage", "/stats", "/sessions", "/save", "/resume", "/cancel", "/jobs"} | set(commands.management.ACTIONS)
 TASKS = {"/continue", "/compact"}
 
 

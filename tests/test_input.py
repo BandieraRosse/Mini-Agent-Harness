@@ -72,6 +72,8 @@ class EnhancedInputTests(unittest.TestCase):
         self.assertNotIn("/exit", [choice.text for choice in choices])
         self.assertEqual([choice.text for choice in self.choices("/ex")], ["/exit"])
         self.assertEqual([choice.text for choice in self.choices("/mod")], ["/model"])
+        self.assertEqual([choice.text for choice in self.choices("/stat")], ["/status"])
+        self.assertEqual([choice.text for choice in self.choices("/us")], ["/usage"])
         self.assertEqual([choice.text for choice in self.choices("/cont")], ["/continue"])
 
     def test_argument_completion_and_dynamic_models(self):

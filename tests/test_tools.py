@@ -584,6 +584,9 @@ class ToolTests(StorageCase):
                 self.assertFalse(self.registry.execute(name, args)["ok"])
         self.assertEqual(self.call("run_command", command="echo hello")["called"], "run")
         self.assertEqual(self.call("run_command", command="echo hello")["timeout"], 600)
+        schema = next(s['function'] for s in self.registry.schemas if s['function']['name'] == 'run_command')
+        self.assertNotIn('background', schema['parameters']['properties'])
+        self.assertTrue(self.call('run_command', command='echo hello', background=True)['background'])
         self.assertEqual(self.call("run_command", command="echo hello", timeout=120)["timeout"], 120)
         self.assertEqual(self.call("run_command", command="echo hello", yield_time_ms=60000)["yield_time_ms"], 60000)
         for wait_ms in [0, 60001, 300000]:

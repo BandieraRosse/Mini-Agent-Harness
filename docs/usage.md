@@ -218,9 +218,12 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 | `/provider` | 选择来源；也支持 `/provider deepseek|openai`，保存选择并开始新会话 |
 | `/permissions` | 选择 ask/trust/read-only；`rules` 查看本会话记住的命令，`reset` 清除 |
 | `/search` | 查看或选择 auto、native、bing、exa、off |
-| `/status` | 模型、目录、权限、消息数和状态 |
-| `/stats [工具名]` | 本地查看当前会话的工具调用次数、失败次数及参数和结果的估算 token。指定工具名可查看逐次明细。`poll_command` 分列模型发起和运行时自动轮询次数。 |
-| `/stats turns` | 按任务查看已收到的模型回复次数、输入、缓存命中、输出和推理 token。自动压缩计入对应任务，手动压缩仅计入会话总量。 |
+| `/status` | 模型、目录、权限、接口和编辑格式、搜索与媒体开关。Grammar 路由的验证记录与本次实际启用的工具分开展示，不主动探测服务端。 |
+| `/usage audit` | 当前会话的成功率、失败分类、编辑协议、同批与并行、重复和截断等本地诊断。旧 `/stats` 仍可输入，不参与补全。 |
+| `/usage history [天数]` | 汇总当前工作区磁盘上的会话（含归档）。如 `/usage history 7` 统计最近 7 天更新过的整份会话，不是只计 7 天内的调用。未保存内容用 `audit` 查看。 |
+| `/usage budget` | 按当前协议和工具集估算逐工具定义及其余固定请求 token，不带会话历史、不发模型请求。 |
+| `/usage [工具名]` | 本地查看当前会话的工具调用次数、失败次数及参数和结果的估算 token。指定工具名可查看逐次明细。`poll_command` 分列模型发起和运行时自动轮询次数。 |
+| `/usage turns` | 按任务查看已收到的模型回复次数、输入、缓存命中、输出和推理 token。自动压缩计入对应任务，手动压缩仅计入会话总量。 |
 | `/paste` | 普通输入下进入多行模式，`/end` 提交 |
 | `/quit`、`/exit` | 保存并退出 |
 
@@ -337,6 +340,12 @@ miniagent --provider openai --model my-vision-model --vision on --no-save -i err
 
 ## 可选补丁语法约束
 
-确认当前模型和网关支持 Responses 自定义工具及 Lark 后，可在启动前将环境变量 `MINIAGENT_PATCH_GRAMMAR_BASE` 设置为当前接口的完整 API 前缀，例如 `https://api.openai.com/v1`，不含末尾斜杠和 `/responses`。该变量只声明能力，不改变请求地址。自定义网关还需选择 Responses 模式。取消变量即可关闭。未设置、地址不匹配或使用 Chat 时均发送普通 JSON 函数。
+`--grammar auto|on|off` 控制本次运行中 Responses 编辑工具的输入格式。`/status` 显示当前客户端选择的编辑格式及回退状态，不代表上游一定执行了语法约束，也不会改变 Agent 工具权限。
 
-若生成前收到明确拒绝 custom、grammar 或 Lark 的 HTTP 400 或 422，当前客户端回退到 JSON。流式中断不会执行预览或自动换协议重试。模型和中转实际支持情况需单独验证。
+- `auto`（默认）：仅对已验证的来源、API 前缀、模型组合启用。目前为内置 OpenAI 兼容中转的 `gpt-6.3-astra`，工具为 `apply_patch`、`create_file` 和 `repair_patch`。其他组合默认 JSON。
+- `on`：在 Responses 路由上尝试以上三个自定义工具，不自动更改协议。自定义网关可用 `--api-mode responses --grammar on` 试用。
+- `off`：强制 JSON。Chat Completions 在任何模式下都使用普通函数。
+
+旧环境变量 `MINIAGENT_PATCH_GRAMMAR_BASE` 仅在 `auto` 下覆盖默认判断：值与当前 API 前缀完全匹配时仅启用 `apply_patch`，否则全部使用 JSON。前缀不含末尾斜杠和 `/responses`；取消变量恢复默认判断。
+
+若生成前收到明确拒绝 custom、grammar 或 Lark 的 HTTP 400 或 422，当前客户端回退到 JSON，不修改用户配置。切换模型或重新创建客户端时重新判断。流式中断不会执行预览或自动换协议重试。模型和中转实际支持情况需单独验证。

@@ -47,9 +47,9 @@ def _string(description: str) -> dict:
 
 
 OUTPUT_MODE = {"type": "string", "enum": ["page", "head", "tail", "head_tail"],
-               "description": "Choose a log view. Use page with offset to read retained output in order."}
+               "description": "page + offset reads retained logs in order."}
 OUTPUT_BUDGET = {"type": "integer", "minimum": 256, "maximum": 65536,
-                 "description": "Combined UTF-8 log budget. Defaults to 2048 running, 4096 on success, 8192 on failure."}
+                 "description": "UTF-8 bytes: running 2048, success 4096, failure 8192."}
 
 
 PAGE = {"offset": {"type": "integer", "minimum": 0, "maximum": 2147483647}}
@@ -107,7 +107,7 @@ SCHEMAS = [
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
     _schema("search_text", "Supply exactly one of query or queries. Use queries for multiple literals in one scan. "
             "Regex accepts query only. Matching is case-sensitive by default.",
-            {"regex": {"type": "boolean", "description": "Default false. True uses a single query as a Python re pattern (1-1024 chars) per line. Use for boundaries, alternatives or code structure."},
+            {"regex": {"type": "boolean", "description": "Default false. True: single query, Python re per line (1-1024 chars)."},
              "query": _string("Single nonempty term or pattern"), "path": _string("File or directory, default '.'"),
              "queries": {"type": "array", "items": {"type": "string", "maxLength": 4096},
                          "minItems": 1, "maxItems": 16, "description": "Match any term; each is literal and single-line"},
@@ -143,15 +143,14 @@ SCHEMAS = [
     _schema("repair_patch", "Only after PATCH_CONTEXT_MISMATCH with patch_id. Send all failed hunks only, in original order per file, with normal context patch headers.",
             {"patch_id": _string("Exact repair ID"), "patch": _string("Corrected failed hunks")},
             ["patch_id", "patch"]),
-    _schema("run_command", "Run a shell command. Shows recent output while running and both ends of long completed logs. If complete=false, pass job_id to poll_command.",
+    _schema("run_command", "Run shell command. If incomplete, poll_command with job_id. Long completed logs show both ends.",
             {"command": _string("Shell command"), "cwd": _string("Workspace-relative directory, default '.'"),
-             "timeout": {"type": "number", "minimum": 0, "maximum": 86400, "description": "Total process lifetime in positive seconds, default 600; termination deadline is not extended by polling. Set explicitly for long tasks"},
-             "background": {"type": "boolean", "description": "Compatibility shortcut for yield_time_ms=0"},
-             "purpose": {"type": "string", "enum": ["task", "service", "launch"], "description": "task is the default and requires observing completion. service is an intentional long-lived server. launch returns immediately and is only for an explicit request to start without waiting. All jobs stop when MiniAgent exits."},
+             "timeout": {"type": "number", "minimum": 0, "maximum": 86400, "description": "Lifetime in positive seconds (600); polling never extends it."},
+             "purpose": {"type": "string", "enum": ["task", "service", "launch"], "description": "Default task: observe completion. service: persistent server. launch: explicit start-only request. All stop on exit."},
              "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "Wait before returning, default 10000; separate from process timeout"},
              "output_mode": OUTPUT_MODE,
              "max_output_bytes": OUTPUT_BUDGET}, ["command"]),
-    _schema("poll_command", "Pass job_id alone to wait within the turn budget and return new output. Explicit log views leave the default cursor unchanged. omitted_range and skipped_range identify unavailable bytes.",
+    _schema("poll_command", "job_id alone waits for new output. Explicit views preserve cursor. omitted_range/skipped_range: unavailable bytes.",
             {"job_id": _string("ID from run_command"),
              "offset": {"type": "integer", "minimum": 0, "description": "Absolute byte offset. Page from 0 using next_offset, or use output_tail_end_offset to skip a tail preview."},
              "wait_ms": {"type": "integer", "minimum": 0, "maximum": 300000, "description": "Per-call wait cap, also subject to the turn budget. 0 returns immediately. Log reads default to 1000 ms."},
@@ -177,6 +176,9 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         self.redact = redact
         self.permission_mode = permission_mode or (lambda: 'ask')
         self._specs = {schema["function"]["name"]: schema["function"]["parameters"] for schema in SCHEMAS}
+        spec = self._specs["run_command"]
+        self._specs["run_command"] = {**spec, "properties": {
+            **spec["properties"], "background": {"type": "boolean"}}}
         # Accept legacy retries without advertising patch_id on new full edits.
         spec = self._specs["apply_patch"]
         self._specs["apply_patch"] = {**spec, "properties": {
@@ -250,7 +252,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
     def _read_history(self, id: int, offset: int = 0, limit: int = 8000):
         if self.session is None or id > len(self.session.messages):
             raise ToolError("No archived message for this ID.", "NOT_FOUND")
-        text = json.dumps(self.session.messages[id - 1], ensure_ascii=False)
+        message = self.session.messages[id - 1]
+        text = json.dumps({k: v for k, v in message.items() if k not in {"tool_ms", "parallel"}}, ensure_ascii=False)
         if offset > len(text):
             raise ToolError("Offset exceeds archived message.", "INVALID_OFFSET")
         end = min(len(text), offset + limit)

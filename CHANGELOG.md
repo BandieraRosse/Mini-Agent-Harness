@@ -1,5 +1,11 @@
 # 版本记录
 
+## 0.6.2
+
+- 新增 `/usage audit`、`/usage history` 和 `/usage budget`，支持会话诊断、工作区历史汇总和请求预算估算，保留 `/stats` 别名。
+- 新增 `--grammar auto|on|off`，在已验证的 Responses 路由上默认对创建文件、应用和修复补丁启用语法约束。
+- `/status` 显示当前编辑格式、回退状态及搜索和媒体能力。
+
 ## 0.6.1
 
 - 新建 OpenAI 配置默认使用 `gpt-6.3-astra`，保留已保存的模型选择。

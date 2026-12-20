@@ -9,7 +9,7 @@ from pathlib import Path
 from . import __version__, profiles
 from .api import APIError, ChatClient
 from .config import DEFAULT_OUTPUT_TOKENS, PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
-from .config import API_MODES, EFFORTS, DISPLAYS, SEARCH_MODES
+from .config import API_MODES, EFFORTS, DISPLAYS, GRAMMAR_MODES, SEARCH_MODES
 from .model_menu import model_menu, pick_model, resolve_model_argument
 from .settings import select_source, credentials, DisconnectedClient
 from .context import fixed_messages
@@ -72,6 +72,8 @@ def parser(*, web=False):
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
     result.add_argument("--provider", choices=["deepseek", "openai"])
     result.add_argument("--api-mode", choices=API_MODES)
+    result.add_argument("--grammar", dest="grammar_mode", choices=GRAMMAR_MODES,
+                        help="Responses edit tools: auto (verified routes), on (try), off (JSON)")
     result.add_argument("--reasoning-effort", choices=EFFORTS)
     result.add_argument("--thinking-display", choices=DISPLAYS)
     result.add_argument("--search-mode", choices=SEARCH_MODES)
@@ -245,7 +247,7 @@ class Application:
         self.session = Session(self.workspace, self.config.provider, self.config.model, save=not args.no_save)
 
     def overrides(self, config):
-        fields = ("api_mode", "reasoning_effort", "thinking_display", "search_mode")
+        fields = ("api_mode", "reasoning_effort", "thinking_display", "search_mode", "grammar_mode")
         values = {key: getattr(self.args, key) for key in fields if getattr(self.args, key)}
         return replace(config, max_tokens=self.args.max_output_tokens, **values)
 
@@ -428,7 +430,8 @@ class Application:
             return self.model_config(model, args.reasoning_effort if initial else None)
         config = self.preferences.config(provider=provider, model=model, timeout=args.timeout,
                                          base_url=args.base_url if initial else None)
-        return self.overrides(config) if initial else replace(config, max_tokens=args.max_output_tokens)
+        return self.overrides(config) if initial else replace(config, max_tokens=args.max_output_tokens,
+                                                             grammar_mode=self.config.grammar_mode)
 
     def load(self, name, *, initial=False, view=False, takeover=False):
         if view and not initial and any(not j["complete"] for j in self.processes.list_jobs()):

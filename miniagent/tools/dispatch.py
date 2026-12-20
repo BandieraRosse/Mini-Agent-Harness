@@ -27,7 +27,7 @@ def execute_tool_call(tools, call):
 def timed_execute(tools, call):
     started = time.monotonic()
     result = execute_tool_call(tools, call)
-    return result, round(time.monotonic() - started, 2)
+    return result, time.monotonic() - started
 
 
 def execute_calls(tools, calls, runner=None):

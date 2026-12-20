@@ -22,6 +22,7 @@ PROVIDERS = {
     "openai": ("https://124.221.221.10:8443/v1", "gpt-6.3-astra", ".openai_api_key"),
 }
 API_MODES = ("auto", "responses", "chat")
+GRAMMAR_MODES = ("auto", "on", "off")
 EFFORTS = ("auto", "none", "low", "medium", "high", "xhigh", "max")
 DISPLAYS = ("auto", "full", "summary", "off")
 SEARCH_MODES = ("auto", "native", "bing", "exa")
@@ -213,6 +214,7 @@ class Config:
     reasoning_effort: str = "auto"
     thinking_display: str = "auto"
     search_mode: str = "auto"
+    grammar_mode: str = "auto"
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
@@ -221,6 +223,8 @@ class Config:
         self._validate_connection()
 
     def _validate_modes(self):
+        if self.grammar_mode not in GRAMMAR_MODES:
+            raise ValueError("Invalid grammar mode")
         if (self.api_mode not in API_MODES or self.reasoning_effort not in EFFORTS
                 or self.thinking_display not in DISPLAYS or self.search_mode not in SEARCH_MODES):
             raise ValueError("Invalid API, reasoning, display or search setting")

@@ -1,6 +1,7 @@
 """Interactive slash commands. Application owns session transitions."""
 from . import images, management, profiles
 from .capture import capture
+from .capabilities import capability_status
 from .config import key_path, user_directory, write_private
 from .input import MenuBack
 from .session_picker import SessionPicker
@@ -156,6 +157,7 @@ def status(app):
         ui.notice(f"Agent {profile}")
     protocol = "Responses" if agent.client.config.uses_responses else "Chat Completions"
     detail = f"{protocol} · 思考 {config.reasoning_effort} · 显示 {config.thinking_display}"
+    detail += " · " + capability_status(agent, args.vision)
     if ui.editor is not None:
         unit = "字符" if args.context_chars is not None else "tokens"
         ui.table([("项目", "当前设置"), ("目录", workspace), ("模型", f"{config.provider}/{config.model}"),
@@ -225,11 +227,8 @@ def inspect_session(app, command, argument):
         ui.notice(f"已保存 {session.path}" if session.enabled else "当前为 --no-save 模式，会话仅保存在内存。")
     elif command == "/status":
         status(app)
-    elif command == "/stats":
-        if argument == "turns":
-            show_turn_statistics(ui, session)
-        else:
-            show_tool_statistics(ui, app.agent, argument)
+    elif command == "/usage":
+        show_usage(app, argument)
     elif command in ("/api", "/thinking"):
         mode_command(app, command, argument)
     elif command == "/search":
@@ -265,7 +264,7 @@ def image_command(app, argument):
 
 
 VIEW_COMMANDS = {"/exit", "/quit", "/view", "/takeover", "/resume", "/session", "/sessions", "/workspaces",
-                 "/status", "/logs", "/stats", "/help", "/new", "/clear", "/manager"}
+                 "/status", "/logs", "/usage", "/stats", "/help", "/new", "/clear", "/manager"}
 
 
 def session_command(app, command, argument):
@@ -293,6 +292,8 @@ def dispatch(app, prompt):
     """Return True only when the interactive loop should exit."""
     parts = prompt.split(maxsplit=1)
     command, argument = parts[0], parts[1].strip() if len(parts) == 2 else ""
+    if command == "/stats":  # Legacy spelling, deliberately absent from completion.
+        command = "/usage"
     if command in {"/exit", "/quit"}:
         app.session.flush()
         return True
@@ -315,7 +316,7 @@ def local(app, command, argument):
         image_command(app, argument)
     elif command in {"/continue", "/cancel", "/compact"}:
         work(app, command, argument)
-    elif command in {"/jobs", "/logs", "/save", "/status", "/stats", "/skills", "/search", "/api", "/thinking"}:
+    elif command in {"/jobs", "/logs", "/save", "/status", "/usage", "/skills", "/search", "/api", "/thinking"}:
         inspect_session(app, command, argument)
     elif command in {"/permissions", "/approval"}:
         permissions(ui, argument)
@@ -329,6 +330,25 @@ def local(app, command, argument):
         ui.notice("增强输入支持 Alt+Enter/Ctrl+J 换行，也可直接粘贴多行。")
     else:
         ui.error("未知命令或参数；输入 /help 查看帮助。")
+
+
+def show_usage(app, argument):
+    from . import usage
+    if argument == "turns":
+        show_turn_statistics(app.ui, app.session)
+    elif argument == "audit":
+        app.ui.print("\n".join(usage.report(usage.summarize(app.session.data))))
+    elif argument == "budget":
+        app.ui.print("\n".join(usage.budget(app.agent)))
+    elif argument.split()[:1] == ["history"]:
+        parts = argument.split()[1:]
+        if parts and (len(parts) != 1 or not parts[0].isdecimal() or len(parts[0]) > 4 or not int(parts[0])):
+            app.ui.notice("用法：/usage history [1-9999 天，按会话最后更新时间]")
+            return
+        rows = usage.history(app.session, int(parts[0]) if parts else None)
+        app.ui.print("\n".join(usage.report(rows)))
+    else:
+        show_tool_statistics(app.ui, app.agent, argument)
 
 
 def show_turn_statistics(ui, session):

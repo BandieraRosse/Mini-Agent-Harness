@@ -129,6 +129,9 @@ class WorkspaceTests(StorageCase):
         web.worker.join(2)
         self.assertFalse(web.busy)
         self.assertIn(str(self.root), web.state(None)["events"][0]["text"])
+        web.request("/run", dict(session=state["session"], text="/usage budget"))
+        web.worker.join(2)
+        self.assertIn("其余固定请求", web.state(None)["events"][-1]["text"])
         self.assertFalse(storage.workspace_root(self.root).exists())
 
     def test_browser_profile_effort_and_tools_after_resume(self):

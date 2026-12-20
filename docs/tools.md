@@ -161,7 +161,7 @@
 
 | 工具及参数 | 行为 |
 | --- | --- |
-| `run_command(command, cwd=".", timeout=600, background=false, yield_time_ms=10000, max_output_bytes?, purpose="task", output_mode?)` | 等待完成或达到 `yield_time_ms`，未完成时返回 `job_id`。`background=true` 等价于本次等待为 0。`timeout` 独立限制进程的总运行时间，范围为大于 0 且不超过 86,400 秒。 |
+| `run_command(command, cwd=".", timeout=600, yield_time_ms=10000, max_output_bytes?, purpose="task", output_mode?)` | 等待完成或达到 `yield_time_ms`，未完成时返回 `job_id`。旧参数 `background=true` 仍等价于本次等待为 0，但不再发送给模型。`timeout` 独立限制进程的总运行时间，范围为大于 0 且不超过 86,400 秒。 |
 | `poll_command(job_id, offset?, wait_ms?, max_output_bytes?, output_mode?, wait_for_completion?)` | 只传 `job_id` 时等待终态并返回增量日志。显式传 `offset` 或 `output_mode` 时默认查看保留日志，可用 `wait_for_completion` 覆盖等待行为。 |
 | `cancel_command(job_id)` | 取消进程及其子进程。任务状态返回 `cancelled`，未完成的命令为 `ok: false`。 |
 
@@ -202,4 +202,8 @@ Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profil
 
 当前工具的可选参数接收 `null` 时使用工具默认值。未知参数和必填参数仍按原规则校验，保留显式的 `false`、零、空数组和空字符串。仅完整补丁兼容空白 `patch_id`。结束标记必须单独占一行，尾随字符会返回实际行号、脱敏片段和预期标记，不会执行前半段。
 
-启用[补丁语法约束](usage.md#可选补丁语法约束)后，`apply_patch` 直接接收上下文补丁文本，支持多文件、精确锚点和块末 EOF。生成语法要求空白上下文也带空格前缀，不生成 unified diff、无换行标记或文件级增删移动。`repair_patch` 继续使用 JSON。所有编辑都由本地解析器、预检和审批处理。
+启用[编辑工具语法约束](usage.md#可选补丁语法约束)后，以下工具可直接接收文本，不包裹 JSON 或 Markdown 围栏。内部仍使用上表参数及原有的权限、预检和审批流程。
+
+- `apply_patch`：直接接收上下文补丁，支持多文件、精确锚点和块末 EOF。保留末行无换行时，旧行和新行后各写一行 `\ No newline at end of file`。生成语法要求空白上下文也带空格前缀，不生成 unified diff 或文件级增删移动。`repair_patch` 使用相同的补丁语法。
+- `create_file`：首行 `*** Create File: <路径>`，换行后是完整正文，不加 `+` 或结束标记。正文可为空，保留缩进、换行和末尾空白。
+- `repair_patch`：首行 `*** Repair Patch: <patch_id>`，下一行从 `*** Begin Patch` 开始，只包含失败块。ID 必须来自本次失配结果，不能复用过期的修复请求。

@@ -92,6 +92,7 @@ def model_observation(message, name):
                 result.pop("next_column", None)
         if not result.get("truncated"):
             result.pop("next_offset", None)
+            result.pop("truncated", None)
         result.pop("engine", None)
         for key in ("scan_truncated", "skipped_files", "skipped_directories"):
             if not result.get(key):
@@ -242,7 +243,7 @@ def tool_statistics(messages):
             result = json.loads(content)
         except ValueError:
             continue
-        if isinstance(result, dict) and result.get("error_code") != "OUTCOME_UNKNOWN":
+        if _known_outcome(result):
             call["outcome"] = "failed" if result.get("ok") is False else "ok"
             args = queries.pop(item["tool_call_id"], None)
             if args is not None and result.get("ok") is True:
@@ -252,6 +253,11 @@ def tool_statistics(messages):
                 call["repeat"] = key in seen
                 seen.add(key)
     return calls
+
+
+def _known_outcome(result):
+    return (isinstance(result, dict) and type(result.get("ok")) is bool
+            and result.get("error_code") != "OUTCOME_UNKNOWN")
 
 
 def model_history(messages, preview_count=0, limit=None):
@@ -264,7 +270,7 @@ def model_history(messages, preview_count=0, limit=None):
             yield {k: v for k, v in item.items() if k not in private}
         else:
             name = names.get(item["tool_call_id"])
-            stripped = {k: v for k, v in item.items() if k not in {"tool_image", "tool_image_url", "tool_image_detail"}}
+            stripped = {k: v for k, v in item.items() if k in {"role", "tool_call_id", "content"}}
             projected = model_observation(stripped, name)
             cap = limit
             if index < preview_count:
@@ -281,7 +287,8 @@ class PromptCalibration:
     @staticmethod
     def _digest(messages, schemas, config):
         import hashlib
-        key = [getattr(config, k, None) for k in ("provider", "base_url", "model", "uses_responses", "search_mode", "reasoning_effort")]
+        key = [getattr(config, k, None) for k in ("provider", "base_url", "model", "uses_responses",
+                                                 "search_mode", "reasoning_effort", "grammar_mode")]
         return hashlib.sha256(json.dumps([key, messages, schemas], ensure_ascii=False).encode()).hexdigest()
 
     def observe(self, messages, schemas, config, usage, reply=None):
