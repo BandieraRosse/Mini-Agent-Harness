@@ -5,7 +5,8 @@ import json
 from .messages import PHASES
 from .presentation import SEARCH_PROGRESS
 from .images import parts
-from .capabilities import replayable
+from .capabilities import custom_patch, replayable
+from .tool_protocol import patch_arguments, project_call, replay_items, response_tool
 from .protocol import _phase_fields, _validate_completion
 from .transport import APIError, OutputLimitError, _events
 
@@ -46,7 +47,7 @@ def _tool_output_item(message, content, runtime_polls):
     return {"type": "function_call_output", "call_id": call_id, "output": content}
 
 
-def payload(config, messages, tools, stream):
+def payload(config, messages, tools, stream, *, allow_grammar=True):
     items = []
     runtime_polls = {}
     for message in messages:
@@ -87,24 +88,19 @@ def payload(config, messages, tools, stream):
                 runtime_polls[call_id] = function["arguments"]
             else:
                 items.append({"type": "function_call", "call_id": call_id, **function})
-    return request_body(config, items, tools, stream)
+    return request_body(config, items, tools, stream, allow_grammar)
 
 
-def _response_tool(config, function):
-    if config.native_search and function["name"] == "web_search":
-        return {"type": config.native_search_tool}
-    # Responses may otherwise promote optional parameters to required.
-    return {"type": "function", "strict": False, **function}
-
-
-def request_body(config, items, tools, stream):
+def request_body(config, items, tools, stream, allow_grammar=True):
+    grammar = allow_grammar and custom_patch(config)
+    items = list(replay_items(items, grammar))
     result = {"model": config.model, "input": items, "stream": stream,
               "max_output_tokens": config.max_tokens, "instructions": PHASE_INSTRUCTION}
     result["reasoning"] = {"summary": "auto"}
     if config.reasoning_effort != "auto":
         result["reasoning"]["effort"] = config.reasoning_effort
     if tools:
-        result["tools"] = [_response_tool(config, tool["function"]) for tool in tools]
+        result["tools"] = [response_tool(config, tool["function"], grammar) for tool in tools]
     return result
 
 
@@ -126,17 +122,10 @@ def project_items(output):
             continue
         if item.get("status") not in (None, "completed"):
             raise ValueError("Responses API returned an unfinished or invalid output item")
-        if kind == "function_call":
-            call_id, name, arguments = item.get("call_id"), item.get("name"), item.get("arguments")
-            if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
-                raise ValueError("Responses API returned incomplete function metadata")
-            if isinstance(arguments, dict):
-                arguments = json.dumps(arguments, ensure_ascii=False)
-            if not isinstance(arguments, str):
-                raise ValueError("Responses API returned invalid function arguments")
-            function = {"name": name, "arguments": arguments}
-            calls.append({"id": call_id, "type": "function", "function": function})
-            items.append({"type": kind, "call_id": call_id, **function})
+        if kind in ("function_call", "custom_tool_call"):
+            call, wire = project_call(item)
+            calls.append(call)
+            items.append(wire)
             continue
         if kind not in ("message", "reasoning"):
             raise ValueError("Responses API returned an unsupported output item")
@@ -341,6 +330,7 @@ def stream(client, response, callbacks, progress, phase_fields):
     on_summary, on_thinking, on_reasoning = callbacks.summary, callbacks.thinking, callbacks.reasoning
     thinking = False
     previews = {}
+    custom_inputs = {}
     summary_parts = {}
     reasoning_parts = {}
     searches = {}
@@ -377,7 +367,8 @@ def stream(client, response, callbacks, progress, phase_fields):
                 on_thinking(True)
                 thinking = True
         elif thinking and (kind in terminal or kind.startswith(("response.output_text.",
-                "response.function_call_arguments.")) or item_type in ("message", "function_call")):
+                "response.function_call_arguments.", "response.custom_tool_call_input.")) or item_type in (
+                    "message", "function_call", "custom_tool_call")):
             on_thinking(False)
             thinking = False
 
@@ -423,24 +414,46 @@ def stream(client, response, callbacks, progress, phase_fields):
                         update_part("done", dict(output_index=chunk.get("output_index", 0),
                                     content_index=i, text=part.get("text")), target, None)
 
+    def start_preview(item, index):
+        if item.get("type") == "custom_tool_call":
+            raw = item.get("input", "")
+            if not isinstance(raw, str) or item.get("name") != "apply_patch":
+                raise APIError("Invalid custom patch preview")
+            custom_inputs[index] = raw
+            item = {**item, "type": "function_call", "arguments": patch_arguments(raw)}
+        if item.get("type") == "function_call":
+            preview = {"index": len(previews), "id": item.get("call_id", ""),
+                       "name": item.get("name", ""), "arguments": item.get("arguments", "")}
+            if not all(isinstance(preview[k], str) for k in ("id", "name", "arguments")):
+                raise APIError("Invalid streaming function metadata")
+            previews[index] = preview
+            if on_tool:
+                on_tool(preview.copy())
+
     def update_tools(kind, chunk):
         index = chunk.get("output_index")
         if kind == "response.output_item.added" and type(index) is int and isinstance(chunk.get("item"), dict):
-            item = chunk["item"]
-            if item.get("type") == "function_call":
-                preview = {"index": len(previews), "id": item.get("call_id", ""),
-                           "name": item.get("name", ""), "arguments": item.get("arguments", "")}
-                if not all(isinstance(preview[k], str) for k in ("id", "name", "arguments")):
-                    raise APIError("Invalid streaming function metadata")
-                previews[index] = preview
-                if on_tool:
-                    on_tool(preview.copy())
+            start_preview(chunk["item"], index)
+        if kind.startswith("response.custom_tool_call_input.") and type(index) is int:
+            update_custom(kind, chunk, index)
         if kind == "response.function_call_arguments.delta" and type(index) is int:
             preview = previews.get(index)
             if preview and isinstance(chunk.get("delta"), str):
                 preview["arguments"] += chunk["delta"]
                 if on_tool:
                     on_tool(preview.copy())
+
+    def update_custom(kind, chunk, index):
+        if index not in custom_inputs or not on_tool:
+            return
+        if kind.endswith(".delta") and isinstance(chunk.get("delta"), str):
+            custom_inputs[index] += chunk["delta"]
+        elif kind.endswith(".done") and isinstance(chunk.get("input"), str):
+            custom_inputs[index] = chunk["input"]
+        else:
+            return
+        previews[index]["arguments"] = patch_arguments(custom_inputs[index])
+        on_tool(previews[index].copy())
 
     def update_text(kind, chunk):
         nonlocal text_key, preview_enabled

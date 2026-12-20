@@ -1,9 +1,15 @@
 """Request-local protocol compatibility. Only explicit HTTP rejections can retry."""
 import hashlib
+import os
 from dataclasses import replace
 
 from .config import DEEPSEEK_OFFICIAL_BASES
 from .transport import APIError
+
+
+def custom_patch(config):
+    # Endpoint opt-in includes the API prefix, so switching providers is conservative.
+    return config.uses_responses and os.getenv("MINIAGENT_PATCH_GRAMMAR_BASE") == config.api_base
 
 
 def source(config):
@@ -68,7 +74,14 @@ def unsupported(error, payload, config, compacting):
     return rejected_option(detail, payload, config, compacting)
 
 
+def rejects_grammar(detail, payload):
+    return any(word in detail for word in ("custom", "grammar", "lark")) and any(
+            tool.get("type") == "custom" for tool in payload.get("tools", ()))
+
+
 def rejected_option(detail, payload, config, compacting):
+    if rejects_grammar(detail, payload):
+        return "grammar"
     if compacting and "tool_choice" in detail and "tool_choice" in payload:
         return "choice"
     if "summary" in detail and "summary" in payload.get("reasoning", {}):
@@ -93,6 +106,10 @@ def adapt(payload, disabled):
 
 
 def check_message(message, payload, config):
+    if any(item.get("type") == "custom_tool_call" for item in message.get("responses_items", ())):
+        if not any(t.get("type") == "custom" and t.get("name") == "apply_patch"
+                   for t in payload.get("tools", ())):
+            raise APIError("Received an undeclared custom patch call. No tools executed.")
     if message.get("reasoning_content"):
         message["reasoning_source"] = source(config)
     if {"type": config.native_search_tool} in payload.get("tools", ()) and any(

@@ -14,7 +14,7 @@ dependencies = ["prompt-toolkit>=3.0.43,<4", "ruamel.yaml==0.19.1"]
 [project.optional-dependencies]
 terminal = []
 pdf = ["pypdf>=5"]
-dev = ["lizard==1.26.1", "ruff==0.12.12", "coverage==7.10.6"]
+dev = ["lark==1.2.2", "lizard==1.26.1", "ruff==0.12.12", "coverage==7.10.6"]
 
 [project.scripts]
 miniagent = "miniagent.cli:main"
@@ -23,7 +23,7 @@ miniagent = "miniagent.cli:main"
 packages = ["miniagent", "miniagent.tools"]
 
 [tool.setuptools.package-data]
-miniagent = ["web_assets/*", "prompts/*.md", "system_skills/*/SKILL.md"]
+miniagent = ["assets/tools/*.lark", "web_assets/*", "prompts/*.md", "system_skills/*/SKILL.md"]
 
 [tool.coverage.run]
 source = ["miniagent"]

@@ -331,3 +331,9 @@ miniagent --provider openai --model my-vision-model --vision on --no-save -i err
 `--vision auto` 按模型名称选择。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini 候选、`gemini-4-*`、`gemini-helium*`、`claude-opus-5-5*`、`claude-sonnet-5-5*` 及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
 
 **注意隐私。** 提交任务后，媒体原件及元数据会发送到所选模型接口，同一任务中的后续工作请求也会携带附件。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在 当前存储分区的 `sessions/<会话编号>.media/`，不加密。手动清理会话时请一并删除对应附件目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。
+
+## 可选补丁语法约束
+
+确认当前模型和网关支持 Responses 自定义工具及 Lark 后，可在启动前将环境变量 `MINIAGENT_PATCH_GRAMMAR_BASE` 设置为当前接口的完整 API 前缀，例如 `https://api.openai.com/v1`，不含末尾斜杠和 `/responses`。该变量只声明能力，不改变请求地址。自定义网关还需选择 Responses 模式。取消变量即可关闭。未设置、地址不匹配或使用 Chat 时均发送普通 JSON 函数。
+
+若生成前收到明确拒绝 custom、grammar 或 Lark 的 HTTP 400 或 422，当前客户端回退到 JSON。流式中断不会执行预览或自动换协议重试。模型和中转实际支持情况需单独验证。

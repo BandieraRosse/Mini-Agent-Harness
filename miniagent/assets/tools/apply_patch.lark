@@ -1,0 +1,8 @@
+start: "*** Begin Patch\n" section+ "*** End Patch" "\n"?
+section: FILE hunk+
+hunk: HEADER ADD* EXISTING (ADD | EXISTING)* EOF?
+FILE: /\*\*\* Update File: [^\r\n]*[^ \t\r\n][^\r\n]*\n/
+HEADER: /@@( [^\r\n]*[^ \t\r\n][^\r\n]*)?\n/
+ADD: /\+[^\r\n]*\n/
+EXISTING: /[ -][^\r\n]*\n/
+EOF: "*** End of File\n"

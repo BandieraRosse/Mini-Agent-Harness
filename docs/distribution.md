@@ -247,3 +247,5 @@ WantedBy=default.target
 ```
 
 先构建发布包，再运行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now miniagent-distribute`。按实际源码位置修改路径；需要退出登录后仍运行时，由服务器管理员为该用户启用 linger。systemd 是可选托管方式，分发程序本身不依赖它。
+
+补丁生成语法随 Python 包和发行包一同分发，路径为 `miniagent/assets/tools/apply_patch.lark`。Lark 解析器只用于开发测试，运行端不安装该依赖。

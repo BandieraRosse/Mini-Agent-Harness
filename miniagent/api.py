@@ -86,8 +86,9 @@ class ChatClient(Transport):
 
     def _payload(self, messages, tools, stream, config=None):
         config = config or capabilities.route(self.config, messages, tools, self.ask_mode())
-        decoder = responses if config.uses_responses else chat
-        return decoder.payload(config, messages, tools, stream)
+        if config.uses_responses:
+            return responses.payload(config, messages, tools, stream, allow_grammar="grammar" not in self.disabled)
+        return chat.payload(config, messages, tools, stream)
 
     def _read_json(self, response, phase_fields, progress, on_text, decoder):
         raw = response.read(MAX_RESPONSE_BYTES + 1)
@@ -201,6 +202,8 @@ class ChatClient(Transport):
             self.notice("接口不支持厂商搜索，已切换到 MiniAgent Bing。")
         elif reason != "history":
             self.disabled.add(reason)
+            if reason == "grammar":
+                self.notice("接口拒绝补丁语法约束，已回退 JSON 函数。")
 
     def _send(self, config, body, callbacks, stream, diagnostics, once):
         decoder = responses if config.uses_responses else chat
