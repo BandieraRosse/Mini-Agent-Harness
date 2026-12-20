@@ -469,7 +469,9 @@ class AgentTests(StorageCase):
         with ProcessManager(self.workspace, self.ui.approve, self.session.redact) as manager:
             self.session = Session(self.workspace, "deepseek", "fake-model", save=False).load(identifier)
             self.tools = ToolRegistry(self.workspace, manager, self.ui.approve, self.session.redact)
-            agent = self.agent(completion(), context_chars=12_000)
+            # Restore with the real tool catalog instead of the empty stub above.
+            catalog_chars = len(json.dumps(self.tools.schemas, ensure_ascii=False))
+            agent = self.agent(completion(), context_chars=catalog_chars + 12_000)
             self.assertEqual(agent.request_messages(), prefix)
             self.assertTrue(agent.run())
             self.assertEqual(agent.client.requests[0]["messages"], prefix)

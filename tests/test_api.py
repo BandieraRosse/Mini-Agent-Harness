@@ -520,8 +520,16 @@ class APITests(unittest.TestCase):
 
             (workspace / "AGENTS.md").write_text("shared", encoding="utf-8")
             (workspace / "AGENTS.local.md").unlink()
-            (workspace / "AGENTS.local.md").symlink_to(workspace / "AGENTS.md")
-            with patch("miniagent.context.user_directory", return_value=profile):
+            local = "AGENTS.local.md"
+            try:
+                (workspace / local).symlink_to(workspace / "AGENTS.md")
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 1314:
+                    raise
+                # Exercise duplicate resolved paths without Windows symlink privileges.
+                local = "AGENTS.md"
+            with patch("miniagent.context.user_directory", return_value=profile), \
+                    patch("miniagent.context.LOCAL_INSTRUCTION_FILE", local):
                 deduped = fixed_messages(workspace)
             self.assertEqual([item["content"] for item in deduped[1:]], [
                 "Project instructions (AGENTS.md):\nshared",

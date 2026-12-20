@@ -162,7 +162,7 @@ class NativeSearchDisplay(unittest.TestCase):
         self.assertIn("1 条结果", "".join(t for _, t in tool_fragments(record)))
 
     def test_live_card_replaces_progress_and_precedes_reply(self):
-        ui = Terminal(Redactor())
+        ui = Terminal(Redactor(), plain=True)
         ui.editor = object()
         ui.begin_request()
         ui.notice("模型正在使用厂商自带搜索…")
@@ -176,7 +176,7 @@ class NativeSearchDisplay(unittest.TestCase):
 
     def test_lead_in_card_and_answer_are_separate_records(self):
         from miniagent.reply import ReplyDisplay
-        ui = Terminal(Redactor())
+        ui = Terminal(Redactor(), plain=True)
         ui.editor = object()
         display = ReplyDisplay(ui, Config(provider="openai", max_retries=0), [])
         display.callbacks()

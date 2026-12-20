@@ -246,7 +246,7 @@ class ProtocolModes(unittest.TestCase):
         self.assertIn("搜索摘要", expanded)
         self.assertIn("https://example.org/docs", expanded)
 
-        ui = Terminal(Redactor())
+        ui = Terminal(Redactor(), plain=True)
         ui.editor = object()
         notes = ["模型调用了厂商自带搜索 · python", "来源 · Python https://python.org"]
         ui.search_record(notes)
