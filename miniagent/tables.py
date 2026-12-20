@@ -45,7 +45,7 @@ def status_lines(rows, width):
         if not key:
             yield []
             continue
-        label = [('class:stats', '  ' + key)]
+        label = [('class:stats', key)]
         if not indent:
             yield label
         for i, line in enumerate(_wrap([('', value)], max(2, width - indent))):

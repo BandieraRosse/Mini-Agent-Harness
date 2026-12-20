@@ -29,7 +29,8 @@ from .activity import activity_label
 from .compact_display import CompactMessage
 from .composer import (PasteStore, handle_composer_selection_key, paste_highlight_processor,
                        pending_preview_fragments, register_composer_bindings, selection_footer)
-from .input import MenuBack, menu_hint, register_approval, TaskMenu, cancel_hint, register_completion_bindings, register_editing_bindings
+from .input import (MenuBack, menu_hint, register_approval, TaskMenu, cancel_hint, highlight_command,
+                    register_completion_bindings, register_editing_bindings)
 from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
                               draw_collapse_bar, fold_rows, follow_frame, highlight_range, wrap_transcript)
 from .session_picker import register_picker_keys
@@ -97,9 +98,11 @@ def _timing_suffix(step, task):
 
 def _menu_pane(terminal, task_menu, menu_window, choosing):
     title = Window(FormattedTextControl(
-        lambda: terminal._safe((task_menu.request() or {}).get('label', ''))), height=1)
-    return (ConditionalContainer(title, filter=choosing),
-            ConditionalContainer(menu_window, filter=choosing))
+        lambda: '  ' + terminal._safe((task_menu.request() or {}).get('label', ''))),
+        height=1, style='class:heading')
+    gap = Dimension(min=0, preferred=1, max=1)
+    card = HSplit([Window(height=gap), title, menu_window, Window(height=gap)], style='class:input')
+    return ConditionalContainer(card, filter=choosing)
 
 
 def _composer_pane(terminal, composer, choosing, activity, show_follow_control, last, get_columns):
@@ -118,7 +121,7 @@ def _root_layout(terminal, body, composer_pane, menu_pane, footer, get_columns):
                                     height=Dimension(max=4), dont_extend_height=True, wrap_lines=True),
                              filter=Condition(lambda: terminal._header is not None)),
         body,
-        *menu_pane,
+        menu_pane,
         *composer_pane,
         Window(FormattedTextControl(terminal.statistics), dont_extend_height=True,
                wrap_lines=True, style='class:stats'),
@@ -612,7 +615,7 @@ def build_app(terminal, styles):
 
     def menu_height():
         rows = app.output.get_size().rows
-        return Dimension(max=max(1, rows - 9 if 'panel' in (task_menu.request() or {}) else rows // 2))
+        return Dimension(max=max(1, rows - 11 if 'panel' in (task_menu.request() or {}) else rows // 2))
 
     menu_window = Window(FormattedTextControl(task_menu.fragments, get_cursor_position=menu_cursor, show_cursor=False),
                          height=menu_height,
@@ -685,6 +688,7 @@ def build_app(terminal, styles):
                       min_redraw_interval=0.1, terminal_size_polling_interval=0.1,
                       input=terminal.editor.app.input, output=terminal.editor.app.output)
 
+    app.before_render += lambda _: highlight_command(buffer)
     if policy:
         policy.bind(app)
     app.refresh_status = refresh_status

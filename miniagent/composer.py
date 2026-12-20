@@ -221,8 +221,7 @@ def _visual_row_of(lines, cursor, text):
 def move_visual_vertical(text, cursor, direction, width, *, first_prefix=3, preferred_col=None, spans=()):
     """Move cursor one wrapped line up/down; jump to start/end at edges like Codex.
 
-    Returns `(new_cursor, next_preferred_col)`. `new_cursor is None` signals that the
-    caller should navigate command history instead.
+    Returns `(new_cursor, next_preferred_col)`, with None at a motion boundary.
     """
     if not text:
         return None, None
@@ -243,12 +242,6 @@ def move_visual_vertical(text, cursor, direction, width, *, first_prefix=3, pref
         next_end = next_start + points[max(0, bisect_left(points, next_end - next_start) - 1)]
     moved = _index_for_display_col(text, next_start, next_end, next_prefix, target_col, spans=spans)
     return moved, target_col
-
-
-def _can_recall_history(buffer, direction):
-    if direction < 0:
-        return buffer.working_index > 0
-    return buffer.working_index < len(buffer._working_lines) - 1
 
 
 def composer_selected_text(buffer, *, secret=False, pastes=None):
@@ -445,6 +438,7 @@ def register_composer_bindings(bindings, pastes, *, get_width, get_prefix_width,
     """Register bracketed paste collapsing and Codex-style wrapped Up/Down navigation."""
     from prompt_toolkit.keys import Keys
     vertical_state = {"preferred_col": None, "cursor": None, "text": None}
+    recalled = None
 
     @bindings.add(Keys.BracketedPaste)
     def bracketed_paste(event):
@@ -459,19 +453,20 @@ def register_composer_bindings(bindings, pastes, *, get_width, get_prefix_width,
     @bindings.add("up", filter=~has_menu)
     @bindings.add("down", filter=~has_menu)
     def vertical_jump(event):
+        nonlocal recalled
         buffer = event.current_buffer
         if buffer.selection_state is not None:
             buffer.exit_selection()
         direction = -1 if event.key_sequence[-1].key == "up" else 1
         width = get_width()
         prefix = get_prefix_width()
-        lines = visual_lines(buffer.text, width, first_prefix=prefix)
-        if (len(lines) == 1 and buffer.cursor_position in {0, len(buffer.text)}
-                and _can_recall_history(buffer, direction)):
+        if reading() and (not buffer.text or recalled == (buffer.working_index, buffer.document)):
             vertical_state.update(preferred_col=None, cursor=None, text=None)
             (buffer.history_backward if direction < 0 else buffer.history_forward)()
+            recalled = (buffer.working_index, buffer.document)
             pastes.prune(buffer.text)
             return
+        recalled = None
         same_chain = (vertical_state["cursor"] == buffer.cursor_position
                       and vertical_state["text"] == buffer.text)
         preferred = vertical_state["preferred_col"] if same_chain else None
@@ -481,8 +476,6 @@ def register_composer_bindings(bindings, pastes, *, get_width, get_prefix_width,
         )
         if moved is None:
             vertical_state.update(preferred_col=None, cursor=None, text=None)
-            (buffer.history_backward if direction < 0 else buffer.history_forward)()
-            pastes.prune(buffer.text)
             return
         buffer.cursor_position = moved
         vertical_state.update(preferred_col=next_col, cursor=moved, text=buffer.text)

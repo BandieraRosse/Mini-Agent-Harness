@@ -138,7 +138,9 @@ class EnhancedInputTests(unittest.TestCase):
         self.assertEqual(self.read("/permissions tr\t\r"), "/permissions trust ")
 
     def test_arrows_select_menu_and_enter_submits_selection(self):
-        self.assertEqual(self.read("/\x1b[B\x1b[B\r"), "/resume")
+        self.assertEqual(self.read("/\x1b[B\r"), "/resume")
+        self.assertEqual(self.read("/\x1b[B\x1b[B\r"), "/status")
+        self.assertEqual(self.read("/\x1b[Bmod\r"), "/model")
         self.assertEqual(self.read("/\x1b[A\r"), "/quit")
         self.assertEqual(self.read("/permissions \x1b[B\x1b[B\r"), "/permissions trust")
 

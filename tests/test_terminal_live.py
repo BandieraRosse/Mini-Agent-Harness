@@ -431,11 +431,19 @@ class LiveTerminalTests(unittest.TestCase):
     def test_status_scrolls_and_closes_without_transcript(self):
         from miniagent.panels import Panel
         with self.terminal() as env:
+            env.ui.color = True
+            colors = set()
             visible, scrolled = threading.Event(), threading.Event()
             def rendered(app, text):
                 info = app.menu_window.render_info
                 if info and env.ui._request:
                     if '目录' in ''.join(t for _, t in info.ui_content.get_line(0)):
+                        screen = app.renderer.last_rendered_screen
+                        pos = screen.visible_windows_to_write_positions[app.menu_window]
+                        for y in (pos.ypos - 2, pos.ypos - 1, pos.ypos, pos.ypos + pos.height):
+                            for x in range(pos.width - 1):
+                                style = screen.data_buffer[y][x].style
+                                colors.add(app.style.get_attrs_for_style_str(style).bgcolor)
                         visible.set()
                     if env.ui._request.get('index', 0):
                         scrolled.set()
@@ -450,6 +458,7 @@ class LiveTerminalTests(unittest.TestCase):
             panel = Panel('状态', env.ui._safe)
             panel.status([('目录', '中文目录/' * 100)] * 5)
             env.ui.show_panel(panel)
+            self.assertEqual(colors, {'34373d'})
             self.assertEqual(env.ui.events, before)
 
     def test_empty_enter_confirms_batch_during_manual_compact(self):
@@ -1195,6 +1204,47 @@ class LiveTerminalTests(unittest.TestCase):
             app.load.assert_called_once_with("b")
             self.assertEqual(list(env.ui.editor.history.get_strings()), [])
 
+    def test_history_browsing_stops_after_editing_recalled_text(self):
+        with self.terminal() as env:
+            env.ui.editor.history.append_string('older')
+            env.ui.editor.history.append_string('recent')
+            def rendered(app, text):
+                # History loads asynchronously after the first render.
+                if env.ui._input_buffer.working_index < 2:
+                    app.invalidate()
+                else:
+                    env.pipe.send_text('\x1b[A\x1b[A\x1b[B!\x1b[A\x1b[A>\r')
+
+            self.observe(env.ui, rendered)
+            self.assertEqual(env.ui.read(), '>recent!')
+
+    def test_slash_highlight_moves_without_replacing_prefix(self):
+        with self.terminal() as env:
+            env.ui.color = True
+            frames = []
+
+            def rendered(app, text):
+                if len(frames) >= 2 or not env.ui._request:
+                    return
+                screen = app.renderer.last_rendered_screen
+                cells = [cell for row in screen.data_buffer.values() for cell in row.values()
+                         if 'completion.current' in cell.style]
+                label = ''.join(cell.char for cell in cells)
+                if ('/clear', '/resume')[len(frames)] not in label:
+                    return
+                attrs = [app.style.get_attrs_for_style_str(cell.style) for cell in cells]
+                frames.append((env.ui._input_buffer.text, label, {(a.bgcolor, a.reverse) for a in attrs}))
+                env.pipe.send_text('\x1b[B' if len(frames) == 1 else '\r')
+
+            self.observe(env.ui, rendered)
+            env.send(lambda: env.pipe.send_text('/'))
+            self.assertEqual(env.ui.read(), '/resume')
+            self.assertIn('清空', frames[0][1])
+            self.assertIn('恢复', frames[1][1])
+            for draft, _, colors in frames:
+                self.assertEqual(draft, '/')
+                self.assertEqual(colors, {('9adcec', False)})
+
     def test_picker_arrows_enter_and_escape(self):
         with self.terminal() as env:
             options = [("first", "第一个 First"), ("second", "第二个 Second")]
@@ -1419,10 +1469,10 @@ class LiveTerminalTests(unittest.TestCase):
                     app.key_processor.process_keys()
                 app.loop.call_soon_threadsafe(windows_wheel)
                 self.wait(reached['windows_down'])
-                # A real arrow key still recalls history.
-                env.pipe.send_text('\x1b[A\r')
+                # Repeated Up stays at the draft start, even with history.
+                env.pipe.send_text('\x1b[A\x1b[A!\x1b[B\x1b[B?\r')
             env.send(keys)
-            self.assertEqual(env.ui.read(), 'previous command')
+            self.assertEqual(env.ui.read(), '!working draft?')
             self.assertEqual(frames['body_up'], frames['initial'] - 3)
             self.assertEqual(frames['input_up'], frames['body_up'] - 3)
             self.assertEqual(frames['input_down'], frames['body_up'])

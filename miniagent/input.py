@@ -166,10 +166,10 @@ class TaskMenu:
         rows = []
         for index, (_, label) in enumerate(request['options']):
             if index in request['headings']:
-                rows.append(('class:notice', request['headings'][index] + '\n'))
+                rows.append(('class:notice', '  ' + request['headings'][index] + '\n'))
             prefix = '› ' if index == request['index'] else '  '
             end = '\n' if index + 1 < len(request['options']) else ''
-            rows.append(('', prefix + label + end))
+            rows.append(('class:stats bold' if index == request['index'] else '', '  ' + prefix + label + end))
         return rows
 
     def register_keys(self, bindings, choosing, move_menu, finish):
@@ -328,6 +328,14 @@ class SlashCompleter:
             yield item
 
 
+def highlight_command(buffer):
+    """Select the default slash command without inserting it into the draft."""
+    state = buffer.complete_state
+    if (state and state.completions and state.complete_index is None
+            and buffer.text.startswith('/') and ' ' not in buffer.text):
+        state.go_to_index(0)
+
+
 def register_completion_bindings(bindings, completer):
     """Codex-style Tab completes; Enter accepts a menu choice and submits."""
     from prompt_toolkit.buffer import CompletionState
@@ -335,7 +343,7 @@ def register_completion_bindings(bindings, completer):
     from prompt_toolkit.filters import Condition
 
     def candidates(buffer):
-        if buffer.complete_state:
+        if buffer.complete_state and buffer.complete_state.completions:
             return buffer.complete_state.completions
         return list(completer.get_completions(buffer.document, CompleteEvent(completion_requested=True)))
 
@@ -370,15 +378,16 @@ def register_completion_bindings(bindings, completer):
     @bindings.add("up", filter=has_menu)
     def select(event):
         buffer = event.current_buffer
-        if not buffer.complete_state:
+        if not buffer.complete_state or not buffer.complete_state.completions:
             buffer.complete_state = CompletionState(buffer.document, candidates(buffer))
+        highlight_command(buffer)
         state = buffer.complete_state
         direction = -1 if event.key_sequence[-1].key == "up" else 1
         if state.complete_index is None:
             index = len(state.completions) - 1 if direction < 0 else 0
         else:
             index = (state.complete_index + direction) % len(state.completions)
-        buffer.go_to_completion(index)
+        state.go_to_index(index)
 
     @bindings.add("enter")
     def submit(event):

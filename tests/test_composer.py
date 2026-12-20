@@ -67,7 +67,7 @@ class PasteStoreAndVisualJumpTests(unittest.TestCase):
         # Up again lands on visual line 0 at col 1 -> clamped to start of line 0 (index 0, since prefix is 3).
         pos, col = move_visual_vertical(text, pos, -1, width=10, first_prefix=3, preferred_col=col)
         self.assertEqual(pos, 0)
-        # Already at index 0 -> signals history navigation.
+        # Already at index 0: no further movement.
         pos, col = move_visual_vertical(text, 0, -1, width=10, first_prefix=3)
         self.assertIsNone(pos)
 
@@ -77,7 +77,7 @@ class PasteStoreAndVisualJumpTests(unittest.TestCase):
         self.assertEqual((pos, col), (14, 7))
         pos, col = move_visual_vertical(text, pos, 1, width=10, first_prefix=3, preferred_col=col)
         self.assertEqual(pos, len(text))
-        # Already at end -> signals history forward.
+        # Already at end: no further movement.
         self.assertEqual(move_visual_vertical(text, len(text), 1, width=10, first_prefix=3), (None, None))
 
         # Edge jump: on first visual line with cursor > 0, Up jumps to 0; on last visual line < len, Down jumps to end.

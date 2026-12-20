@@ -32,8 +32,10 @@ STYLES = {
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
     'compact': '#8da8cc bold', 'usage': 'ansibrightblack',
     'stats': 'ansicyan',
-    'completion-menu.completion.current': 'reverse',
-    'completion-menu.meta.completion': 'ansibrightblack',
+    'completion-menu.completion': 'bg:#34373d #e5e7eb',
+    'completion-menu.meta.completion': 'bg:#34373d #a1a8b3',
+    'completion-menu.completion.current': 'bg:#9adcec #17212b bold noreverse',
+    'completion-menu.meta.completion.current': 'bg:#9adcec #17212b bold',
 }
 ANSI = {'tool.running': '33', 'tool.success': '32', 'tool.error': '31',
         'tool.muted': '2', 'tool.command': '1', 'diff.add': '32',
@@ -809,7 +811,7 @@ class Terminal(Transcript):
 
     def show_panel(self, panel):
         from .terminal_app import request_input
-        request_input(self, STYLES if self.color else {}, 'panel', f'  >_ MiniAgent (v{__version__}) · {panel.title}',
+        request_input(self, STYLES if self.color else {}, 'panel', f'>_ MiniAgent (v{__version__}) · {panel.title}',
                       panel=panel, index=0, lines=[0])
 
     def _choose_plain(self, title, options, headings, selected, default):

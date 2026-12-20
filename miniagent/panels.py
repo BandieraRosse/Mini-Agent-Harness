@@ -39,10 +39,11 @@ class Panel:
                 yield from _wrap([('', value)], width)
 
     def fragments(self, request, width):
-        width = max(2, width - 2)
+        # Two cells on each side, including the scrollbar on the right.
+        width = max(2, width - 4)
         if self._width != width:
             lines = list(self._lines(width)) or [[]]
-            self._parts = [part for line in lines for part in [*line, ('', '\n')]][:-1]
+            self._parts = [part for line in lines for part in [('', '  '), *line, ('', '\n')]][:-1]
             self._count = len(lines)
             self._width = width
         request['lines'] = range(self._count)
