@@ -66,6 +66,7 @@ def parser(*, web=False):
     else:
         result.set_defaults(task=None, prompt=None)
     result.add_argument("--vision", choices=("auto", "on", "off"), default="auto", help="Media input (audio/video require on and compatible Chat API)")
+    result.add_argument("--update-plan", action="store_true", help="Enable the update_plan tool for this run")
     result.add_argument("--search", action=argparse.BooleanOptionalAction,
                         help="Override saved web access for this run (default auto, native or Bing)")
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
@@ -384,6 +385,7 @@ class Application:
         self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key, self.exa_key))
         tools = ToolRegistry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
                              skills=self.skills)
+        tools.update_plan_enabled = args.update_plan
         tools.search_enabled, tools.exa_key = args.search, self.exa_key
         tools.search_mode = self.config.search_mode
         tools.search_notice = ui.notice

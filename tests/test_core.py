@@ -69,6 +69,7 @@ class AgentTests(StorageCase):
         approve = Mock()
         manager = SimpleNamespace(completion_blockers=lambda: [], cancel_event=None)
         self.tools = ToolRegistry(self.workspace, manager, approve, Redactor())
+        self.tools.update_plan_enabled = True
         args = json.dumps(dict(plan=[dict(step="检查调用方", status="in_progress")]))
         agent = self.agent(completion("", [call("plan1", args, "update_plan")]), completion())
         self.assertTrue(agent.run("跟踪计划"))

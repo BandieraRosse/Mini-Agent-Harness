@@ -54,6 +54,12 @@ class CLITests(StorageCase):
             status = main(["--workspace", str(self.workspace), "--plain", *arguments])
         return status, stdout.getvalue() + stderr.getvalue(), requests, keys.call_count
 
+    def test_plan_prompt_requires_explicit_opt_in_each_run(self):
+        for flags in ([], ["--update-plan"], []):
+            code, output, requests, _ = self.invoke([*flags, "-p", "test"], [completion()])
+            self.assertEqual(code, 0, output)
+            self.assertEqual("## Planning" in requests[0][0]["content"], bool(flags))
+
     def test_one_shot_saves_redacted_conversation_and_displays_answer(self):
         code, output, requests, _ = self.invoke(["-p", "test-secret-key test"], [completion("finished test-secret-key")])
         self.assertEqual(code, 0)

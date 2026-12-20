@@ -164,6 +164,7 @@ SCHEMAS = [
 
 
 class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, VisionTools):
+    update_plan_enabled = False
     parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "list_symbols", "read_tool_result", "read_history", "read_skill"} | READ)
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
@@ -192,7 +193,9 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
             return self.vision_enabled
         if name in ("web_search", "web_fetch"):
             return self.search_enabled
-        return self.permission_mode() != "read-only" or name in self.parallel_safe | {"poll_command", "update_plan"}
+        if name == "update_plan":
+            return self.update_plan_enabled
+        return self.permission_mode() != "read-only" or name in self.parallel_safe | {"poll_command"}
 
     def _update_plan(self, plan, explanation=None):
         # The paired call in the session is the snapshot. Never run or approve steps here.
@@ -284,7 +287,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
             if not isinstance(name, str) or name not in self._specs:
                 raise ToolError("Unknown tool name.", "UNKNOWN_TOOL")
             if not self._allowed(name):
-                if not self.permitted(name):
+                if name == "update_plan" or not self.permitted(name):
                     raise ToolError("Tool unavailable for this Agent or workspace.", "PERMISSION_DENIED")
                 if name in ("web_search", "web_fetch"):
                     raise ToolError("Web tool disabled.", "WEB_DENIED")

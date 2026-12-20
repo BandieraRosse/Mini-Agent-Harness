@@ -68,6 +68,9 @@ miniagent --provider openai --base-url https://example.com:8443/v1 --model your-
 
 # 无保存、普通终端
 miniagent --no-save --plain
+
+# 仅本次启用任务计划工具（默认关闭）
+miniagent --update-plan
 ```
 
 `--base-url` 可填服务根路径、API 前缀或完整接口路径。`openai` 来源的根地址自动补 `/v1`。在 `auto` 模式下，官方 DeepSeek、OpenAI 和内置中转 8443 默认使用 Responses。8445 和其他自定义网关默认使用 Chat Completions。完整路径 `/responses` 或 `/chat/completions` 锁定对应协议。两个同前缀接口共用密钥。仅允许 HTTPS，本机 loopback 可用 HTTP。

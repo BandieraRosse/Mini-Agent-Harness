@@ -72,7 +72,14 @@ class ToolTests(StorageCase):
     def call(self, name, **arguments):
         return self.registry.execute(name, arguments)
 
+    def test_plan_disabled_by_default_even_with_profile_allowlist(self):
+        self.registry.profile = {"tools": ["update_plan"]}
+        self.assertNotIn("update_plan", [s["function"]["name"] for s in self.registry.schemas])
+        result = self.call("update_plan", plan=[dict(step="定位", status="pending")])
+        self.assertEqual(result["error_code"], "PERMISSION_DENIED")
+
     def test_plan_is_serial_read_only_and_respects_profile(self):
+        self.registry.update_plan_enabled = True
         self.registry.permission_mode = lambda: "read-only"
         plan = [dict(step="定位", status="completed"), dict(step="查证", status="in_progress")]
         self.assertIn("update_plan", [s["function"]["name"] for s in self.registry.schemas])
@@ -85,6 +92,7 @@ class ToolTests(StorageCase):
         self.assertEqual(self.call("update_plan", plan=plan)["error_code"], "PERMISSION_DENIED")
 
     def test_plan_rejects_inconsistent_or_unbounded_steps(self):
+        self.registry.update_plan_enabled = True
         active = dict(step="定位", status="in_progress")
         for plan in ([], [None], [active, active], [dict(active, status="done")],
                      [dict(active, step="  ")], [dict(active, step="x" * 161)],
