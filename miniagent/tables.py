@@ -38,6 +38,21 @@ def _wrap(cell, limit):
     return lines
 
 
+def status_lines(rows, width):
+    """Wrap values under their first column, including wide terminal characters."""
+    indent = 12 if width >= 36 else 0
+    for key, value in rows:
+        if not key:
+            yield []
+            continue
+        label = [('class:stats', '  ' + key)]
+        if not indent:
+            yield label
+        for i, line in enumerate(_wrap([('', value)], max(2, width - indent))):
+            prefix = label if indent and not i else []
+            yield prefix + [('', ' ' * (indent - _size(prefix)))] + line
+
+
 def _size(cell):
     return sum(get_cwidth(text) for _, text in cell)
 

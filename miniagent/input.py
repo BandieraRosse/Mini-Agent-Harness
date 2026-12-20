@@ -56,7 +56,7 @@ COMMANDS = (
     Command("new", "开始新会话，保留旧会话供恢复"),
     Command("settings", "配置 API 来源、URL、模型和密钥"),
     Command("provider", "切换 API 来源", "[deepseek|openai]", ("deepseek", "openai")),
-    Command("compact", "压缩较早的对话上下文"),
+    Command("compact", "压缩较早的对话上下文", "[本次压缩要求]"),
     Command("help", "显示命令和快捷键"),
     Command("image", "添加图片到下一任务，或查看待发数量", "[路径|paste|screenshot|#编号|clear]",
             ("paste", "screenshot", "clear")),
@@ -81,7 +81,7 @@ def help_text():
         "",
         "增强输入：输入 / 显示菜单；↑/↓ 选择，Tab 补全，Enter 执行。",
         "任务开头输入 $ 后可用 Tab 补全 Skill 名称。",
-        "运行中按 Enter 排队，输入框为空时按 Shift+← 撤回最新一条。",
+        "运行中按 Enter 排队；空输入时再按 Enter 跳过 3 秒撤回等待，Shift+← 撤回最新一条。",
         "Ctrl+T 切换工具摘要/详情；执行中即时切换，输入时可查看历史工具调用。",
         "Enter 提交；Alt+Enter 或 Ctrl+J 换行；支持直接粘贴多行，大段粘贴自动折叠。",
         "↑/↓ 支持按显示行快速跳转与行首/行尾跳转；←/→、Backspace、Delete 按字符操作；Ctrl+W 删除词或汉字。",
@@ -155,7 +155,57 @@ class TaskMenu:
 
     def request(self):
         request = self.pending if self.active() else self.terminal._request
-        return request if request and request['kind'] == 'choose' else None
+        return request if request and request['kind'] in ('choose', 'panel') else None
+
+    def fragments(self):
+        request = self.request()
+        if not request:
+            return []
+        if 'panel' in request:
+            return request['panel'].fragments(request, self.terminal._app.output.get_size().columns)
+        rows = []
+        for index, (_, label) in enumerate(request['options']):
+            if index in request['headings']:
+                rows.append(('class:notice', request['headings'][index] + '\n'))
+            prefix = '› ' if index == request['index'] else '  '
+            end = '\n' if index + 1 < len(request['options']) else ''
+            rows.append(('', prefix + label + end))
+        return rows
+
+    def register_keys(self, bindings, choosing, move_menu, finish):
+        from prompt_toolkit.filters import Condition
+        panel = Condition(lambda: 'panel' in (self.request() or {}))
+
+        @bindings.add('home', filter=panel, eager=True)
+        @bindings.add('end', filter=panel, eager=True)
+        def jump(event):
+            move_menu(len(self.request()['lines']) * (-1 if event.key_sequence[-1].key == 'home' else 1))
+
+        @bindings.add('up', filter=choosing, eager=True)
+        @bindings.add('down', filter=choosing, eager=True)
+        def select(event):
+            request = self.request()
+            if not request:
+                return
+            step = -1 if event.key_sequence[-1].key == 'up' else 1
+            if 'panel' in request:
+                move_menu(step)
+            else:
+                request['index'] = (request['index'] + step) % len(request['options'])
+
+        @bindings.add('enter', filter=choosing, eager=True)
+        def choose(event):
+            request = self.request()
+            if not request:
+                return
+            if 'panel' in request:
+                finish()
+                return
+            value = request['options'][request['index']][0]
+            if 'action' in request:
+                self.select(request, value)
+            elif value is not None:
+                finish(value)
 
     def accepting_followups(self):
         ui = self.terminal
@@ -195,6 +245,8 @@ class TaskMenu:
 
 
 def menu_hint(request, choosing):
+    if request and 'panel' in request:
+        return ' ↑↓ 滚动 · PgUp/PgDn 翻页 · Home/End 首尾 · Enter / Esc 关闭'
     if request and request.get("picker"):
         return ' 输入搜索 · ↑↓ 选择 · Enter 打开 · → 更多操作 · Ctrl+U 清空 · Esc 取消'
     back = (request or {}).get('back')
@@ -302,10 +354,17 @@ def register_completion_bindings(bindings, completer):
             buffer.apply_completion(completion)
             buffer.insert_text(" ")
 
+    @bindings.add("escape", filter=Condition(lambda: bool(current_buffer().complete_state)))
+    def dismiss(event):
+        event.current_buffer.cancel_completion()
+
+    def current_buffer():
+        from prompt_toolkit.application.current import get_app
+        return get_app().current_buffer
+
     @Condition
     def has_menu():
-        from prompt_toolkit.application.current import get_app
-        return bool(candidates(get_app().current_buffer))
+        return bool(candidates(current_buffer()))
 
     @bindings.add("down", filter=has_menu)
     @bindings.add("up", filter=has_menu)

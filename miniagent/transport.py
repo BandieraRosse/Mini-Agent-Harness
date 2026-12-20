@@ -115,7 +115,15 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
                             context=self._context)
 
 
-def _events(response: Any, terminal: str = "[DONE]", *, terminal_events=()) -> Iterator[str]:
+def _terminal_event(pending, terminal_events):
+    try:
+        parsed = json.loads(pending)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and (parsed.get("error") or parsed.get("type") in terminal_events)
+
+
+def _events(response: Any, terminal: str = "[DONE]", *, terminal_events=(), activity=None) -> Iterator[str]:
     """Parse complete SSE events, including comments and multiline data fields."""
     data: list[str] = []
     event_bytes = total_bytes = 0
@@ -129,18 +137,15 @@ def _events(response: Any, terminal: str = "[DONE]", *, terminal_events=()) -> I
             if pending == terminal:
                 yield pending
                 return
-            if pending:
-                try:
-                    parsed = json.loads(pending)
-                except ValueError:
-                    parsed = None
-                if isinstance(parsed, dict) and (parsed.get("error") or parsed.get("type") in terminal_events):
-                    yield pending
+            if pending and _terminal_event(pending, terminal_events):
+                yield pending
             raise _StreamEnded(
                 f"API stream ended before {terminal}; no tool calls were accepted "
                 f"(SSE events={events}, pending event={'yes' if data else 'no'})",
                 retryable=True)
         total_bytes += len(raw)
+        if activity:
+            activity.receive(total_bytes)
         event_bytes += len(raw)
         if event_bytes > MAX_EVENT_BYTES or total_bytes > MAX_RESPONSE_BYTES:
             raise APIError("API response exceeded the streaming size limit")
@@ -280,6 +285,8 @@ class Transport:
             failure.request_id = failure.request_id or request_id
             raise failure from None
         delay = max(retry_after, min(0.5 * 2 ** attempt, 4.0))
+        if activity := progress.get("activity"):
+            activity.retry(attempt + 1, self.config.max_retries, delay)
         if self.cancel_event is not None:
             self.cancel_event.wait(delay)
         else:

@@ -141,6 +141,29 @@ class APITests(unittest.TestCase):
             'index': 0, 'delta': delta, 'finish_reason': finish, **choice_fields,
         }]}) + '\n\n').encode()
 
+    def test_live_progress_counts_sse_bytes_and_only_semantic_deltas(self):
+        from miniagent.activity import Activity
+        from miniagent.budget import estimate_tokens
+        parts = ['a', 'bc', '中', '😀']
+        chat = b''.join(self.stream_chunk({'content': part}) for part in parts)
+        chat += self.stream_chunk({}, 'stop') + b'data: [DONE]\n\n'
+        events = [dict(type='response.output_text.delta', delta=p) for p in parts]
+        events.append(dict(type='response.output_text.done', text=''.join(parts)))
+        events.append(dict(type='response.completed', response={'status': 'completed', 'output': [
+            {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': ''.join(parts)}]}]}))
+        responses = ''.join(f'data: {json.dumps(e, ensure_ascii=False)}\n\n' for e in events).encode()
+        for mode, data in [('chat', chat), ('responses', responses)]:
+            client = ChatClient(Config(provider='openai', api_mode=mode, max_retries=0), 'fake')
+            client.activity = Activity()
+            with patch.object(client._opener, 'open', return_value=io.BytesIO(data)):
+                client.complete([])
+            self.assertEqual(client.activity.received, len(data))
+            self.assertIn(f'≈{estimate_tokens("".join(parts))} tokens', client.activity.label())
+            client.activity.retry(1, 2, 3)
+            self.assertIn('1/2', client.activity.label())
+            client.activity.attempt()
+            self.assertEqual((client.activity.received, client.activity.units), (0, 0))
+
     def test_chat_empty_trailers_preserve_text_and_usage(self):
         client = ChatClient(Config(provider='openai', api_mode='chat', max_retries=0), 'secret-token')
         finish = self.stream_chunk({'content': 'hello'}, 'stop', native_finish_reason='stop')

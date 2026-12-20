@@ -39,6 +39,17 @@ class ToolRecord:
     elapsed: float | None = None
     expanded: bool = False
     awaiting_approval: bool = False
+    round_number: int | None = None
+    started_ms: int | None = None
+    parallel: bool = False
+    fold: object = None
+
+    def timing(self, message):
+        if type(message.get('started_ms')) is int:
+            self.started_ms = message['started_ms']
+        if type(message.get('tool_ms')) is int:
+            self.elapsed = message['tool_ms'] / 1000
+        self.parallel = message.get('parallel') is True
 
 
 def tool_arguments(arguments):
@@ -599,6 +610,9 @@ def _tool_content(record, result, detailed, failed, width, interactive, generic_
         if record.preview_arguments:
             yield from _block("已接收参数", record.preview_arguments)
         if not record.streaming:
+            if record.call_id:
+                parallel = ' · 并行' if record.parallel else ''
+                yield 'class:tool.muted', f'  ID: {record.call_id}{parallel}\n'
             yield from _tool_details(record, result)
     else:
         yield from _file_preview(record, result, width, interactive)

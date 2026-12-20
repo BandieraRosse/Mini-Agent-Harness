@@ -15,6 +15,28 @@ from miniagent.budget import estimate_tokens
 
 
 class CompressionTests(StorageCase):
+    def test_manual_guidance_is_scoped_budgeted_and_restored(self):
+        from miniagent.compact_display import restore_reports
+        self.raw.append(dict(role="user", content="original"))
+        self.reply()
+        note = "优先保留设计决策\n不要遗漏测试"
+        self.agent.compact(True, instructions=note)
+        request = self.client.complete.call_args.args[0]
+        self.assertIn(json.dumps(note, ensure_ascii=False), request[-1]["content"])
+        self.assertEqual(len(self.raw), 1)
+        self.assertEqual(restore_reports(self.session.data, str)[1][0].instructions, note)
+        self.agent.compact(True)
+        self.assertNotIn("优先保留设计决策", str(self.client.complete.call_args))
+        self.assertNotIn("优先保留设计决策", str(self.session.recent_logs()))
+
+    def test_oversized_guidance_keeps_original_context(self):
+        self.raw.append(dict(role="user", content="prior"))
+        before = copy.deepcopy(self.session.data)
+        with self.assertRaisesRegex(ValueError, "缩短要求"):
+            self.agent.compact(True, instructions="中" * 5000)
+        self.assertEqual(self.session.data, before)
+        self.client.complete.assert_not_called()
+
     def test_retry_only_sends_summary_and_keeps_first_selections(self):
         from dataclasses import replace
         self.agent.compaction_budgets = replace(self.agent.compaction_budgets, recent=0)

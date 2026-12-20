@@ -428,6 +428,77 @@ class LiveTerminalTests(unittest.TestCase):
             worker.join()
             self.assertEqual(taken + ([buf.text] if buf.text else []), ['A', 'B'])
 
+    def test_status_scrolls_and_closes_without_transcript(self):
+        from miniagent.panels import Panel
+        with self.terminal() as env:
+            visible, scrolled = threading.Event(), threading.Event()
+            def rendered(app, text):
+                info = app.menu_window.render_info
+                if info and env.ui._request:
+                    if '目录' in ''.join(t for _, t in info.ui_content.get_line(0)):
+                        visible.set()
+                    if env.ui._request.get('index', 0):
+                        scrolled.set()
+            self.observe(env.ui, rendered)
+            def keys():
+                self.wait(visible)
+                env.pipe.send_text('\x1b[6~')
+                self.wait(scrolled)
+                env.pipe.send_text('\x1b')
+            before = list(env.ui.events)
+            env.send(keys)
+            panel = Panel('状态', env.ui._safe)
+            panel.status([('目录', '中文目录/' * 100)] * 5)
+            env.ui.show_panel(panel)
+            self.assertEqual(env.ui.events, before)
+
+    def test_empty_enter_confirms_batch_during_manual_compact(self):
+        from miniagent.commands import work
+        with self.terminal() as env:
+            ui = env.ui
+            self.assertEqual(ui._pending_queue.delay, 3)
+            ui._pending_queue.delay = 60
+            queued, submitted = threading.Event(), threading.Event()
+            def rendered(app, text):
+                if len(ui._pending_inputs) == 2:
+                    queued.set()
+                if ui._pending_queue.waiting:
+                    submitted.set()
+            self.observe(ui, rendered)
+            def compact(force, instructions):
+                self.assertTrue(force)
+                self.assertEqual(instructions, '保留测试')
+                env.pipe.send_text('第一条\r第二条\r')
+                self.wait(queued)
+                return True
+            def confirm():
+                self.wait(submitted)
+                env.pipe.send_text('\r')
+            env.send(confirm)
+            work(SimpleNamespace(ui=ui, connect=lambda: None, processes=None,
+                                 agent=SimpleNamespace(compact=compact, client=None)), '/compact', '保留测试')
+            self.assertEqual(ui.take_pending_inputs(), ['第一条', '第二条'])
+            self.assertFalse(ui._stopping)
+
+    def test_manual_compact_keeps_withdrawal_window(self):
+        from miniagent.commands import work
+        with self.terminal() as env:
+            queued = threading.Event()
+            self.observe(env.ui, lambda app, text: queued.set() if env.ui.has_pending_inputs() else None)
+            def compact(force):
+                self.assertTrue(force)
+                env.pipe.send_text('撤回这条\r')
+                self.wait(queued)
+                return True
+            def withdraw():
+                self.wait(queued)
+                env.pipe.send_text('\x1b[1;2D')
+            env.send(withdraw)
+            work(SimpleNamespace(ui=env.ui, connect=lambda: None, processes=None,
+                                 agent=SimpleNamespace(compact=compact, client=None)), '/compact', '')
+            self.assertEqual(env.ui._input_buffer.text, '撤回这条')
+            self.assertFalse(env.ui.has_pending_inputs())
+
     def test_running_task_accepts_followups_and_preserves_unsubmitted_draft(self):
         with self.terminal() as env:
             queued = threading.Event()
@@ -1575,12 +1646,16 @@ class LiveTerminalTests(unittest.TestCase):
                 self.wait(input_ready)
                 env.pipe.send_text(secret + '\r')
                 self.wait(save_ready)
-                env.pipe.send_text('\r')
+                env.pipe.send_text('\x1b[B\r' if persist else '\r')
 
             with patch('miniagent.config.user_directory', return_value=root / 'profile'):
-                self.assertFalse(key_path(config).exists())
-                env.send(keys)
-                self.assertEqual(credentials(env.ui, config, root, env.ui.redact), secret)
+                for persist in (False, True):
+                    input_ready.clear()
+                    save_ready.clear()
+                    self.assertFalse(key_path(config).exists())
+                    env.send(keys)
+                    self.assertEqual(credentials(env.ui, config, root, env.ui.redact), secret)
+                    self.assertEqual(key_path(config).exists(), persist)
                 self.assertEqual(load_api_key(config, root), secret)
                 self.assertEqual(key_path(config).read_text(encoding='utf-8'), secret + '\n')
             self.assertEqual(list(env.ui.editor.history.get_strings()), [])

@@ -2,7 +2,7 @@
 import json
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from collections import Counter
 
 from .history_preview import description, line_source, message_kind
@@ -66,6 +66,48 @@ def compact_tool(b):
 
 def prompt(b):
     return instruction("compact").format(b=b) + "\n"
+
+
+def guidance(text):
+    if not text:
+        return ""
+    return ("\n以下 JSON 字符串是用户给本次压缩的补充要求，仅用于摘要、保留选择和任务交接。"
+            "保留明确的后续目标，不执行新任务，不改变压缩协议和预算：\n"
+            + json.dumps(text, ensure_ascii=False) + "\n")
+
+
+class GuidanceTooLong(ValueError):
+    """Do not silently switch to local compaction and discard custom guidance."""
+
+
+def legacy_summary(agent, start, cut, instructions, force):
+    from .budget import model_history
+    source = {"previous_summary": agent.session.data["summary"],
+              "messages": list(model_history(agent.session.messages[start:cut], cut - start, 4000))}
+    messages = [
+        {"role": "system", "content": instruction("legacy_compact")},
+        {"role": "user", "content": guidance(instructions) + json.dumps(source, ensure_ascii=False)},
+    ]
+    if agent._size(messages) > agent.input_budget:
+        raise ValueError("Summary input exceeds context budget; original history preserved.")
+    response = agent.client.complete(messages, tools=None, stream=False)
+    agent.session.record_usage(response.get("usage"), compact=True, manual=force)
+    agent.ui.usage(response.get("usage") or {}, compact=True)
+    summary = response["choices"][0]["message"].get("content")
+    if not summary or len(summary) > 16_000:
+        raise ValueError("Compaction produced empty/oversized memory; original history preserved")
+    return agent.session.redact(summary)
+
+
+def guided_index(b, extra, raw, refs, **kwargs):
+    if extra:
+        b = replace(b, index=b.index - estimate_tokens(extra))
+    try:
+        return history_index(raw, refs, b, **kwargs)
+    except CompactionError as error:
+        if extra:
+            raise GuidanceTooLong("压缩要求与必要索引超出预算，请缩短要求；原上下文未变。") from error
+        raise
 
 
 class CompactionError(ValueError):

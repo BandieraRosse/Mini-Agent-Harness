@@ -63,6 +63,16 @@ class SettingsTests(unittest.TestCase):
             select_source(ui, preferences, Config(), "openai")
         self.assertEqual(preferences.path.read_bytes(), before)
 
+    def test_plain_key_prompt_defaults_to_memory(self):
+        ui = Terminal(Redactor(), plain=True)
+        ui.tty = True
+        with (patch.object(ui, 'ask', return_value='simulated-input'), patch('builtins.input', return_value=''),
+              patch('miniagent.settings.load_api_key', return_value='simulated-input'),
+              patch('miniagent.settings.save_api_key') as save, redirect_stdout(io.StringIO())):
+            for edit in (False, True):
+                credentials(ui, Config(), self.root, ui.redact, edit=edit)
+            save.assert_not_called()
+
     def test_key_save_and_memory_choice_never_put_secrets_in_preferences(self):
         ui = Mock()
         redact = Redactor()

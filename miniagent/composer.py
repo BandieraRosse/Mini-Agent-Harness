@@ -17,7 +17,7 @@ def _display_width(char):
         return 1
 
 LARGE_PASTE_THRESHOLD = 1000
-FOLLOWUP_DELAY_SECONDS = 2.0
+FOLLOWUP_DELAY_SECONDS = 3.0
 
 
 class PasteStore:
@@ -297,7 +297,7 @@ class PendingQueue:
         self._condition = threading.Condition(lock)
         self._meta = []
         self.delay = delay
-        self.blocking = False
+        self.waiting = False
 
     def _sync(self):
         items = self._get()
@@ -352,10 +352,25 @@ class PendingQueue:
             self._changed()
             return value
 
+    def confirm(self):
+        """Seal only the current batch. Later submissions get a fresh grace period."""
+        with self._lock:
+            if not self._sync() or self._meta[-1].get("confirmed"):
+                return False
+            for entry in self._meta:
+                entry.update(ready_at=0.0, confirmed=True)
+            self._condition.notify_all()
+            self._changed()
+            return True
+
+    def editable(self):
+        with self._lock:
+            return bool(self._sync()) and not self._meta[-1].get("confirmed")
+
     def withdraw(self, buffer, pastes=None):
         with self._lock:
             items = self._sync()
-            if not items:
+            if not items or self._meta[-1].get("confirmed"):
                 return False
             text = items.pop()
             meta = self._meta.pop()
@@ -377,35 +392,20 @@ class PendingQueue:
             self._changed()
             return items
 
-    def take_ready(self, check_cancelled):
+    def take_ready(self, check_cancelled, *, consume=True):
         with self._lock:
-            if not self._get():
-                return []
-            was_blocking = self.blocking
-            last_tick = None
             try:
-                while True:
+                while self._get():
                     check_cancelled()
-                    items = self._sync()
-                    if not items:
-                        return []
-                    deadline = max((row["ready_at"] for row in self._meta), default=0.0)
-                    left = deadline - monotonic()
+                    left = self.remaining()
                     if left <= 0:
-                        pending = list(items)
-                        self._set([])
-                        self._meta.clear()
-                        self._changed()
-                        return pending
-                    self.blocking = True
-                    tick = math.ceil(left * 5)
-                    if tick != last_tick:
-                        last_tick = tick
-                        self._changed()
+                        return self.take_now() if consume else []
+                    self.waiting = True
                     self._condition.wait(min(left, 0.05))
+                return []
             finally:
-                if self.blocking != was_blocking:
-                    self.blocking = was_blocking
+                if self.waiting:
+                    self.waiting = False
                     self._changed()
 
 
@@ -417,14 +417,12 @@ def pending_preview_fragments(terminal, width):
     width = max(20, width)
     remaining = terminal._pending_queue.remaining()
     if remaining > 0:
-        seconds = f"{max(1, math.ceil(remaining))}s" if remaining >= 1 else f"{remaining:.1f}s"
-        status = f"约 {seconds} 后可发送"
-        if terminal._pending_queue.blocking:
-            header = f" ⏳ 即将发送追加输入（{status} · Shift+← 撤回到输入框）\n"
-        else:
-            header = f" ⏳ 等待发送（下一次工具调用后插入 · {status} · Shift+← 撤回）\n"
+        seconds = f"{math.ceil(remaining * 10) / 10:.1f}s"
+        header = f" ⏳ 等待发送 · 撤回缓冲 {seconds} · 空输入 Enter 立即发送 · Shift+← 撤回\n"
+    elif entries[-1][1].get("confirmed"):
+        header = f" • 已确认发送 {len(entries)} 条 · 等待当前轮次结束\n"
     else:
-        header = " ⏳ 等待发送（将在下一次工具调用后插入 · Shift+← 撤回到输入框）\n"
+        header = " ⏳ 等待发送 · 已预留下一次请求 · Shift+← 撤回\n"
     fragments = [("class:pending.title", _clip(header[:-1], width) + "\n")]
     max_lines = 4
     shown = 0

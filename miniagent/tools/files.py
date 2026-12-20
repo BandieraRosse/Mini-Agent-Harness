@@ -62,6 +62,11 @@ def _bounded_text(value: str, limit: int = MAX_OUTPUT_CHARS) -> str:
 
 
 class FileTools:
+    def change_summary(self):
+        def read_current(path):
+            return self._read(self._creation_path(path))[0]
+        return self.changes.summary(read_current)
+
     def _path(self, value: str, *, directory: bool = False, read_only: bool = False) -> Path:
         if not value or "\x00" in value:
             raise ToolError("Path must be nonempty and contain no NUL characters.")

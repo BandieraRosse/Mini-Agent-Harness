@@ -492,6 +492,8 @@ class Application:
     def make_client(self, config):
         client = DisconnectedClient(config) if self.key is None else ChatClient(config, self.key)
         client.notice = self.ui.notice
+        if self.ui.editor is not None:
+            client.activity = self.ui.activity
         client.ask_mode = lambda: self.ui.approval == "ask"
         return client
 

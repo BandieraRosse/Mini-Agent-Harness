@@ -5,9 +5,8 @@ from typing import NamedTuple
 
 from prompt_toolkit.application import get_app
 from prompt_toolkit.data_structures import Point
-from prompt_toolkit.filters import Condition
 from prompt_toolkit.layout import Window
-from prompt_toolkit.layout.containers import ConditionalContainer, Float, FloatContainer
+from prompt_toolkit.layout.containers import HSplit
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.processors import Processor, Transformation
 from prompt_toolkit.layout.screen import Char, WritePosition
@@ -75,7 +74,7 @@ class TranscriptActivity:
         return ''
 
 
-def follow_frame(frame, activity, visible, jump):
+def follow_frame(composer, activity, visible, jump):
     def click(event):
         if event.event_type == MouseEventType.MOUSE_UP and event.button in {MouseButton.LEFT, MouseButton.NONE}:
             jump()
@@ -83,11 +82,13 @@ def follow_frame(frame, activity, visible, jump):
         return NotImplemented
 
     def label():
+        if not visible():
+            return []
         text = activity.label(get_app().output.get_size().columns - 2)
         return [('class:fold reverse', text, click)]
 
-    control = ConditionalContainer(Window(FormattedTextControl(label)), filter=Condition(visible))
-    return FloatContainer(frame, floats=[Float(top=0, height=1, content=control)])
+    return HSplit([Window(FormattedTextControl(label), height=1), composer,
+                   Window(height=1)], style='class:input')
 
 
 def wrap_transcript(text, width, prefix):

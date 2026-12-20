@@ -58,8 +58,8 @@ def request_input(terminal, styles, kind, label='', **kwargs):
                 request['event'].set()
                 terminal._changed()
                 return
-            terminal._input_buffer.history = terminal.editor.history if kind == 'read' else InMemoryHistory()
-            if kind != 'read':
+            terminal._input_buffer.history = terminal.editor.history if kind in ('read', 'panel') else InMemoryHistory()
+            if kind not in ('read', 'panel'):
                 terminal._input_buffer.reset()
             terminal._request = request
             restore_draft(terminal, kind)

@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import commands, images
+from .panels import is_panel
 from .cli import Application, parser, parse_options
 from .compact_display import CompactRecord
 from .presentation import ToolRecord, tool_fragments
@@ -91,6 +92,7 @@ def attachments(data):
 
 
 LOCAL = {"/view", "/takeover", "/detach", "/rename", "/archive", "/api", "/thinking", "/search", "/new", "/logs", "/status", "/usage", "/stats", "/sessions", "/save", "/resume", "/cancel", "/jobs"} | set(commands.management.ACTIONS)
+LOCAL.update(commands.TITLES)
 TASKS = {"/continue", "/compact"}
 
 
@@ -153,12 +155,16 @@ class Workspace:
             raise ValueError("请先在终端 /settings 保存 API key，重启 Web 服务。")
         if batch:
             images.require_media(self.app.config, self.app.args.vision, batch)
+        if is_panel(command, text[len(command):].strip()):
+            panel = commands.info_panel(self.app, command, text[len(command):].strip())
+            return {"statusCard": panel.text(), "title": panel.title}
         self.base_revision = self.ui.revision
         self.base_events = len(self.ui.events) if command not in LOCAL else 0
         self.busy = True
         self.ui._changed()
         self.worker = threading.Thread(target=self.run, args=(text, batch))
         self.worker.start()
+        return {}
 
     def run(self, text, batch):
         try:
@@ -204,7 +210,7 @@ class Workspace:
             elif self.busy or data.get("session") != self.app.session.data["id"]:
                 raise ValueError("任务正在执行或会话已切换，请刷新")
             elif route == "/run":
-                self.start(data)
+                return self.start(data)
             elif route == "/management":
                 return commands.management.overview(self.app)
             elif route == "/documents":

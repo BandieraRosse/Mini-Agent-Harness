@@ -4,9 +4,11 @@ from dataclasses import dataclass, field
 from time import monotonic
 
 from .budget import estimate_tokens
+from .change_tracker import ChangeSummary
+from .tool_groups import Fold, grouped
 from .compact_display import CompactMessage, CompactRecord, CompactSection, count_line
 from .markdown_display import markdown_fragments
-from .presentation import SEARCH_PROGRESS, ToolRecord, poll_summary, search_note_record, tool_fragments, _clip
+from .presentation import SEARCH_PROGRESS, ToolRecord, poll_summary, search_note_record, tool_arguments, tool_fragments, _clip
 from .prompts import runtime_notice
 from .tables import plain_table
 
@@ -144,7 +146,24 @@ class Transcript:
                       for k in ("prompt", "completion", "cached", "reasoning")}
             self.events.append(TextRecord(f'  本轮合计 · {count_line(totals)}\n\n', 'usage'))
 
-    def _restore_result(self, record, content):
+    def report_changes(self, summary):
+        if summary:
+            self._append(summary)
+            if self.editor is None:
+                self._write(summary.fragments(True))
+
+    def _restore_calls(self, message, records, counts):
+        for call in message.get('tool_calls', []):
+            function = call['function']
+            args = tool_arguments(function['arguments'])
+            record = ToolRecord(function['name'], self.redact.value(args), group=self._group,
+                                call_id=call['id'], round_number=(counts or {}).get('round'))
+            records[call['id']] = record
+            self.events.append(record)
+
+    def _restore_result(self, record, message):
+        record.timing(message)
+        content = message['content']
         try:
             result = json.loads(content)
         except ValueError:
@@ -217,7 +236,7 @@ class Transcript:
             yield '', '\n'
         elif isinstance(event, CompactRecord):
             yield from event.fragments(detailed, width)
-        elif isinstance(event, SummaryRecord):
+        elif isinstance(event, (SummaryRecord, ChangeSummary)):
             yield from event.fragments(detailed)
         elif isinstance(event, ToolRecord):
             yield from self._tool_fragments(event, detailed, width)
@@ -226,7 +245,11 @@ class Transcript:
 
     def _records(self, start, width):
         last_group = None
-        for event in self.events[start:]:
+        events = self.events[start:]
+        for event in grouped(events) if self.editor is not None and not self.detailed else events:
+            if isinstance(event, tuple):
+                yield event
+                continue
             if isinstance(event, ToolRecord):
                 if event.compact_hidden and not self.detailed:
                     continue
@@ -252,7 +275,7 @@ class Transcript:
         with self._lock:
             if self.detailed and not isinstance(event, CompactMessage):
                 return
-            if isinstance(event, CompactSection) or any(item is event for item in self.events):
+            if isinstance(event, (CompactSection, Fold)) or any(item is event for item in self.events):
                 event.expanded = not event.expanded
                 if isinstance(event, CompactRecord) and event.expanded:
                     for section in event.sections.values():
@@ -266,7 +289,7 @@ class Transcript:
             result = []
             targets = {}
             for event, parts in self._records(start, width):
-                if isinstance(event, (ToolRecord, SummaryRecord, CompactRecord, CompactSection)) or (
+                if isinstance(event, (ToolRecord, Fold, ChangeSummary, SummaryRecord, CompactRecord, CompactSection)) or (
                         isinstance(event, TextRecord) and event.long_input()):
                     targets[len(result)] = (event, len(parts))
                 result.extend(parts)

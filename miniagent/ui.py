@@ -8,6 +8,7 @@ import threading
 from time import monotonic
 
 from . import __version__
+from .activity import Activity
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
 from .composer import PendingQueue
 from .compact_display import restore_reports, count_line
@@ -30,7 +31,7 @@ STYLES = {
     'pending.title': 'ansiyellow', 'pending': '#a1a8b3',
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
     'compact': '#8da8cc bold', 'usage': 'ansibrightblack',
-    'frame.border': 'ansicyan', 'stats': 'ansicyan',
+    'stats': 'ansicyan',
     'completion-menu.completion.current': 'reverse',
     'completion-menu.meta.completion': 'ansibrightblack',
 }
@@ -82,6 +83,7 @@ class Terminal(Transcript):
         self._header = None
         self._app = None
         self._lock = threading.RLock()
+        self.activity = Activity()
         self._cancel_event = None
         self._approval = None
         self._stopping = False
@@ -253,11 +255,13 @@ class Terminal(Transcript):
             self._request_start_index = len(self.events)
             self._reply_seconds = None
             self.request_started = monotonic()
+            self.activity.reset('正在准备请求')
             self._changed()
             self.summary_redactor = StreamRedactor(self.redact)
 
     def end_request(self):
         with self._lock:
+            self.activity.reset()
             self.thinking = False
             if self.request_started is not None:
                 summary_time = self.summary_record.elapsed if self.summary_record else 0
@@ -443,6 +447,7 @@ class Terminal(Transcript):
                 self.current_tool.args = self.redact.value(arguments)
                 self.current_tool.streaming = False
                 self.current_tool.preview_arguments = ""
+            self.current_tool.call_id, self.current_tool.round_number = call_id, self.current_round
         followup = name in {'poll_command', 'cancel_command'}
         job_id = arguments.get('job_id')
         linked = followup and isinstance(job_id, str) and job_id in self._job_records
@@ -492,12 +497,13 @@ class Terminal(Transcript):
             original.status_provider = None
         return original
 
-    def result(self, result, *, elapsed=None):
+    def result(self, result, *, elapsed=None, timing=None):
         with self._lock:
             if self.current_tool is None:
                 self.current_tool = ToolRecord('tool', {})
                 self.events.append(self.current_tool)
             record = self.current_tool
+            record.timing(timing or {})
             record.elapsed = elapsed
             original = self._store_tool_result(record, result)
             self.current_tool = None
@@ -685,6 +691,10 @@ class Terminal(Transcript):
             self._changed()
             result = action()
             self.check_cancelled()
+            if allow_input:
+                # Standalone actions (notably /compact) hand queued text to read().
+                # Keep the composer withdrawable until the grace period ends.
+                self._pending_queue.take_ready(self.check_cancelled, consume=False)
             return result
         except KeyboardInterrupt:
             cancel()
@@ -703,6 +713,7 @@ class Terminal(Transcript):
                     self._cancel_event, self._approval, self._cancel = None, None, None
                     self._stopping, self._busy = False, False
                     self._action_started_at = None
+                    self.activity.reset()
                     self._accept_followups = False
                     self._changed()
                 if client is not None:
@@ -750,14 +761,6 @@ class Terminal(Transcript):
         if clear_screen and self.tty and self.editor is None:
             print('\033[2J\033[H', end='', flush=True)
 
-    def _restore_calls(self, message, records):
-        for call in message.get('tool_calls', []):
-            function = call['function']
-            args = tool_arguments(function['arguments'])
-            record = ToolRecord(function['name'], self.redact.value(args), group=self._group)
-            records[call['id']] = record
-            self.events.append(record)
-
     def _restore_reply(self, message, records, counts):
         self._group += 1
         summary, full = thought(message, self.thinking_display)
@@ -777,7 +780,7 @@ class Terminal(Transcript):
                                           elapsed=message.get('reply_seconds')))
         if message.get('phase_missing'):
             self.events.append(TextRecord(PHASE_UNCONFIRMED_NOTICE + '\n', 'notice'))
-        self._restore_calls(message, records)
+        self._restore_calls(message, records, counts)
         if counts:
             note = ' · 未收到公开摘要' if counts['reasoning'] and not summary else ''
             self.events.append(TextRecord(f'  {usage_label(counts)} · {count_line(counts)}{note}\n\n', 'usage'))
@@ -797,21 +800,16 @@ class Terminal(Transcript):
             elif role == 'assistant':
                 self._restore_reply(message, records, usage.get(str(pos)))
             elif role == 'tool' and message.get('tool_call_id') in records:
-                self._restore_result(records[message['tool_call_id']], message['content'])
+                self._restore_result(records[message['tool_call_id']], message)
         self.events.extend(reports.get(len(messages), ()))
         self._changed()
         if self.tty and self.editor is None:
             self._write(self.fragments())
 
-    def menu_fragments(self, request):
-        rows = []
-        for index, (_, label) in enumerate(request['options']):
-            if index in request['headings']:
-                rows.append(('class:notice', request['headings'][index] + '\n'))
-            prefix = '› ' if index == request['index'] else '  '
-            end = '\n' if index + 1 < len(request['options']) else ''
-            rows.append(('', prefix + label + end))
-        return rows
+    def show_panel(self, panel):
+        from .terminal_app import request_input
+        request_input(self, STYLES if self.color else {}, 'panel', f'  >_ MiniAgent (v{__version__}) · {panel.title}',
+                      panel=panel, index=0, lines=[0])
 
     def _choose_plain(self, title, options, headings, selected, default):
         self.print(title)

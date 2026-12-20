@@ -1,0 +1,91 @@
+"""Transient activity indicators. Progress contains counts, never response bodies."""
+from contextlib import contextmanager
+from time import monotonic
+
+
+class Activity:
+    def __init__(self):
+        self.reset()
+
+    def reset(self, phase=''):
+        self.phase = phase
+        self.started = monotonic()
+        self.received = self.units = 0
+        self.retry_until = 0
+
+    def attempt(self):
+        self.reset('正在等待模型响应')
+
+    def retry(self, number, limit, delay):
+        self.reset(f'正在重试请求 · {number}/{limit}')
+        self.retry_until = self.started + delay
+
+    def receive(self, size):
+        self.received = size
+
+    def delta(self, kind, part):
+        if kind not in PHASES or not isinstance(part, str) or not part:
+            return
+        from .budget import token_units
+        self.units += token_units(part)
+        self.phase = PHASES[kind]
+
+    def label(self):
+        if self.retry_until:
+            return f'{self.phase} · {max(0, self.retry_until - monotonic()):.1f}s 后重试'
+        parts = [self.phase, f'{int(monotonic() - self.started)}s']
+        if self.received:
+            parts.append('↓ ' + byte_count(self.received))
+        if self.units:
+            parts.append(f'≈{(self.units + 5) // 6:,} tokens')
+        return ' · '.join(parts)
+
+
+PHASES = dict.fromkeys(('reasoning_content', 'reasoning_summary', 'response.reasoning_text.delta',
+                        'response.reasoning_summary_text.delta'), '正在思考')
+PHASES.update(dict.fromkeys(('tool', 'response.function_call_arguments.delta',
+                            'response.custom_tool_call_input.delta'), '正在生成工具调用'))
+PHASES.update(dict.fromkeys(('content', 'refusal', 'response.output_text.delta',
+                            'response.refusal.delta'), '正在生成回复'))
+
+
+def byte_count(size):
+    if size < 1024:
+        return f'{size} B'
+    if size < 1024**2:
+        return f'{size / 1024:.1f} KiB'
+    return f'{size / 1024**2:.2f} MiB'
+
+
+@contextmanager
+def phase(ui, label):
+    activity = getattr(ui, 'activity', None)
+    if isinstance(activity, Activity):
+        activity.reset(label)
+        ui._changed()
+    try:
+        yield
+    finally:
+        if isinstance(activity, Activity):
+            activity.reset()
+            ui._changed()
+
+
+def activity_label(ui):
+    if not ui._busy or ui._approval or ui._stopping:
+        return ''
+    if ui._pending_queue.waiting:
+        return '等待追加输入确认'
+    if ui.activity.phase:
+        return ui.activity.label()
+    if tool := ui.current_tool:
+        if tool.name == 'poll_command':
+            return '正在等待后台任务'
+        if tool.name == 'run_command':
+            return '正在执行命令'
+        return f'正在执行工具 · {tool.name}'
+    if ui.thinking:
+        return '正在思考'
+    if ui.streaming:
+        return '正在生成回复'
+    return ''

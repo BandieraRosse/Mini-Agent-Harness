@@ -4,6 +4,7 @@ from .capture import capture
 from .capabilities import capability_status
 from .config import key_path, user_directory, write_private
 from .input import MenuBack
+from .panels import Panel, TITLES
 from .session_picker import SessionPicker
 from .settings import edit_key, select_source
 from .ui import HELP
@@ -138,7 +139,7 @@ def _setting(app, action):
         preferences.save(config)
         ui.notice("凭据已就绪。")
     elif action == "exa":
-        key, save = edit_key(ui, app.redact, "Exa API key", memory_first=True)
+        key, save = edit_key(ui, app.redact, "Exa API key")
         app.agent.fixed = profiles.fixed(app)
         app.exa_key = app.agent.tools.exa_key = key
         if save:
@@ -150,31 +151,42 @@ def _setting(app, action):
         ui.print(f"用户配置: {preferences.path}\n当前 API key: {key_path(config)}")
 
 
-def status(app):
+def status_rows(app):
     ui, workspace, config, args = app.ui, app.workspace, app.config, app.args
     session, agent = app.session, app.agent
-    if profile := session.data.get("agent_profile"):
-        ui.notice(f"Agent {profile}")
     protocol = "Responses" if agent.client.config.uses_responses else "Chat Completions"
     detail = f"{protocol} · 思考 {config.reasoning_effort} · 显示 {config.thinking_display}"
-    detail += " · " + capability_status(agent, args.vision)
-    if ui.editor is not None:
-        unit = "字符" if args.context_chars is not None else "tokens"
-        ui.table([("项目", "当前设置"), ("目录", workspace), ("模型", f"{config.provider}/{config.model}"),
-                  ("接口", detail), ("权限", ui.approval), ("会话", session.data["id"]), ("状态", session.data["status"]),
-                  ("消息数", len(session.messages)), ("保存", "开启" if session.enabled else "关闭"),
-                  ("输出上限", f"{config.max_tokens:,} tokens"),
-                  ("上下文窗口", f"{args.context_tokens:,} tokens"), ("输入预算", f"{agent.input_budget:,} {unit}")])
-        ui.print(ui.statistics(include_compression=True))
-        return
-    ui.print(f"目录: {workspace}\n模型: {config.provider}/{config.model}\n权限: {ui.approval}\n"
-             f"会话: {session.data['id']}\n状态: {session.data['status']}\n"
-             f"消息数: {len(session.messages)}\n保存: {session.enabled}")
-    ui.print(detail)
-    ui.print(f"输出上限: {config.max_tokens} tokens")
-    ui.print(f"上下文窗口: {args.context_tokens} estimated tokens | 输入预算: {agent.input_budget}" +
-             (' chars (legacy override)' if args.context_chars is not None else ' estimated tokens'))
-    ui.print(ui.statistics(include_compression=True))
+    unit = "字符" if args.context_chars is not None else "tokens"
+    rows = [("模型", f"{config.provider}/{config.model}"), ("接口", detail),
+            ("目录", str(workspace)), ("权限", ui.approval)]
+    if profile := session.data.get("agent_profile"):
+        rows.append(("Agent", profile))
+    rows.extend([("能力", capability_status(agent, args.vision)), ("", ""),
+                 ("会话", session.data["id"]),
+                 ("状态", f"{session.data['status']} · {len(session.messages)} 条消息 · 保存{'开启' if session.enabled else '关闭'}"),
+                 ("窗口", f"{args.context_tokens:,} tokens · 输入预算 {agent.input_budget:,} {unit}"),
+                 ("输出上限", f"{config.max_tokens:,} tokens"), ("", "")])
+    rows.extend(zip(("估算", "用量", "压缩"), ui.statistics(include_compression=True).splitlines()))
+    return [(key, ui._safe(value)) for key, value in rows]
+
+
+def info_panel(app, command, argument):
+    panel = Panel(TITLES[command], app.ui._safe, tables=app.ui.editor is not None)
+    if command == "/status":
+        panel.status(status_rows(app))
+    elif command == "/help":
+        panel.print(HELP)
+    elif command in ("/usage", "/stats"):
+        show_usage(app, argument, panel)
+    elif command == "/jobs":
+        show_jobs(panel, app.processes.list_jobs())
+    elif command == "/logs":
+        panel.print("\n".join(app.session.recent_logs()) or "当前工作目录暂无压缩诊断记录。")
+    else:
+        app.skills.refresh()
+        skill_errors(panel, app.skills)
+        show_skills(panel, app.skills)
+    return panel
 
 
 def work(app, command, argument):
@@ -192,7 +204,9 @@ def work(app, command, argument):
         ui.result(app.processes.cancel(argument, observe=False))
     elif command == "/compact":
         app.connect()
-        if not ui.run_action(lambda: agent.compact(force=True), client=agent.client, processes=app.processes):
+        options = {"instructions": argument} if argument else {}
+        if not ui.run_action(lambda: agent.compact(force=True, **options), client=agent.client,
+                             processes=app.processes, allow_input=True):
             ui.notice("当前没有需要压缩的较早上下文。")
 
 
@@ -215,28 +229,16 @@ def show_jobs(ui, jobs):
 
 def inspect_session(app, command, argument):
     ui, session = app.ui, app.session
-    if command == "/jobs":
-        show_jobs(ui, app.processes.list_jobs())
-    elif command == "/logs":
-        ui.print("\n".join(session.recent_logs()) or "当前工作目录暂无压缩诊断记录。")
-    elif command == "/save":
+    if command == "/save":
         if not session.messages:
             ui.notice("尚无对话，无需保存。")
             return
         session.save()
         ui.notice(f"已保存 {session.path}" if session.enabled else "当前为 --no-save 模式，会话仅保存在内存。")
-    elif command == "/status":
-        status(app)
-    elif command == "/usage":
-        show_usage(app, argument)
     elif command in ("/api", "/thinking"):
         mode_command(app, command, argument)
     elif command == "/search":
         search(app, argument)
-    elif command == "/skills":
-        app.skills.refresh()
-        skill_errors(ui, app.skills)
-        show_skills(ui, app.skills)
 
 
 def show_workspaces(ui):
@@ -316,7 +318,15 @@ def local(app, command, argument):
         image_command(app, argument)
     elif command in {"/continue", "/cancel", "/compact"}:
         work(app, command, argument)
-    elif command in {"/jobs", "/logs", "/save", "/status", "/usage", "/skills", "/search", "/api", "/thinking"}:
+    elif command in TITLES:
+        panel = info_panel(app, command, argument)
+        if ui.editor is not None:
+            ui.show_panel(panel)
+        elif command == "/status":
+            ui._write([('', panel.text() + '\n\n')])
+        else:
+            ui.print(panel.text())
+    elif command in {"/save", "/search", "/api", "/thinking"}:
         inspect_session(app, command, argument)
     elif command in {"/permissions", "/approval"}:
         permissions(ui, argument)
@@ -324,31 +334,30 @@ def local(app, command, argument):
         settings(app, command, argument)
     elif command == "/model":
         app.change_model(argument)
-    elif command == "/help":
-        ui.print(HELP)
     elif command == "/paste" and ui.editor:
         ui.notice("增强输入支持 Alt+Enter/Ctrl+J 换行，也可直接粘贴多行。")
     else:
         ui.error("未知命令或参数；输入 /help 查看帮助。")
 
 
-def show_usage(app, argument):
+def show_usage(app, argument, ui=None):
     from . import usage
+    ui = ui or app.ui
     if argument == "turns":
-        show_turn_statistics(app.ui, app.session)
+        show_turn_statistics(ui, app.session)
     elif argument == "audit":
-        app.ui.print("\n".join(usage.report(usage.summarize(app.session.data))))
+        ui.print("\n".join(usage.report(usage.summarize(app.session.data))))
     elif argument == "budget":
-        app.ui.print("\n".join(usage.budget(app.agent)))
+        ui.print("\n".join(usage.budget(app.agent)))
     elif argument.split()[:1] == ["history"]:
         parts = argument.split()[1:]
         if parts and (len(parts) != 1 or not parts[0].isdecimal() or len(parts[0]) > 4 or not int(parts[0])):
-            app.ui.notice("用法：/usage history [1-9999 天，按会话最后更新时间]")
+            ui.notice("用法：/usage history [1-9999 天，按会话最后更新时间]")
             return
         rows = usage.history(app.session, int(parts[0]) if parts else None)
-        app.ui.print("\n".join(usage.report(rows)))
+        ui.print("\n".join(usage.report(rows)))
     else:
-        show_tool_statistics(app.ui, app.agent, argument)
+        show_tool_statistics(ui, app.agent, argument)
 
 
 def show_turn_statistics(ui, session):

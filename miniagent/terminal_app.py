@@ -23,9 +23,9 @@ from prompt_toolkit.layout.screen import Char
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType, MouseModifier
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
-from prompt_toolkit.widgets import Frame
 
 from .terminal_runtime import ensure_app, request_input
+from .activity import activity_label
 from .compact_display import CompactMessage
 from .composer import (PasteStore, handle_composer_selection_key, paste_highlight_processor,
                        pending_preview_fragments, register_composer_bindings, selection_footer)
@@ -103,10 +103,13 @@ def _menu_pane(terminal, task_menu, menu_window, choosing):
 
 
 def _composer_pane(terminal, composer, choosing, activity, show_follow_control, last, get_columns):
+    progress = Window(FormattedTextControl(lambda: ' • ' + activity_label(terminal)),
+                      height=1, style='class:compact', wrap_lines=False)
     pending = Window(FormattedTextControl(lambda: pending_preview_fragments(terminal, get_columns())),
                      height=Dimension(max=6), dont_extend_height=True, wrap_lines=False)
-    return (ConditionalContainer(pending, filter=~choosing & Condition(terminal.has_pending_inputs)),
-            ConditionalContainer(follow_frame(Frame(composer, style='class:input'), activity, show_follow_control, last), filter=~choosing))
+    return (ConditionalContainer(progress, filter=~choosing & Condition(lambda: bool(activity_label(terminal)))),
+            ConditionalContainer(pending, filter=~choosing & Condition(terminal.has_pending_inputs)),
+            ConditionalContainer(follow_frame(composer, activity, show_follow_control, last), filter=~choosing))
 
 
 def _root_layout(terminal, body, composer_pane, menu_pane, footer, get_columns):
@@ -146,6 +149,8 @@ def build_app(terminal, styles):
         if following() or ready_for_input():
             text = pastes.expand(raw).strip()
             if not text:
+                if not raw and following():
+                    terminal._pending_queue.confirm()
                 return True
             if text.startswith('/') and following():
                 terminal.notice('运行中请追加任务文字；斜杠命令请在任务停止后执行。')
@@ -173,7 +178,7 @@ def build_app(terminal, styles):
                     complete_while_typing=reading,
                     multiline=reading, accept_handler=accept,
                     read_only=~available)
-    withdrawable = following & Condition(lambda: bool(terminal._pending_inputs)
+    withdrawable = following & Condition(lambda: terminal._pending_queue.editable()
                                          and not buffer.text and not buffer.complete_state)
 
     @bindings.add('s-left', filter=withdrawable, eager=True)
@@ -182,7 +187,7 @@ def build_app(terminal, styles):
 
     control, composer = _composer(terminal, buffer, editing, available, secret, pastes, lambda: clear_selection())
     register_composer_bindings(editing, pastes,
-        get_width=lambda: composer.render_info.window_width if composer.render_info else max(1, app.output.get_size().columns - 2),
+        get_width=lambda: composer.render_info.window_width if composer.render_info else max(1, app.output.get_size().columns),
         get_prefix_width=lambda: get_cwidth(terminal._safe((terminal._request or {}).get('label', '') + ' › ')),
         reading=reading, secret=secret, has_menu=has_menu)
     user_rows, indented = set(), set()
@@ -428,8 +433,9 @@ def build_app(terminal, styles):
             request['value'], request['error'] = value, error
             # Clear before waking the caller, including Buffer's working lines
             # and completions, so secret input cannot enter history afterwards.
-            pastes.clear()
-            buffer.reset()
+            if request['kind'] != 'panel':
+                pastes.clear()
+                buffer.reset()
             terminal._changed()
             request['event'].set()
 
@@ -448,8 +454,8 @@ def build_app(terminal, styles):
     @bindings.add(Keys.ScrollUp, eager=True)
     @bindings.add(Keys.ScrollDown, eager=True)
     def wheel(event):
-        # Wheel events without coordinates default to the transcript.
-        scroll_by(-3 if event.key_sequence[-1].key == Keys.ScrollUp else 3)
+        scroll_target = move_menu if 'panel' in (task_menu.request() or {}) else scroll_by
+        scroll_target(-3 if event.key_sequence[-1].key == Keys.ScrollUp else 3)
 
     mouse_bindings = load_mouse_bindings()
 
@@ -547,7 +553,7 @@ def build_app(terminal, styles):
         buffer.validate_and_handle()
 
     @bindings.add('c-c', eager=True)
-    @bindings.add('escape')
+    @bindings.add('escape', filter=~Condition(lambda: bool(buffer.complete_state and available())))
     def cancel(event):
         key = event.key_sequence[-1].key
         if holding_selection():
@@ -590,46 +596,26 @@ def build_app(terminal, styles):
         if not request:
             return
         previous = request['index']
-        request['index'] = max(0, min(previous + step, len(request['options']) - 1))
         lines = request['lines']
+        request['index'] = max(0, min(previous + step, len(lines) - 1))
         menu_window.vertical_scroll = max(0, menu_window.vertical_scroll + lines[request['index']] - lines[previous])
 
-    @bindings.add('up', filter=choosing, eager=True)
-    @bindings.add('down', filter=choosing, eager=True)
-    def select(event):
-        request = task_menu.request()
-        if not request:
-            return
-        step = -1 if event.key_sequence[-1].key == 'up' else 1
-        request['index'] = (request['index'] + step) % len(request['options'])
-
-    @bindings.add('enter', filter=choosing, eager=True)
-    def choose(event):
-        request = task_menu.request()
-        if not request or request['options'][request['index']][0] is None:
-            return
-        value = request['options'][request['index']][0]
-        if 'action' in request:
-            task_menu.select(request, value)
-        else:
-            finish(value)
+    task_menu.register_keys(bindings, choosing, move_menu, finish)
 
     approving = Condition(lambda: not task_menu.active() and terminal._approval is not None)
 
     register_approval(bindings, terminal, approving, lambda: shown_approval)
 
-    def menu():
-        request = task_menu.request()
-        if not request:
-            return ''
-        return terminal.menu_fragments(request)
-
     def menu_cursor():
         request = task_menu.request()
         return Point(0, request['lines'][request['index']]) if request else Point(0, 0)
 
-    menu_window = Window(FormattedTextControl(menu, get_cursor_position=menu_cursor, show_cursor=False),
-                         height=lambda: Dimension(max=max(1, app.output.get_size().rows // 2)),
+    def menu_height():
+        rows = app.output.get_size().rows
+        return Dimension(max=max(1, rows - 9 if 'panel' in (task_menu.request() or {}) else rows // 2))
+
+    menu_window = Window(FormattedTextControl(task_menu.fragments, get_cursor_position=menu_cursor, show_cursor=False),
+                         height=menu_height,
                          dont_extend_height=True, wrap_lines=False, right_margins=[ScrollbarMargin()])
 
     rendered_seconds = None
@@ -641,12 +627,20 @@ def build_app(terminal, styles):
         def heartbeat_reply(event):
             policy.heartbeat.acknowledge(monotonic())
 
+    countdown_active = False
+    last_label = ''
+
     def refresh_status():
+        nonlocal countdown_active, last_label
         if policy:
             policy.tick(terminal, app, buffer, finish)
         terminal.refresh_jobs()
-        if terminal._pending_queue.remaining() > 0:
+        counting = terminal._pending_queue.remaining() > 0
+        label = activity_label(terminal)
+        if counting or countdown_active or label != last_label:
             app.invalidate()
+        last_label = label
+        countdown_active = counting
         if rendered_seconds is not None or rendered_task_seconds is not None:
             step, task = _timing_state(terminal)
             if (step, task) != (rendered_seconds, rendered_task_seconds):
@@ -667,10 +661,8 @@ def build_app(terminal, styles):
             state = '正在停止…'
         elif terminal._approval:
             state = '等待审批'
-        elif terminal._busy and terminal.thinking:
-            state = '模型正在思考'
-        elif terminal._busy and terminal.streaming:
-            state = '正在接收正文'
+        elif terminal._busy and terminal.activity.phase:
+            state = '执行中'
         elif terminal._busy:
             tool = terminal.current_tool
             state = '正在等待后台任务' if tool and tool.name == 'poll_command' else (
@@ -682,7 +674,7 @@ def build_app(terminal, styles):
         queued = f' · 已排队 {len(terminal._pending_inputs)} 条' if terminal._pending_inputs else ''
         if withdrawable():
             queued += ' · Shift+← 撤回'
-        follow_hint = ' · Enter 追加指令' if following() else ''
+        follow_hint = ' · Enter 立即发送' if withdrawable() else (' · Enter 追加指令' if following() else '')
         return f' {state}{queued}{follow_hint} · {cancel_hint(terminal, buffer)} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
     root = _root_layout(terminal, body,
@@ -690,7 +682,7 @@ def build_app(terminal, styles):
         _menu_pane(terminal, task_menu, menu_window, choosing), footer, lambda: app.output.get_size().columns)
     app = UnifiedApplication(layout=Layout(root, focused_element=control), key_bindings=bindings,
                       full_screen=True, mouse_support=True, style=Style.from_dict(styles),
-                      min_redraw_interval=0.03,
+                      min_redraw_interval=0.1, terminal_size_polling_interval=0.1,
                       input=terminal.editor.app.input, output=terminal.editor.app.output)
 
     if policy:

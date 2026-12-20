@@ -27,7 +27,7 @@ def _flush_tool_images(clean_messages, pending_images):
 
 
 _STRIP_FIELDS = (
-    "tool_image", "tool_ms", "parallel", "summary_seconds", "reply_seconds", "deepseek_thinking",
+    "tool_image", "tool_ms", "started_ms", "parallel", "summary_seconds", "reply_seconds", "deepseek_thinking",
     "reasoning_source", "search_notes", "search_lead", "reasoning_summary",
     "responses_reasoning", "responses_items", "phase_confirmation",
 )
@@ -162,7 +162,7 @@ def _assemble(client, response, callbacks, progress, phase_fields, trace):
 
     def events():
         try:
-            yield from _events(response)
+            yield from _events(response, activity=progress.get("activity"))
         except _StreamEnded as error:
             # Report enough to distinguish pre-output EOF from a lost final
             # marker without logging response text or tool arguments.
@@ -233,6 +233,8 @@ def _assemble(client, response, callbacks, progress, phase_fields, trace):
                     on_thinking(True)
                     thinking = True
                 target.append(part)
+                if activity := progress.get("activity"):
+                    activity.delta(name, part)
                 callback = {"reasoning_content": on_reasoning, "reasoning_summary": on_summary}.get(name)
                 if callback:
                     callback(part)
@@ -265,6 +267,8 @@ def _assemble(client, response, callbacks, progress, phase_fields, trace):
             if not isinstance(function, dict):
                 raise APIError("API stream contains an invalid function")
             _append_fragments(update, function, call)
+            if activity := progress.get("activity"):
+                activity.delta("tool", function.get("arguments"))
             if on_tool is not None:
                 client.check_cancelled()
                 on_tool({"index": index, "id": call["id"],

@@ -1,0 +1,134 @@
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from miniagent.activity import Activity, activity_label
+from miniagent.change_tracker import ChangeTracker
+from miniagent.commands import info_panel
+from miniagent.panels import Panel
+from miniagent.security import Redactor
+from miniagent.tables import get_cwidth
+from miniagent.ui import Terminal
+
+
+class ActivityDisplayTests(unittest.TestCase):
+    def setUp(self):
+        self.ui = Terminal(Redactor(), plain=True)
+        self.ui.editor = object()
+
+    def text(self):
+        return ''.join(text for _, text in self.ui.fragments())
+
+    def test_stream_stages_attempt_counters_and_cleanup(self):
+        self.ui._busy = True
+        self.ui.begin_request()
+        progress = self.ui.activity
+        progress.attempt()
+        progress.receive(2048)
+        progress.delta('reasoning_content', '中')
+        self.assertIn('正在思考', activity_label(self.ui))
+        progress.delta('response.custom_tool_call_input.delta', 'abc')
+        progress.delta('response.output_text.done', 'abc')
+        self.assertIn('正在生成工具调用', activity_label(self.ui))
+        self.assertIn('2.0 KiB', progress.label())
+        self.assertIn('≈2 tokens', progress.label())
+        self.ui.end_request()
+        self.assertEqual(activity_label(self.ui), '')
+        self.assertEqual(progress.units, 0)
+        self.assertIsInstance(progress, Activity)
+
+    def test_group_preserves_details_wall_time_round_and_restore(self):
+        calls = []
+        results = []
+        self.ui.begin_request()
+        self.ui.current_round = 4
+        for i in range(2):
+            name = f'f{i}.txt'
+            args = dict(path=name)
+            calls.append(dict(id=name, function=dict(name='read_file', arguments=json.dumps(args))))
+            result = dict(ok=True, content=name)
+            message = dict(role='tool', tool_call_id=name, content=json.dumps(result),
+                           tool_ms=500, started_ms=i*100, parallel=True)
+            results.append(message)
+            self.ui.tool('read_file', args, call_id=name)
+            self.ui.result(result, elapsed=.5, timing=message)
+        counts = dict(round=4, prompt=51, completion=12, reasoning=4, cached=8)
+        for restore in (False, True):
+            if restore:
+                self.ui.restore([dict(role='assistant', tool_calls=calls), *results], {'message_usage': {'0': counts}})
+            text = self.text()
+            self.assertIn('第 4 轮 · 读取 2 次 · 0.60s', text)
+            self.assertNotIn('f1.txt', text)
+            first = self.ui.events[0]
+            self.ui.toggle_record(first.fold)
+            self.assertIn('f1.txt', self.text())
+            self.ui.toggle_record(first)
+            self.assertIn('ID: f0.txt · 并行', self.text())
+            self.assertEqual(first.elapsed, .5)
+            self.assertIsNotNone(first.result_tokens)
+            if restore:
+                self.assertIn('输入 51', self.text())
+
+    def test_failure_and_new_round_are_not_grouped(self):
+        for group, ok in [(1, True), (1, False), (1, True), (2, True)]:
+            self.ui._group = group
+            self.ui.tool('list_directory', {})
+            self.ui.result(dict(ok=ok))
+        self.assertNotIn('已探索', self.text())
+
+    def test_only_confirmed_edits_and_external_changes(self):
+        tracker = ChangeTracker()
+        disk = {}
+        def edit(path, after):
+            tracker.begin('replace_text')
+            tracker.prepare(path, disk.get(path), after)
+            disk[path] = after
+            tracker.applied(path)
+            tracker.finish({'ok': True})
+        disk['old'] = b'user work\n'
+        edit('old', b'user work\nnew\n')
+        edit('old', b'user work\n')
+        edit('new', b'draft\n')
+        edit('new', b'final\ntext\n')
+        edit('mixed', b'one\n')
+        disk['mixed'] += b'outside\n'
+        edit('mixed', b'two\n')
+        edit('changed', b'first')
+        disk['changed'] = b'external'
+        summary = tracker.summary(disk.__getitem__)
+        self.assertEqual(summary.rows, [('new', (2, 0)), ('mixed', None), ('changed', None)])
+        self.ui.report_changes(summary)
+        self.assertIn('+2 -0', self.text())
+        self.ui.toggle_record(summary)
+        self.assertIn('mixed', self.text())
+
+    def test_width_and_panel_isolation(self):
+        app = SimpleNamespace(ui=self.ui, processes=Mock(), skills=Mock(), session=Mock())
+        app.session.recent_logs.return_value = ['diagnostic']
+        app.processes.list_jobs.return_value = []
+        app.skills.errors = app.skills.entries = app.skills.list.return_value = []
+        app.session.data = {}
+        for cmd, arg in (('/jobs', ''), ('/help', ''), ('/logs', ''), ('/skills', ''), ('/usage', 'turns')):
+            panel = info_panel(app, cmd, arg)
+            self.assertTrue(panel.text())
+        self.assertFalse(self.ui.events)
+        panel = Panel("test", str)
+        panel.status([('目录', '中文路径/' * 90)])
+        for width in (40, 60, 80, 120, 160):
+            rendered = ''.join(t for _, t in panel.fragments({'index': 0}, width))
+            self.assertTrue(all(get_cwidth(line) <= width for line in rendered.splitlines()))
+
+    def test_confirm_freezes_only_existing_entries(self):
+        queue = self.ui._pending_queue
+        queue.enqueue('first')
+        self.assertTrue(queue.confirm())
+        self.assertFalse(queue.editable())
+        queue.enqueue('second')
+        self.assertGreater(queue.remaining(), 0)
+        buffer = Mock()
+        self.assertTrue(queue.withdraw(buffer))
+        buffer.insert_text.assert_called_once_with('second')
+        self.assertFalse(queue.withdraw(buffer))
+        self.assertEqual(self.ui.take_ready_pending_inputs(), ['first'])
+        self.assertEqual(self.ui.take_pending_inputs(), [])

@@ -476,8 +476,11 @@ def stream(client, response, callbacks, progress, phase_fields):
         text_key = key
         on_text(separator + part)
 
-    for event in _events(response, "a Responses terminal event", terminal_events=terminal):
+    activity = progress.get("activity")
+    for event in _events(response, "a Responses terminal event", terminal_events=terminal, activity=activity):
         kind, chunk = parse_event(event)
+        if activity and kind.endswith(".delta"):
+            activity.delta(kind, chunk.get("delta"))
         update_thinking(kind, chunk)
         if kind in terminal:
             return finish(kind, chunk)

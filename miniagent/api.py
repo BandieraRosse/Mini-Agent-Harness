@@ -24,6 +24,7 @@ MISSING_REASONING = re.compile(
 
 
 class ChatClient(Transport):
+    activity = None
     notice = staticmethod(lambda message: None)
     ask_mode = staticmethod(lambda: False)
 
@@ -207,11 +208,17 @@ class ChatClient(Transport):
                 self.config = replace(self.config, grammar_mode="off")
                 self.notice("接口拒绝编辑工具 Grammar，已回退 JSON 函数。")
 
+    def _start_attempt(self, stream):
+        activity = self.activity if stream else None
+        if activity:
+            activity.attempt()
+        return {"generated": False, "activity": activity}
+
     def _send(self, config, body, callbacks, stream, diagnostics, once):
         decoder = responses if config.uses_responses else chat
         for attempt in range(self.config.max_retries + 1):
             self.check_cancelled()
-            progress = {"generated": False}
+            progress = self._start_attempt(stream)
             retry_after = 0
             request_id = status = None
             phase_fields = set() if diagnostics else None

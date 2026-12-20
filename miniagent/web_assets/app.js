@@ -158,7 +158,7 @@ function render(s) {
   $("#manage").disabled=s.busy || s.viewer;
   const [used,total]=s.context;
   $("#budget").textContent="上下文 ≈ "+used.toLocaleString()+" / "+total.toLocaleString();
-  $("#details pre").textContent=[s.workspace,s.session,s.status,s.stats].join("\n\n");
+  if(!$("#details").open)$("#details pre").textContent=[s.workspace,s.session,s.status,s.stats].join("\n\n");
   $("progress").max=total;
   $("progress").value=used;
   $("#approval").hidden=!s.approval;
@@ -208,8 +208,14 @@ async function run(text) {
   const task=!text.trim().startsWith("/");
   const selected=files;
   try {
-    await api("run",{text,files:task?await Promise.all(selected.map(encode)):[]});
+    const result=await api("run",{text,files:task?await Promise.all(selected.map(encode)):[]});
     if(input.value===text){input.value="";input.style.height=""}
+    if(result.statusCard){
+      $("#details h2").textContent=result.title;
+      $("#details pre").textContent=result.statusCard;
+      $("#details").showModal();
+      return;
+    }
     if(task || text==="/new" || text.startsWith("/resume ")){
       files=[]; queue();
     }
@@ -248,7 +254,11 @@ for(const cmd of ["/takeover","/detach","/status","/logs","/usage","/usage turns
   $("#actions").append(button(cmd,()=>{if(input.value==="/")input.value="";run(cmd)}));
 }
 document.querySelectorAll("[data-task]").forEach(b=>b.onclick=()=>run(b.dataset.task));
-$("#budget").onclick=$("#info").onclick=()=>$("#details").showModal();
+$("#budget").onclick=$("#info").onclick=()=>{
+  $("#details h2").textContent="会话详情";
+  $("#details pre").textContent=[state.workspace,state.session,state.status,state.stats].join("\n\n");
+  $("#details").showModal();
+};
 document.querySelectorAll(".x").forEach(b=>b.onclick=()=>b.closest("dialog").close());
 $("#menu").onclick=$("#close").onclick=()=>document.body.classList.toggle("open");
 const tabs={"/corpus":"语料库","/embedding":"向量模型","/agent":"Agent","/skills":"Skill"};

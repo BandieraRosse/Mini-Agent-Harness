@@ -110,6 +110,7 @@ class CompactRecord:
     elapsed: float = 0
     usage: dict | None = None
     memory: str = ''
+    instructions: str = ''
     retained_ranges: dict = field(default_factory=dict)
     selections: list = field(default_factory=list)
     discarded: list = field(default_factory=list)
@@ -132,7 +133,7 @@ class CompactRecord:
         row = dict(result, boundary=len(data['messages']), refs=list(refs.items()),
                    before=self.before, target=self.target, reserve=self.reserve, manual=self.manual,
                    keep=self.keep, review=self.review, memory=self.memory, selections=self.selections,
-                   diagnostics=self.diagnostics.copy())
+                   diagnostics=self.diagnostics.copy(), instructions=self.instructions)
         return [*previous, row] if isinstance(previous, list) else [row]
 
     def title(self):
@@ -320,6 +321,10 @@ class CompactRecord:
     def fragments(self, detailed, width, *, panels=True):
         style = 'class:error' if self.error else 'class:tool.running' if self.fallback else 'class:compact'
         yield style, f'• {self.title()} · {self.elapsed:.2f}s\n'
+        if self.instructions:
+            note = '（未应用）' if self.fallback or self.error else ''
+            text = self.instructions if detailed else _clip(' '.join(self.instructions.split()), max(12, width - 24))
+            yield 'class:notice', f'  本次压缩要求{note}：{text}\n'
         yield from self._usage(detailed)
         if detailed:
             yield from self.summary()
@@ -379,6 +384,7 @@ def _restore_report(row, messages, safe):
         setattr(report, key, {int(i): value for i, value in row[key].items()})
     check_view(messages, list(report.retained_ranges.items()), boundary)
     report.memory = safe(row['memory'])
+    report.instructions = safe(row.get('instructions', ''))
     report.fallback = report.diagnostics.get('reason', '')
     report.index_tokens = report.diagnostics.get('index_tokens', 0)
     if not set(report.states.values()) <= LABELS.keys():

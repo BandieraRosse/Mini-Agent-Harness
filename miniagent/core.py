@@ -6,12 +6,13 @@ import time
 import uuid
 
 from . import images
+from .activity import phase
 from .edit_recovery import EditRecovery
 from .change_tracker import ChangeTracker
 from .sessions import now
 from .compaction import Budgets, compact_tool, CompactionError, check_view, excerpt, failure_details, failure_message
-from .compaction import history_index, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, validated
-from .compaction import compact_observation, checked_memory, timed_request, repair_keep, selection_status
+from .compaction import guided_index, guidance, GuidanceTooLong, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, validated
+from .compaction import compact_observation, checked_memory, timed_request, repair_keep, selection_status, legacy_summary
 from .compact_display import CompactRecord
 from .user_history import UserHistory
 from .api import APIError
@@ -113,9 +114,11 @@ class Agent:
             self.session.data.update(previous)
             raise
 
-    def compact(self, force=False):
+    def compact(self, force=False, *, instructions=""):
+        instructions = self.session.redact(instructions.strip()) if instructions else ""
+        label = '正在手动压缩上下文' if force else '正在压缩上下文'
         if self.context_chars is not None and "context_refs" not in self.session.data:
-            return self._compact_chars(force)
+            return self._compact_chars(force, instructions, label)
         self.ui.check_cancelled()
         b = self.compaction_budgets
         prefix = self.request_messages(fit=False)
@@ -124,9 +127,10 @@ class Agent:
         if not force and before < self.compaction_threshold():
             return False
         started = time.monotonic()
-        report = CompactRecord(before, b.target, reserve, force, recent=b.recent, keep=b.keep)
+        report = CompactRecord(before, b.target, reserve, force, recent=b.recent, keep=b.keep, instructions=instructions)
         try:
-            return self._compact_tokens(report, started, prefix)
+            with phase(self.ui, label):
+                return self._compact_tokens(report, started, prefix)
         except BaseException as error:
             report.diagnostics.update(status="aborted", error=type(error).__name__)
             self.ui.compaction(report, error=self.session.redact(str(error) or "已中断"),
@@ -143,8 +147,9 @@ class Agent:
         overview = history.describe(report.diagnostics)
         self.ui.compaction(report, stats=history_stats(raw, sizes), review=history.review, states=history.states.copy())
         rows, details = [], {} if self.ui.editor is not None else None
-        index = history_index(raw, refs, b, display=rows, sizes=sizes, details=details, users=history)
-        request = [*prefix, {"role": "user", "content": compact_prompt(b) + overview + index}]
+        extra = guidance(report.instructions)
+        index = guided_index(b, extra, raw, refs, display=rows, sizes=sizes, details=details, users=history)
+        request = [*prefix, {"role": "user", "content": compact_prompt(b) + extra + overview + index}]
         self.ui.compaction(report, index=session.redact.value(rows), index_tokens=estimate_tokens(index),
                            details={i: session.redact(text) for i, text in (details or {}).items()})
         tool = compact_tool(b)
@@ -153,6 +158,8 @@ class Agent:
         guarded = self.calibration.adjust(estimate, prefix, self.client.config, self.tools.schemas, compact=True)
         report.diagnostics["guard_estimate"] = guarded
         if guarded + b.output + b.margin > self.context_tokens:
+            if extra:
+                raise GuidanceTooLong("压缩请求超过窗口，请缩短要求；原上下文未变。")
             raise CompactionError("压缩请求超过窗口")
         response = timed_request(self.ui, report, started, lambda: self.client.complete(
             request, tools=[tool], stream=False, compaction_limit=b.output))
@@ -197,6 +204,8 @@ class Agent:
             choices = validated(user_items, raw, refs, True, set(history.review), discarded, report.diagnostics)
             users = history.apply(states, choices, discarded)
             summary = self._compact_strategy(report, memory, users, keep, sizes, history)
+        except GuidanceTooLong:
+            raise
         except (APIError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
             history = UserHistory(session, sizes, b)
             users = {}  # No user text may be dropped without a replacement summary.
@@ -242,7 +251,7 @@ class Agent:
         self.ui.compaction(report, **result)
         return True
 
-    def _compact_chars(self, force=False):
+    def _compact_chars(self, force, instructions, label):
         self.ui.check_cancelled()
         size = self._request_size(self.request_messages(fit=False))
         if not force and size <= self.input_budget:
@@ -271,21 +280,8 @@ class Agent:
                 raise ValueError("Current input exceeds the context budget even after result paging. Shorten input or increase --context-tokens.")
             return False
         self.ui.notice("正在压缩较早上下文；完整记录保留在会话中。")
-        source = {"previous_summary": self.session.data["summary"],
-                  "messages": list(model_history(history[start:cut], cut - start, 4000))}
-        summary_messages = [
-            {"role": "system", "content": instruction("legacy_compact")},
-            {"role": "user", "content": json.dumps(source, ensure_ascii=False)},
-        ]
-        if self._size(summary_messages) > self.input_budget:
-            raise ValueError("Summary input exceeds context budget; original history preserved.")
-        response = self.client.complete(summary_messages, tools=None, stream=False)
-        self.session.record_usage(response.get("usage"), compact=True, manual=force)
-        self.ui.usage(response.get("usage") or {}, compact=True)
-        summary = response["choices"][0]["message"].get("content")
-        if not summary or len(summary) > 16_000:
-            raise ValueError("Compaction produced empty/oversized memory; original history preserved")
-        summary = self.session.redact(summary)
+        with phase(self.ui, label):
+            summary = legacy_summary(self, start, cut, instructions, force)
         retained = [self.session.memory_message(summary), *history[cut:]]
         until = max(cut, old_until)
         if self._request_size(self.request_messages(retained, preview_count=1 + until - cut)) > self.input_budget:
@@ -296,11 +292,8 @@ class Agent:
     def _execute(self, call):
         return execute_tool_call(self.tools, call)
 
-    def _timed_execute(self, call):
-        return timed_execute(self.tools, call)
-
     def execute_calls(self, calls):
-        return _dispatch_tool_calls(self.tools, calls, runner=self._timed_execute)
+        return _dispatch_tool_calls(self.tools, calls)
 
     @property
     def can_continue(self):
@@ -348,10 +341,14 @@ class Agent:
         return blockers
 
     def _has_followup(self):
-        return (self.ui.has_ready_pending_inputs() if getattr(type(self.ui), 'has_ready_pending_inputs', None)
-                else self.ui.has_pending_inputs())
+        # Enter reserves the next request; only consumption waits for withdrawal.
+        return self.ui.has_pending_inputs()
 
     def _wait_for_jobs(self, jobs):
+        with phase(self.ui, '正在等待后台任务'):
+            return self._wait_jobs(jobs)
+
+    def _wait_jobs(self, jobs):
         manager = self.tools.process_manager
         ready = []
         for job in jobs:
@@ -413,6 +410,8 @@ class Agent:
             total_elapsed = self._flush_turn_elapsed()
             if hasattr(self.ui, "set_task_timer"):
                 self.ui.set_task_timer(total_elapsed, running=False)
+            if isinstance(getattr(self.tools, 'changes', None), ChangeTracker):
+                self.ui.report_changes(self.tools.change_summary())
             self.ui.work_summary(total_elapsed)
 
     def _flush_turn_elapsed(self):
@@ -480,11 +479,18 @@ class Agent:
             pending_jobs = self._completion_blockers()
         return pending_jobs, followup
 
-    def _request_reply(self, pending_jobs, number):
+    def _prepare_context(self, followup):
         self._sync_vision()
         if images.reserve(self.session) >= self.input_budget:
             raise ValueError("请减少附件数量或增加上下文窗口。")
-        self.compact()
+        compacted = self.compact()
+        # Compression can take minutes. Drain again before building the request,
+        # never while the compactor is indexing the original history.
+        if compacted and self._append_pending_inputs():
+            return True
+        return followup
+
+    def _request_reply(self, pending_jobs, number):
         display = ReplyDisplay(self.ui, self.client.config, pending_jobs)
         callbacks = display.callbacks()
         if self.phase_diagnostics:
@@ -612,8 +618,9 @@ class Agent:
             for number in self._round_range():
                 stage = "waiting_jobs"
                 pending, followup = self._prepare_request(managed_wait, wait_before_request, prompt is None)
-                commentary_rounds = 0 if followup else commentary_rounds
                 stage = "model_request"
+                if self._prepare_context(followup):
+                    commentary_rounds = 0
                 try:
                     message, calls, final, blockers, usage = self._request_reply(pending, number)
                 except OutputLimitError:
@@ -659,18 +666,19 @@ class Agent:
             function = call.get("function", {})
             name = function.get("name", "unknown")
             self.ui.tool(name, function.get("arguments", ""), call_id=call["id"])
-            result, elapsed = future.result() if future is not None else self._timed_execute(call)
+            result, elapsed, started = future.result() if future is not None else timed_execute(self.tools, call)
             if name in {'run_command', 'poll_command', 'cancel_command'}:
                 self._track_job(name, result)
             self._edit_recovery.observe(name, result)
             tool_image = result.pop("tool_image", None) if isinstance(result, dict) else None
             entry = {"role": "tool", "tool_call_id": call["id"],
+                     "started_ms": round((started - self._turn_started) * 1000),
                      "tool_ms": round(elapsed * 1000), "parallel": future is not None,
                      "content": json.dumps(result, ensure_ascii=False)}
             if isinstance(tool_image, dict):
                 entry["tool_image"] = tool_image
             self.session.append(entry)
-            self.ui.result(result, elapsed=elapsed)
+            self.ui.result(result, elapsed=elapsed, timing=entry)
 
     def _track_job(self, name, result):
         data = self.session.data

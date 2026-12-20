@@ -44,16 +44,15 @@ def _source_config(ui, preferences, current, provider, back):
     return saved
 
 
-KEY_OPTIONS = [("save", "保存到用户目录，下次自动使用"), ("memory", "仅本次运行使用")]
+KEY_OPTIONS = [("memory", "临时保存，仅本次运行使用"), ("save", "保存到用户目录，下次自动使用")]
 
 
-def edit_key(ui, redact, label="API key", *, memory_first=False):
+def edit_key(ui, redact, label="API key"):
     while True:
         key = _clean_key(ui.ask(f"{label} (hidden)", secret=True, back=True))
         redact.add(key)
         try:
-            options = KEY_OPTIONS[::-1] if memory_first else KEY_OPTIONS
-            choice = ui.choose(f"保存 {label}", options, back=True)
+            choice = ui.choose(f"保存 {label}", KEY_OPTIONS, default="memory", back=True)
             return key, choice == "save"
         except MenuBack:
             continue
@@ -65,7 +64,7 @@ def credentials(ui, config, workspace, redact, *, edit=False):
     else:
         key = load_api_key(config, workspace, prompt=lambda label: ui.ask(label, secret=True))
         redact.add(key)
-        save = not key_path(config).exists() and ui.choose("保存 API key", KEY_OPTIONS) == "save"
+        save = not key_path(config).exists() and ui.choose("保存 API key", KEY_OPTIONS, default="memory") == "save"
     if save:
         save_api_key(config, key)
     return key

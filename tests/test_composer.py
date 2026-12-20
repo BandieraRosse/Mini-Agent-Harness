@@ -160,6 +160,25 @@ class PasteStoreAndVisualJumpTests(unittest.TestCase):
         self.assertEqual(buf.text, "mistake")
         self.assertEqual(result, [[]])
 
+    def test_compaction_followup_reserves_immediately_and_reaches_same_request(self):
+        from tests.test_core import ScriptedClient, completion
+        with tempfile.TemporaryDirectory() as directory:
+            ui = Terminal(Redactor(), plain=True)
+            session = Session(Path(directory), "openai", "fake", save=False)
+            tools = SimpleNamespace(schemas=[], process_manager=None)
+            client = ScriptedClient([completion("done")])
+            agent = Agent(client, session, tools, [], ui)
+
+            def compact():
+                ui._pending_queue.enqueue("压缩期间补充", delay=0.1)
+                self.assertTrue(agent._has_followup())
+                self.assertFalse(ui.has_ready_pending_inputs())
+                return True
+
+            with patch.object(agent, "compact", compact), contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(agent.run("start"))
+            self.assertEqual(client.requests[0]["messages"][-1], {"role": "user", "content": "压缩期间补充"})
+
     def test_agent_inserts_delayed_followup_after_tool_call(self):
         from tests.test_core import ScriptedClient, call, completion
 

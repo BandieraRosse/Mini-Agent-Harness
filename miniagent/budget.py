@@ -1,7 +1,6 @@
 """Provider-independent context budgeting; estimates are not exact tokenization."""
 
 import json
-import math
 import re
 
 _HAN = re.compile(r"[\u4e00-\u9fff]+")
@@ -102,14 +101,19 @@ def model_observation(message, name):
 
 def estimate_tokens(value) -> int:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return (token_units(text) + 5) // 6
+
+
+def token_units(text):
+    """Sixths of a token, so splitting a stream never rounds each fragment up."""
     if text.isascii():
-        return math.ceil(len(text) / 3)
+        return len(text) * 2
     # Basic CJK ideographs cost one estimated token instead of 1.5.
     rest = _HAN.sub("", text)
     han = len(text) - len(rest)
     ascii_bytes = len(rest.encode("ascii", errors="ignore"))
     other_bytes = len(rest.encode("utf-8")) - ascii_bytes
-    return han + math.ceil(ascii_bytes / 3 + other_bytes / 2)
+    return han * 6 + ascii_bytes * 2 + other_bytes * 3
 
 
 def history_tokens(message, name=None):
