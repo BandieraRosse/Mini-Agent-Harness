@@ -29,6 +29,7 @@ from urllib.request import ProxyHandler, build_opener, urlopen
 MAX_DOWNLOAD = 32 * 1024 * 1024
 MAX_UNPACKED = 128 * 1024 * 1024
 LAUNCHER_MARKER = "# MiniAgent managed launcher"
+PATH_MARKER = "# MiniAgent command"
 WINDOWS = os.name == "nt"
 
 
@@ -65,6 +66,54 @@ def path_command(bin_dir):
     if WINDOWS:
         return "$env:Path = '" + directory.replace("'", "''") + ";' + $env:Path"
     return "export PATH=" + shlex.quote(directory) + ':"$PATH"'
+
+
+def on_path(directory):
+    """Whether this process already resolves commands from the directory."""
+    target = normalize_entry(directory)
+    return any(normalize_entry(part) == target
+               for part in os.environ.get("PATH", "").split(os.pathsep) if part)
+
+
+def normalize_entry(value):
+    """Compare PATH entries regardless of quoting, trailing separators, links or Windows case."""
+    text = str(value)
+    if WINDOWS:
+        return ntpath.normcase(ntpath.normpath(os.path.expandvars(text)))
+    return os.path.realpath(text)
+
+
+def shell_path_entries(text, home):
+    """Directories that PATH assignments in existing shell startup text already provide."""
+    entries = set()
+    for line in text.splitlines():
+        match = re.match(r"\s*(?:export\s+)?PATH=(.*)$", line)
+        if not match:
+            continue
+        for token in match.group(1).split(":"):
+            entry = shell_entry(token, home)
+            if entry:
+                entries.add(entry)
+    return entries
+
+
+def shell_entry(token, home):
+    """Normalize one PATH token; ignore expansions the installer cannot resolve reliably."""
+    value = token.strip().strip("\"'")
+    for prefix in ("~", "$HOME", "${HOME}"):
+        if value == prefix or value.startswith(prefix + "/"):
+            value = str(home) + value[len(prefix):]
+            break
+    if not os.path.isabs(value) or "$" in value or "`" in value:
+        return None
+    return normalize_entry(value)
+
+
+def path_block(directory):
+    """Guarded PATH line: sourcing several startup files never repeats one directory."""
+    literal = directory.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+    return (PATH_MARKER + '\ncase ":$PATH:" in *:"' + literal + '":*) ;; *) export PATH="'
+            + literal + ':$PATH" ;; esac')
 
 
 def notify_environment_change():
@@ -355,36 +404,58 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False):
 
 
 def add_to_path(bin_dir):
-    """Append one idempotent PATH line; do not rewrite existing shell settings."""
+    """Configure user PATH once; repeated runs, shells and legacy lines add nothing."""
     if WINDOWS:
-        import winreg
+        return windows_add_to_path(bin_dir)
+    directory = str(Path(bin_dir).expanduser().resolve())
+    home = Path.home()
+    for path in startup_files(home):
+        append_path_block(path, directory, home)
+    return path_command(bin_dir)
 
-        directory = str(Path(bin_dir).expanduser().resolve())
-        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, "Environment", 0,
-                                winreg.KEY_READ | winreg.KEY_WRITE) as key:
-            try:
-                value, kind = winreg.QueryValueEx(key, "Path")
-            except FileNotFoundError:
-                value, kind = "", winreg.REG_EXPAND_SZ
-            if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
-                raise ValueError("User PATH is not a string")
-            def normalize(path):
-                return ntpath.normcase(ntpath.normpath(os.path.expandvars(path)))
-            if normalize(directory) not in {normalize(part) for part in value.split(";") if part}:
-                winreg.SetValueEx(key, "Path", 0, kind, value + (";" if value and not value.endswith(";") else "") + directory)
-        notify_environment_change()
-        return path_command(bin_dir)
-    line = "export PATH=" + shlex.quote(str(Path(bin_dir).expanduser().resolve())) + ':"$PATH"'
+
+def windows_add_to_path(bin_dir):
+    import winreg
+
+    directory = str(Path(bin_dir).expanduser().resolve())
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, "Environment", 0,
+                            winreg.KEY_READ | winreg.KEY_WRITE) as key:
+        try:
+            value, kind = winreg.QueryValueEx(key, "Path")
+        except FileNotFoundError:
+            value, kind = "", winreg.REG_EXPAND_SZ
+        if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+            raise ValueError("User PATH is not a string")
+        if normalize_entry(directory) not in {normalize_entry(part) for part in value.split(";") if part}:
+            winreg.SetValueEx(key, "Path", 0, kind,
+                              value + (";" if value and not value.endswith(";") else "") + directory)
+    notify_environment_change()
+    return path_command(bin_dir)
+
+
+def startup_files(home):
+    """Startup files read by login shells and by the interactive shell running the installer."""
     shell = Path(os.environ.get("SHELL", "sh")).name
-    files = [Path.home() / ".profile"]
+    files = [home / ".profile"]
     if shell in {"bash", "zsh"}:
-        files.append(Path.home() / (".bashrc" if shell == "bash" else ".zshrc"))
-    for path in files:
-        content = path.read_text(encoding="utf-8") if path.exists() else ""
-        if line not in content.splitlines():
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write("\n# MiniAgent command\n" + line + "\n")
-    return line
+        files.append(home / (".bashrc" if shell == "bash" else ".zshrc"))
+    return files
+
+
+def append_path_block(path, directory, home):
+    """Append the guarded block unless this file already provides the directory."""
+    import fcntl
+
+    target = normalize_entry(directory)
+    block = path_block(directory)
+    with path.open("a+", encoding="utf-8") as handle:
+        # Parallel installs serialize here, so the check below cannot add a second block.
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        handle.seek(0)
+        content = handle.read()
+        if block in content or target in shell_path_entries(content, home):
+            return
+        handle.write(("\n" if content else "") + block + "\n")
 
 
 def main(argv=None):
@@ -409,7 +480,7 @@ def main(argv=None):
             print("User PATH configured. For this shell, run:\n  " + line)
         except (OSError, ValueError):
             print("Installed successfully; PATH could not be configured. Run:\n  " + path_command(launcher.parent))
-    elif str(launcher.parent) not in os.environ.get("PATH", "").split(os.pathsep):
+    elif not on_path(launcher.parent):
         print("Add the command to this shell:\n  " + path_command(launcher.parent))
     print("Run: miniagent -C " + (r"C:\path\to\project" if WINDOWS else "/path/to/project")
           + "\nThe API key is requested privately on first start.")

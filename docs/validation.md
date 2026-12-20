@@ -2,6 +2,14 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
+## 0.5.9 安装器 PATH 判重
+
+2026-12-20 在 Linux 主仓库验证。全部操作使用临时 HOME，未改动当前用户的 Shell 配置。
+
+- `make check` 通过，646 项测试中 644 项通过、2 项跳过（原生 Windows 启动器、无 `cmd.exe` 的 Linux 主机）。
+- 对运行中的分发服务执行 `sh scripts/install.sh http://124.221.221.10:8765 --add-to-path` 与 `scripts/install.py ... --add-to-path` 共三次成功安装，`~/.profile` 与 `~/.bashrc` 各一个 PATH 块；执行 `sh -c '. "$HOME/.profile"; . "$HOME/.bashrc"; . "$HOME/.profile"; echo "$PATH"'` 后该目录在 PATH 中只出现一次。
+- [安装器测试](../tests/test_installer.py) 覆盖：多次及跨 shell（bash、zsh、`SHELL` 未设置）各文件只写一块、已有等价写法与旧版追加行不重复写入、反复读取启动文件后 PATH 只出现一次、含空格/引号/`$` 的目录名转义。Windows 注册表分支使用模拟 `winreg` 通过，未在原生 Windows 上执行；`install.ps1` 的会话 PATH 判重改动只有代码审查，本机无 PowerShell。
+
 ## 2026-12-20 上下文补丁与局部修复（开发版）
 
 在 Windows 临时工作区按历史提交及会话中的成功 diff 还原编辑前的文件，使用原始补丁调用本地工具，未调用模型或执行历史命令。

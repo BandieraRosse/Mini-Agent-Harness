@@ -79,8 +79,9 @@ if ($LASTEXITCODE -ne 0) { throw "MiniAgent installation failed (exit $LASTEXITC
 # Update this PowerShell process too; a child Python cannot change its parent.
 if ($AddToPath) {
     if (-not $BinDir) { $BinDir = Join-Path $env:LOCALAPPDATA 'MiniAgent\bin' }
-    $resolvedBin = [System.IO.Path]::GetFullPath($BinDir)
-    if ($resolvedBin -notin ($env:Path -split ';')) {
+    $resolvedBin = [System.IO.Path]::GetFullPath($BinDir).TrimEnd('\')
+    $current = @($env:Path -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') })
+    if ($resolvedBin -notin $current) {
         $env:Path = $resolvedBin + ';' + $env:Path
     }
 }

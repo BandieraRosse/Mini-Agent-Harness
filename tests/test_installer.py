@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -39,15 +40,79 @@ class InstallerTests(unittest.TestCase):
         rc = home / ".bashrc"
         profile.write_text("# Existing profile\nexport EDITOR=vi\n", encoding="utf-8")
         rc.write_text("# Existing bash settings\n", encoding="utf-8")
-        with patch.object(self.installer.Path, "home", return_value=home), \
-                patch.object(self.installer, "WINDOWS", False), \
-                patch.dict(os.environ, {"SHELL": "/bin/bash"}):
-            line = self.installer.add_to_path(self.bin_dir)
-            self.installer.add_to_path(self.bin_dir)
+        for _ in range(2):
+            line = self.path_setup(home, self.bin_dir, "/bin/bash")
         self.assertTrue(profile.read_text(encoding="utf-8").startswith("# Existing profile\nexport EDITOR=vi\n"))
         self.assertTrue(rc.read_text(encoding="utf-8").startswith("# Existing bash settings\n"))
         for path in (profile, rc):
-            self.assertEqual(path.read_text(encoding="utf-8").splitlines().count(line), 1)
+            self.assertEqual(path.read_text(encoding="utf-8").count("# MiniAgent command"), 1)
+        self.assertEqual(line, 'export PATH=' + shlex.quote(str(self.bin_dir.resolve())) + ':"$PATH"')
+
+    def path_setup(self, home, bin_dir, shell):
+        environment = {"SHELL": shell} if shell else {}
+        with patch.object(self.installer.Path, "home", return_value=home), \
+                patch.object(self.installer, "WINDOWS", False), \
+                patch.dict(os.environ, environment, clear=True):
+            return self.installer.add_to_path(bin_dir)
+
+    def test_path_setup_adds_one_block_per_shell_file(self):
+        home = self.root / "home"
+        home.mkdir()
+        for shell in ("/bin/bash", "/bin/bash", "/bin/zsh", None, "/bin/bash"):
+            self.path_setup(home, self.bin_dir, shell)
+        for name in (".profile", ".bashrc", ".zshrc"):
+            text = (home / name).read_text(encoding="utf-8")
+            self.assertEqual(text.count("case \":$PATH:\" in"), 1, name)
+        self.path_setup(home, Path(str(self.bin_dir) + "/"), "/bin/bash")
+        self.assertEqual((home / ".bashrc").read_text(encoding="utf-8").count("# MiniAgent command"), 1)
+
+    def test_path_setup_skips_equivalent_existing_lines(self):
+        forms = ('export PATH="$HOME/bin:$PATH"', 'PATH=$PATH:$HOME/bin', "export PATH='~/bin':$PATH",
+                 'export PATH="${HOME}/bin:$PATH"', 'export PATH=$HOME/bin/:$PATH',
+                 'export PATH="/written/by/hand/bin:$PATH"')
+        for form in forms:
+            with self.subTest(form=form):
+                home = self.root / ("home" + str(abs(hash(form))))
+                home.mkdir()
+                rc = home / ".bashrc"
+                original = form.replace("/written/by/hand", str(home)) + "\n"
+                rc.write_text(original, encoding="utf-8")
+                self.path_setup(home, home / "bin", "/bin/bash")
+                self.assertEqual(rc.read_text(encoding="utf-8"), original)
+                self.assertEqual((home / ".profile").read_text(encoding="utf-8").count("# MiniAgent command"), 1)
+
+    def test_path_setup_reuses_directory_already_added_by_legacy_line(self):
+        home = self.root / "home"
+        home.mkdir()
+        rc = home / ".bashrc"
+        rc.write_text("# rc\n\n# MiniAgent command\nexport PATH=" + str(self.bin_dir) + ':"$PATH"\n', encoding="utf-8")
+        profile = home / ".profile"
+        profile.write_text('# profile\n\nexport PATH="' + str(self.bin_dir) + ':$PATH"\n', encoding="utf-8")
+        self.path_setup(home, self.bin_dir, "/bin/bash")
+        self.assertEqual(rc.read_text(encoding="utf-8").count("# MiniAgent command"), 1)
+        self.assertEqual(profile.read_text(encoding="utf-8"), '# profile\n\nexport PATH="' + str(self.bin_dir) + ':$PATH"\n')
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "Requires POSIX shell")
+    def test_sourcing_startup_files_never_repeats_the_directory(self):
+        home = self.root / "home"
+        home.mkdir()
+        self.path_setup(home, self.bin_dir, "/bin/bash")
+        profile = home / ".profile"
+        profile.write_text(profile.read_text(encoding="utf-8")
+                           + '\nif [ -n "$BASH_VERSION" ]; then . "$HOME/.bashrc"; fi\n', encoding="utf-8")
+        script = 'PATH=/usr/bin:/bin; . "$HOME/.profile"; . "$HOME/.bashrc"; . "$HOME/.profile"; echo "$PATH"'
+        result = subprocess.run(["sh", "-c", script], env={"HOME": str(home)}, capture_output=True,
+                                text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().split(":").count(str(self.bin_dir.resolve())), 1)
+
+    def test_path_block_stays_valid_for_unusual_directory_names(self):
+        home = self.root / "home"
+        home.mkdir()
+        directory = self.root / 'we"ird $dir'
+        self.path_setup(home, directory, "/bin/sh")
+        block = (home / ".profile").read_text(encoding="utf-8")
+        self.assertIn('we\\"ird \\$dir', block)
 
     def bundle(self, entry=b"# Test release\n"):
         stream = io.BytesIO()

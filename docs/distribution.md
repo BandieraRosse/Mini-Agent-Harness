@@ -49,7 +49,7 @@ wget -T 15 -t 1 -O- http://SERVER:8765/install.sh | sh -s -- http://SERVER:8765 
 | 启动命令 | `~/.local/bin/miniagent` |
 | 项目会话 | [用户状态目录](usage.md#集中存储)下的 `workspaces/<目录名-摘要>/sessions/` |
 
-`--add-to-path` 向 `~/.profile` 以及当前 Bash/Zsh 的配置文件追加一条 PATH 设置，重复执行不重复添加。新终端会自动生效；当前终端执行：
+`--add-to-path` 向 `~/.profile` 以及当前 Bash/Zsh 的配置文件追加一个 PATH 块，重复执行不重复添加。写入前先检查该文件：已有 `PATH=` 设置包含同一目录（含 `~/`、`$HOME`、`${HOME}`、加引号、尾部斜杠等写法）或旧版安装器追加的行时，不再写入。块本身先判断当前 PATH 是否已有该目录，因此 `.profile` 与 `.bashrc` 被依次读取也只会出现一次；追加时持有文件锁，同时运行两个安装命令也只写入一块。新终端会自动生效；当前终端执行：
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
