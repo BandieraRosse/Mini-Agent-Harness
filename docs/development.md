@@ -6,7 +6,9 @@
 
 需要 Python 3.10+。在仓库根目录安装当前源码：
 
-Linux/macOS 下运行 `make` 或 `make run`，会自动准备 `.venv`、安装增强终端依赖并启动当前源码。安装复用分发构建的 `dist/wheels/` 校验缓存，缓存缺失或损坏时从官方 PyPI 下载，再通过 pip 离线安装固定版本；源码启动无需安装项目或下载 setuptools。`make install` 可单独安装或刷新依赖；`PYTHON` 指定用于创建虚拟环境的解释器，`VENV` 指定虚拟环境目录，`ARGS` 传递启动参数。启动命令保留终端输入输出，不默认启用 `--plain`。
+在仓库根目录执行 `python scripts/dev.py run`，或使用 `make`、`make run`。两种入口共用 [scripts/dev.py](../scripts/dev.py)，首次启动自动准备 `.venv`、安装增强终端依赖并启动当前源码。安装复用分发构建的 `dist/wheels/` 校验缓存，缓存缺失或损坏时从官方 PyPI 下载，再通过 pip 离线安装固定版本。启动保留终端输入输出，不默认启用 `--plain`。
+
+Python 入口使用当前解释器创建环境。指定路径可用 `python scripts/dev.py --venv ".venv-alt" run --ask -C "my project"`，或设置环境变量 `VENV`。相对路径以仓库根目录为基准。Make 入口支持 `PYTHON`、`VENV` 和 `ARGS`，例如 `make run PYTHON=python3 VENV=.venv-alt ARGS="--ask"`。
 
 ```bash
 python -m pip install -e .
@@ -24,7 +26,7 @@ python -m miniagent --help
 
 ## 发布
 
-日常调试用 `make` 或 `python -m miniagent`。临时分支合入 main 后再发布。开发包用 `python3 scripts/build_release.py` 生成到 `dist/preview/`。正式发布和回滚只使用[分发指南](distribution.md#4-发布更新)中的 Make 目标。不要用开发包替换服务器的已安装命令。
+日常调试用 `python scripts/dev.py run`、`make` 或 `python -m miniagent`。临时分支合入 main 后再发布。开发包用 `python3 scripts/build_release.py` 生成到 `dist/preview/`。正式发布和回滚只使用[分发指南](distribution.md#4-发布更新)中的 Make 目标。不要用开发包替换服务器的已安装命令。
 
 ## 验证
 
@@ -66,19 +68,21 @@ API 阻塞读取取消测试需要本地 socket pair 和 `socket.shutdown`。测
 
 ## 质量检查
 
-Windows 未安装 Make 时，可在已安装开发依赖的虚拟环境中逐项运行检查，并用 UTF-8 模式复测。先用第一条命令确认当前输出编码，若要覆盖默认编码，请确保没有设置 `PYTHONUTF8` 和 `PYTHONIOENCODING`。
+Windows 直接运行 `python scripts/dev.py dev` 安装开发依赖，再运行 `python scripts/dev.py check`。无需激活虚拟环境或安装 Make。Linux/macOS 也可使用下表任一入口。脚本自动选择环境中的 `Scripts/python.exe` 或 `bin/python`。检查不自动安装依赖，任一步失败即停止，Python 入口返回失败命令的退出码。发布包不包含开发工具。
 
-```powershell
-python -c "import sys; print(sys.version, sys.stdout.encoding)"
-python scripts/check_complexity.py
-python -m ruff check miniagent scripts tests agent.py
-python -m unittest discover -s tests -q
-python -X utf8 -m unittest discover -s tests -q
-```
+| Python 入口 | Make 入口 | 任务 |
+| --- | --- | --- |
+| `python scripts/dev.py run` | `make run` | 准备终端依赖，启动当前源码 |
+| `python scripts/dev.py install` | `make install` | 安装或刷新终端依赖 |
+| `python scripts/dev.py dev` | `make dev` | 准备终端依赖并以可编辑模式安装项目及开发依赖 |
+| `python scripts/dev.py check` | `make check` | 依次执行复杂度检查、Ruff 和完整单测 |
+| `python scripts/dev.py complexity` | `make complexity` | 检查复杂度基线 |
+| `python scripts/dev.py test` | `make test` | 执行完整单测 |
+| `python scripts/dev.py coverage` | `make coverage` | 执行完整单测并输出覆盖率 |
 
-Linux/macOS 用 `make dev` 安装开发工具。Windows 在虚拟环境中执行 `python -m pip install -e ".[dev]"`。发布包不包含这些工具。
+Windows 排查编码问题时，可在已激活的虚拟环境中用 `python -c "import sys; print(sys.version, sys.stdout.encoding)"` 确认输出编码，再用 `python -X utf8 -m unittest discover -s tests -q` 复测。
 
-- `make check` 依次运行 `python scripts/check_complexity.py`、`python -m ruff check miniagent scripts tests agent.py` 和完整单测。
+- `check` 依次运行 `python scripts/check_complexity.py`、`python -m ruff check miniagent scripts tests agent.py` 和完整单测。
 - `make complexity` 使用固定版本 Lizard 检查核心包。函数 CCN、有效行数、参数数目和模块物理行数的建议值分别是 10、50、5 和 500，超过 15、80、7 和 700 则需要例外，超过 25、120、10 和 1000 时重点审查。
 - `scripts/complexity.json` 逐项保留历史上限。新增超标项或已有超标项变差会使检查失败。用 `python scripts/check_complexity.py --snapshot` 查看候选基线，人工核对迁移与例外后收紧上限。不要自动覆盖基线来消除失败。
 - `make coverage` 等价于 `python -m coverage run -m unittest discover -s tests -q` 后执行 `python -m coverage report`，报告包含分支。根据未覆盖的行为补测试，不以拆短函数代替验证。

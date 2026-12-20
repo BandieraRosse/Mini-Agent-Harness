@@ -14,7 +14,14 @@
 
 ## 快速开始
 
-Linux/macOS 下可直接运行 `make` 或 `make run`：首次启动自动创建 `.venv` 并安装增强终端依赖，随后运行当前源码。复用 `dist/wheels/` 的校验缓存；缓存缺失或损坏时从官方 PyPI 下载，不依赖 pip 配置的镜像，也不需要安装项目构建依赖。需要 Python 3.10+（含 `venv`、`pip`）和 Make，在交互终端中运行。
+Windows、Linux 和 macOS 均可在仓库根目录用 Python 3.10+（含 `venv`、`pip`）启动，无需安装 Make。首次启动自动创建 `.venv` 并安装增强终端依赖，随后运行当前源码。复用 `dist/wheels/` 的校验缓存，缓存缺失或损坏时从官方 PyPI 下载。
+
+```powershell
+python scripts/dev.py run
+python scripts/dev.py run --ask -C "D:\My Project"
+```
+
+Linux/macOS 也可用等价的 `make` 或 `make run`。开发依赖安装和质量检查见[开发指南](docs/development.md#质量检查)。
 
 ```bash
 make run
