@@ -162,7 +162,7 @@ class TerminalPolicy:
             if terminal._approval:
                 terminal._cancel()
             elif terminal._request:
-                draft = buffer.text if terminal._request["kind"] == "read" else ""
+                draft = terminal.expand_draft(buffer.text) if terminal._request["kind"] == "read" else ""
                 finish(error=IdleTimeout(draft))
         if previous != (self.label, self.warning):
             app.invalidate()

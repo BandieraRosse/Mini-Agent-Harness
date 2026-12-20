@@ -378,6 +378,10 @@ class Agent:
                              'next_action': 'Call poll_command with this job_id to observe the outcome.'})
         return blockers
 
+    def _has_followup(self):
+        return (self.ui.has_ready_pending_inputs() if getattr(type(self.ui), 'has_ready_pending_inputs', None)
+                else self.ui.has_pending_inputs())
+
     def _wait_for_jobs(self, jobs):
         manager = self.tools.process_manager
         ready = []
@@ -388,11 +392,11 @@ class Agent:
                     started = time.monotonic()
                     done = manager.wait_for_job(job_id, manager.turn_wait_ms)
                     manager.turn_wait_ms = max(0, manager.turn_wait_ms - (time.monotonic() - started) * 1000)
-                    if not done and not self.ui.has_pending_inputs():
+                    if not done and not self._has_followup():
                         self._wait_notice = True
                         self.ui.notice('后台任务仍在等待；退出后会自动继续。增强终端按 Esc 暂停等待，空输入时按 Ctrl+C 打开任务菜单。')
                 if not manager.wait_for_job(job_id):
-                    if self.ui.has_pending_inputs():
+                    if self._has_followup():
                         break
                     raise ValueError('后台任务未能在清理时限内退出；可用 /continue 再检查。')
             ready.append(job)
@@ -427,7 +431,7 @@ class Agent:
         if manager is not None:
             manager.turn_wait_ms = INTERACTIVE_WAIT_MS if interactive else None
             manager.wait_for_tasks = not interactive
-            manager.followup_pending = self.ui.has_pending_inputs if interactive or self.ui.editor else None
+            manager.followup_pending = self._has_followup if interactive or self.ui.editor else None
         try:
             return self._run(prompt, managed_wait=manager is not None, refs=refs)
         finally:
@@ -451,8 +455,8 @@ class Agent:
         self.session.append({"role": "user", "content": prompt, **({"images": refs} if refs else {})})
 
     def _append_pending_inputs(self):
-        take = getattr(self.ui, 'take_pending_inputs', None)
-        pending = take() if take is not None else []
+        take = getattr(type(self.ui), 'take_ready_pending_inputs', None) or getattr(self.ui, 'take_pending_inputs', None)
+        pending = self.ui.take_ready_pending_inputs() if take is getattr(type(self.ui), 'take_ready_pending_inputs', None) and take else (take() if take else [])
         if self.session.data.get('active_turn', {}).get('jobs'):
             pending = [prompt for prompt in pending if prompt.strip() != '继续']
         for prompt in pending:

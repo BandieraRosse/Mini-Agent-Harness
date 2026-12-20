@@ -81,9 +81,9 @@ def help_text():
         "任务开头输入 $ 后可用 Tab 补全 Skill 名称。",
         "运行中按 Enter 排队，输入框为空时按 Shift+← 撤回最新一条。",
         "Ctrl+T 切换工具摘要/详情；执行中即时切换，输入时可查看历史工具调用。",
-        "Enter 提交；Alt+Enter 或 Ctrl+J 换行；支持直接粘贴多行。",
-        "←/→、Backspace、Delete 按字符操作；Ctrl+W 删除一个英文单词或一个汉字。",
-        "增强终端运行中按 Esc 暂停并保留进程。Ctrl+C 先清空草稿，空输入时打开任务菜单。Ctrl+D 在空输入时退出。",
+        "Enter 提交；Alt+Enter 或 Ctrl+J 换行；支持直接粘贴多行，大段粘贴自动折叠。",
+        "↑/↓ 支持按显示行快速跳转与行首/行尾跳转；←/→、Backspace、Delete 按字符操作；Ctrl+W 删除词或汉字。",
+        "增强终端运行中按 Esc 暂停并保留进程。有选区时 Ctrl+C 复制，否则清空草稿或打开任务菜单。Ctrl+D 在空输入时退出。",
         "普通输入：行末反斜杠续行，或 /paste 后单独输入 /end 提交。",
     ])
     return "\n".join(lines)
@@ -317,6 +317,8 @@ def register_completion_bindings(bindings, completer):
                 buffer.apply_completion(completion)
         buffer.validate_and_handle()
 
+    return has_menu
+
 
 def grapheme_boundaries(text):
     """Return offsets around common user-perceived characters, including emoji."""
@@ -369,17 +371,38 @@ def previous_word_start(text, cursor):
     return points[index]
 
 
-def register_editing_bindings(bindings):
+def _remove_selection(buffer, pastes):
+    if buffer.selection_state is None:
+        return False
+    buffer.cut_selection()
+    if pastes is not None:
+        pastes.prune(buffer.text)
+    return True
+
+
+def register_editing_bindings(bindings, *, pastes=None):
     """Use common character boundaries for movement and both delete directions."""
     from prompt_toolkit.document import Document
 
     def remove(buffer, start, end):
         buffer.document = Document(buffer.text[:start] + buffer.text[end:], start)
+        if pastes is not None:
+            pastes.prune(buffer.text)
 
     @bindings.add("left")
     @bindings.add("c-b")
     def left(event):
         buffer = event.current_buffer
+        if buffer.selection_state is not None:
+            start, _ = buffer.document.selection_range()
+            buffer.exit_selection()
+            buffer.cursor_position = start
+            return
+        if pastes is not None:
+            span = pastes.span_at(buffer.text, buffer.cursor_position, -1)
+            if span is not None:
+                buffer.cursor_position = span[0]
+                return
         points = grapheme_boundaries(buffer.text)
         buffer.cursor_position = points[max(0, bisect_left(points, buffer.cursor_position) - 1)]
 
@@ -387,13 +410,30 @@ def register_editing_bindings(bindings):
     @bindings.add("c-f")
     def right(event):
         buffer = event.current_buffer
+        if buffer.selection_state is not None:
+            _, end = buffer.document.selection_range()
+            buffer.exit_selection()
+            buffer.cursor_position = end
+            return
+        if pastes is not None:
+            span = pastes.span_at(buffer.text, buffer.cursor_position, 1)
+            if span is not None:
+                buffer.cursor_position = span[1]
+                return
         points = grapheme_boundaries(buffer.text)
         buffer.cursor_position = points[min(len(points) - 1, bisect_right(points, buffer.cursor_position))]
 
     @bindings.add("backspace")
     def backspace(event):
         buffer = event.current_buffer
+        if _remove_selection(buffer, pastes):
+            return
         if buffer.cursor_position:
+            if pastes is not None:
+                span = pastes.span_at(buffer.text, buffer.cursor_position, -1)
+                if span is not None:
+                    remove(buffer, span[0], span[1])
+                    return
             points = grapheme_boundaries(buffer.text)
             index = bisect_left(points, buffer.cursor_position)
             remove(buffer, points[index - 1], points[index])
@@ -401,7 +441,14 @@ def register_editing_bindings(bindings):
     @bindings.add("delete")
     def delete(event):
         buffer = event.current_buffer
+        if _remove_selection(buffer, pastes):
+            return
         if buffer.cursor_position < len(buffer.text):
+            if pastes is not None:
+                span = pastes.span_at(buffer.text, buffer.cursor_position, 1)
+                if span is not None:
+                    remove(buffer, span[0], span[1])
+                    return
             points = grapheme_boundaries(buffer.text)
             index = bisect_right(points, buffer.cursor_position)
             remove(buffer, points[index - 1], points[index])
@@ -410,7 +457,14 @@ def register_editing_bindings(bindings):
     @bindings.add("escape", "backspace")
     def delete_word(event):
         buffer = event.current_buffer
+        if _remove_selection(buffer, pastes):
+            return
         if buffer.cursor_position:
+            if pastes is not None:
+                span = pastes.span_at(buffer.text, buffer.cursor_position, -1)
+                if span is not None:
+                    remove(buffer, span[0], span[1])
+                    return
             points = grapheme_boundaries(buffer.text)
             end = points[bisect_left(points, buffer.cursor_position)]
             remove(buffer, previous_word_start(buffer.text, end), end)

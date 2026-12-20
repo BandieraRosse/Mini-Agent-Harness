@@ -9,6 +9,7 @@ from time import monotonic
 
 from . import __version__
 from .budget import add_usage, estimate_tokens, model_observation, usage_counts
+from .composer import PendingQueue
 from .compact_display import restore_reports, count_line
 from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
 from .transcript import TextRecord, Transcript, search_records
@@ -25,7 +26,8 @@ STYLES = {
     'diff.header': 'ansicyan', 'user': 'bg:#34373d #e5e7eb', 'divider': 'ansibrightblack', 'notice': 'ansibrightblack',
     'error': 'ansired', 'heading': 'bold', 'toolbar': 'reverse',
     'path': 'ansicyan', 'md.code': 'ansicyan', 'md.link': 'ansiblue underline',
-    'input': 'bg:#292c32 #e5e7eb', 'input.prompt': 'ansicyan bold',
+    'input': 'bg:#34373d #e5e7eb', 'input.paste': 'bg:#34373d ansicyan', 'input.prompt': 'ansicyan bold',
+    'pending.title': 'ansiyellow', 'pending': '#a1a8b3',
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
     'compact': '#8da8cc bold', 'usage': 'ansibrightblack',
     'frame.border': 'ansicyan', 'stats': 'ansicyan',
@@ -94,6 +96,9 @@ class Terminal(Transcript):
         self._action_started_at = None
         self._accept_followups = False
         self._pending_inputs = []
+        self._pending_queue = PendingQueue(self._lock, lambda: self._pending_inputs,
+                                           lambda v: setattr(self, '_pending_inputs', v), self._changed)
+        self._paste_store = None
         self._cancel = None
         self._closed = False
         self._processes = None
@@ -219,7 +224,7 @@ class Terminal(Transcript):
     def user(self, text):
         self._plain_group = None
         body = self._safe(text)
-        record = TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body))
+        record = TextRecord('› ' + body + '\n\n', 'user', body_tokens=estimate_tokens(body), expanded=True)
         self._append(record)
         if self.editor is None:
             self._write(list(self._message_fragments(record)))
@@ -627,26 +632,19 @@ class Terminal(Transcript):
         from .terminal_app import build_app
         return build_app(self, STYLES if self.color else {})
 
+    def expand_draft(self, text): return self._paste_store.expand(text) if self._paste_store else text
+    def has_ready_pending_inputs(self): return self._pending_queue.has_ready()
     def withdraw_pending_input(self, buffer):
         with self._lock:
             if (not self._busy or not self._accept_followups or self._stopping
                     or self._approval is not None or self._request is not None
-                    or buffer.text or buffer.complete_state or not self._pending_inputs):
+                    or buffer.text or buffer.complete_state):
                 return False
-            buffer.insert_text(self._pending_inputs[-1])
-            self._pending_inputs.pop()
-            self._changed()
-            return True
+            return self._pending_queue.withdraw(buffer, self._paste_store)
 
-    def take_pending_inputs(self):
-        with self._lock:
-            pending, self._pending_inputs = self._pending_inputs, []
-            self._changed()
-            return pending
-
-    def has_pending_inputs(self):
-        with self._lock:
-            return bool(self._pending_inputs)
+    def take_pending_inputs(self): return self._pending_queue.take_now()
+    def take_ready_pending_inputs(self): return self._pending_queue.take_ready(self.check_cancelled)
+    def has_pending_inputs(self): return bool(self._pending_inputs)
 
     def run_action(self, action, *, client=None, processes=None, allow_input=False):
         if self.editor is None:
@@ -677,6 +675,7 @@ class Terminal(Transcript):
                 if self._approval is not None:
                     self._approval['event'].set()
                     self._approval = None
+                self._pending_queue.wake()
                 self._changed()
 
         self._action_started_at = monotonic()
@@ -869,7 +868,7 @@ class Terminal(Transcript):
     def read(self):
         with self._lock:
             if self._pending_inputs:
-                return self._pending_inputs.pop(0)
+                return self._pending_queue.pop_first()
         if self.editor:
             from .terminal_app import request_input
             return request_input(self, STYLES if self.color else {}, 'read')
