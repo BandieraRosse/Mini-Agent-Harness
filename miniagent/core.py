@@ -21,7 +21,7 @@ from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_
 from .messages import unapplied_marker
 from .reply import ReplyDisplay, discard_reply, validate_reply
 from .budget import CONTEXT_TOKENS, PromptCalibration, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
-from .prompts import instruction
+from .prompts import active_instructions, instruction
 
 
 # A well-behaved turn continues with tool calls or a final answer; stop instead of
@@ -86,7 +86,7 @@ class Agent:
                 preview_count = self._preview_count(self.session.data["context_preview_until"],
                                                     self.session.data["context_start"])
         preview_count = preview_count or 0
-        fixed = list(self.fixed)
+        fixed = active_instructions(self.fixed, self.tools.schemas)
         if getattr(self.tools, "skills", None):
             catalog = self.tools.skill_catalog()
             if catalog:

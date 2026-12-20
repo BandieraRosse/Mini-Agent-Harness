@@ -64,6 +64,41 @@ class AgentTests(StorageCase):
         client = ScriptedClient(responses)
         return Agent(client, self.session, self.tools, [], self.ui, **kwargs)
 
+    def test_plan_restore_displays_snapshot_without_executing_steps(self):
+        from miniagent.ui import Terminal
+        approve = Mock()
+        manager = SimpleNamespace(completion_blockers=lambda: [], cancel_event=None)
+        self.tools = ToolRegistry(self.workspace, manager, approve, Redactor())
+        args = json.dumps(dict(plan=[dict(step="检查调用方", status="in_progress")]))
+        agent = self.agent(completion("", [call("plan1", args, "update_plan")]), completion())
+        self.assertTrue(agent.run("跟踪计划"))
+        restored = Session(self.workspace, "deepseek", "fake-model", save=False).load("latest")
+        ui = Terminal(Redactor(), plain=True)
+        ui.restore(restored.messages, restored.data)
+        text = "".join(t for _, t in ui.fragments())
+        self.assertIn("检查调用方", text)
+        self.assertIn("进行中", text)
+        self.assertIn("0/1", text)
+        self.assertEqual(agent.client.requests[-1]["messages"][-1]["tool_call_id"], "plan1")
+        approve.assert_not_called()
+
+    def test_prompt_changes_with_tools_and_preserves_project_instructions(self):
+        from miniagent.context import fixed_messages
+        from miniagent.tools.registry import SCHEMAS
+        agent = self.agent()
+        agent.fixed = fixed_messages(self.workspace)
+        project = {"role": "system", "content": "## Web sources\nProject rule"}
+        agent.fixed.append(project)
+        original = copy.deepcopy(agent.fixed)
+        short = agent.request_messages()
+        self.assertEqual(short[-1], project)
+        self.assertIn("## Permissions", short[0]["content"])
+        for title in ("Planning", "Editing", "Web sources", "Skills", "Background tasks"):
+            self.assertNotIn("## " + title, short[0]["content"])
+        self.tools.schemas = SCHEMAS
+        self.assertEqual(agent.request_messages(), original)
+        self.assertEqual(agent.fixed, original)
+
     def test_responses_preview_reconciles_once_after_validation_and_redacts(self):
         from miniagent.ui import Terminal
         ui = self.ui = Terminal(Redactor("test-secret-key"), plain=True)

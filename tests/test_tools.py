@@ -72,6 +72,29 @@ class ToolTests(StorageCase):
     def call(self, name, **arguments):
         return self.registry.execute(name, arguments)
 
+    def test_plan_is_serial_read_only_and_respects_profile(self):
+        self.registry.permission_mode = lambda: "read-only"
+        plan = [dict(step="定位", status="completed"), dict(step="查证", status="in_progress")]
+        self.assertIn("update_plan", [s["function"]["name"] for s in self.registry.schemas])
+        self.assertNotIn("update_plan", self.registry.parallel_safe)
+        self.assertEqual(self.call("update_plan", plan=plan, explanation=None),
+                         dict(ok=True, completed=1, total=2))
+        self.assertEqual(self.approvals, [])
+        self.registry.profile = {"tools": ["read_file"]}
+        self.assertNotIn("update_plan", [s["function"]["name"] for s in self.registry.schemas])
+        self.assertEqual(self.call("update_plan", plan=plan)["error_code"], "PERMISSION_DENIED")
+
+    def test_plan_rejects_inconsistent_or_unbounded_steps(self):
+        active = dict(step="定位", status="in_progress")
+        for plan in ([], [None], [active, active], [dict(active, status="done")],
+                     [dict(active, step="  ")], [dict(active, step="x" * 161)],
+                     [dict(active, command="test")], [dict(step="a")],
+                     [dict(active, status="pending")] * 13):
+            with self.subTest(plan=plan):
+                self.assertEqual(self.call("update_plan", plan=plan)["error_code"], "INVALID_ARGUMENT")
+        self.assertEqual(self.call("update_plan", plan=[active], explanation="x" * 401)["error_code"],
+                         "INVALID_ARGUMENT")
+
     def test_read_paging_and_redaction(self):
         original = b"one\r\nSECRET\r\nthree\r\n"
         self.write("sample.txt", original)

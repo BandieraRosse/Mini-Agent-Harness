@@ -53,8 +53,16 @@ OUTPUT_BUDGET = {"type": "integer", "minimum": 256, "maximum": 65536,
 
 
 PAGE = {"offset": {"type": "integer", "minimum": 0, "maximum": 2147483647}}
+PLAN_STATUSES = ["pending", "in_progress", "completed"]
+PLAN_ITEM = {"type": "object", "additionalProperties": False, "required": ["step", "status"],
+             "properties": {"step": {"type": "string", "minLength": 1, "maxLength": 160},
+                            "status": {"type": "string", "enum": PLAN_STATUSES}}}
 LIBRARY = {"corpus": _string("Exact library name from list_corpora")}
 SCHEMAS = [
+    _schema("update_plan", "Show the full current plan to the user. At most one step may be in_progress. "
+            "Use for requested progress tracking or substantial multi-stage work. Skip routine tasks.",
+            {"plan": {"type": "array", "items": PLAN_ITEM, "minItems": 1, "maxItems": 12},
+             "explanation": {**_string("Optional short reason for changing course"), "maxLength": 400}}, ["plan"]),
     _schema("list_corpora", "List imported workspace libraries. Use next_offset when truncated.", PAGE, []),
     _schema("list_documents", "List source snapshots and IDs. Continue with next_offset.",
             {**LIBRARY, **PAGE}, ["corpus"]),
@@ -97,7 +105,8 @@ SCHEMAS = [
              "path": _string("Directory to search, default '.'"),
              "offset": {"type": "integer", "minimum": 0},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
-    _schema("search_text", "Search lines by query or queries. Prefer literals for known names. Results group unique lines by file.",
+    _schema("search_text", "Supply exactly one of query or queries. Use queries for multiple literals in one scan. "
+            "Regex accepts query only. Matching is case-sensitive by default.",
             {"regex": {"type": "boolean", "description": "Default false. True uses a single query as a Python re pattern (1-1024 chars) per line. Use for boundaries, alternatives or code structure."},
              "query": _string("Single nonempty term or pattern"), "path": _string("File or directory, default '.'"),
              "queries": {"type": "array", "items": {"type": "string", "maxLength": 4096},
@@ -123,7 +132,7 @@ SCHEMAS = [
              "offset": {"type": "integer", "minimum": 0},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, ["path"]),
     _schema("create_file", "Create new UTF-8 file and parents, including outside workspace (absolute, ~/ or ..). No overwrite.",
-            {"path": _string("Workspace-relative new file"), "content": _string("Complete content")}, ["path", "content"]),
+            {"path": _string("New path, relative to workspace unless absolute or ~/"), "content": _string("Complete content")}, ["path", "content"]),
     _schema("replace_text", "Replace one unique exact text match. Shows diff before approval.",
             {"path": _string("Workspace-relative file"), "old_text": _string("Nonempty unique existing text"),
              "new_text": _string("Replacement text")},
@@ -183,7 +192,26 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
             return self.vision_enabled
         if name in ("web_search", "web_fetch"):
             return self.search_enabled
-        return self.permission_mode() != "read-only" or name in self.parallel_safe | {"poll_command"}
+        return self.permission_mode() != "read-only" or name in self.parallel_safe | {"poll_command", "update_plan"}
+
+    def _update_plan(self, plan, explanation=None):
+        # The paired call in the session is the snapshot. Never run or approve steps here.
+        if not 1 <= len(plan) <= 12:
+            raise ToolError("Provide 1 to 12 plan steps.")
+        if explanation is not None and len(explanation) > 400:
+            raise ToolError("Keep the plan explanation within 400 characters.")
+        for index, item in enumerate(plan, 1):
+            if not isinstance(item, dict) or set(item) != {"step", "status"}:
+                raise ToolError(f"Plan item {index} requires exactly step and status.")
+            step = item["step"]
+            if not isinstance(step, str) or not step.strip() or len(step) > 160:
+                raise ToolError(f"Plan step {index} must have 1 to 160 characters.")
+            if item["status"] not in PLAN_STATUSES:
+                raise ToolError(f"Plan item {index} needs a status from {PLAN_STATUSES}.")
+        if sum(item["status"] == "in_progress" for item in plan) > 1:
+            raise ToolError("Only one step can be in_progress at a time.")
+        return {"ok": True, "completed": sum(item["status"] == "completed" for item in plan),
+                "total": len(plan)}
 
     @property
     def schemas(self):

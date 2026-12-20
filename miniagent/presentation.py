@@ -232,6 +232,9 @@ def _edit_heading(record, name, args, result):
 
 def _action_heading(record, width, path):
     name, args, result = record.name, record.args, record.result or {}
+    if name == "update_plan":
+        progress = f" · {result.get('completed')}/{result.get('total')}" if result.get("ok") else ""
+        return "任务计划", "", progress
     if name == "view_image":
         return _view_image_heading(path, result)
     if name == "list_symbols":
@@ -571,6 +574,38 @@ def _patch_info(record, result, detailed):
         yield "class:tool.muted", f"  共 {result['failed_count']} 个失败块，仅显示前 5 个。\n"
 
 
+def _plan_body(args, width, detailed):
+    labels = {"pending": "待办", "in_progress": "进行中", "completed": "完成"}
+    if args.get("explanation"):
+        yield from _block("说明", terminal_text(args["explanation"]))
+    plan = args.get("plan")
+    if not isinstance(plan, list):
+        return
+    for item in plan:
+        if not isinstance(item, dict):
+            continue
+        status = str(item.get("status"))
+        text = " ".join(terminal_text(item.get("step", "")).split())
+        if not detailed:
+            text = _clip(text, max(8, width - 12))
+        style = "class:tool.command" if status == "in_progress" else "class:tool.muted"
+        yield style, f"  {labels.get(status, '?')}  {text}\n"
+
+
+def _tool_content(record, result, detailed, failed, width, interactive, generic_exit):
+    if record.name == "update_plan" and result.get("ok"):
+        yield from _plan_body(record.args, width, detailed)
+    elif detailed:
+        if record.preview_arguments:
+            yield from _block("已接收参数", record.preview_arguments)
+        if not record.streaming:
+            yield from _tool_details(record, result)
+    else:
+        yield from _file_preview(record, result, width, interactive)
+        yield from _web_preview(record, result, width, interactive)
+        yield from _output_preview(result, failed, generic_exit, width, interactive)
+
+
 def _tool_body(record, result, detailed, failed, width, interactive):
     fragments = []
     generic_exit = result.get("error_code") == "COMMAND_FAILED" and result.get("exit_code") is not None
@@ -578,14 +613,7 @@ def _tool_body(record, result, detailed, failed, width, interactive):
     if result.get("error") and (detailed or not generic_exit):
         error = result["error"] if detailed else _short(result["error"], max(8, width - 4))
         fragments.extend(_block("错误", error, style="class:tool.error"))
-    if detailed and record.preview_arguments:
-        fragments.extend(_block("已接收参数", record.preview_arguments))
-    if detailed and not record.streaming:
-        fragments.extend(_tool_details(record, result))
-    elif not detailed:
-        fragments.extend(_file_preview(record, result, width, interactive))
-        fragments.extend(_web_preview(record, result, width, interactive))
-        fragments.extend(_output_preview(result, failed, generic_exit, width, interactive))
+    fragments.extend(_tool_content(record, result, detailed, failed, width, interactive, generic_exit))
     hint = result.get("guidance") or result.get("next_action")
     if hint and (detailed or not generic_exit):
         fragments.extend(_block("提示", hint))

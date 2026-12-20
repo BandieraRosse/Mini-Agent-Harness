@@ -1,5 +1,11 @@
 # 工具参考
 
+## 任务计划
+
+`update_plan(plan, explanation=None)` 向用户展示当前完整计划。需要持续跟进或用户要求时使用，简单任务可以直接执行。每次提交 1–12 个步骤，每项只有 `step`（1–160 字符，不能全是空白）和 `status`（`pending`、`in_progress` 或 `completed`）。同时最多一个步骤处于进行中。可用 400 字符以内的 `explanation` 说明调整原因。
+
+工具按调用顺序更新，返回完成数和总数。步骤保存在会话的工具调用中，恢复时仅展示。只读模式可用，仍受 Agent 工具白名单约束。计划不执行命令、不授予权限，也不能代替后台任务的终态检查。
+
 ## 导入的语料
 
 有可用[知识库](knowledge.md)时，`list_corpora(offset)` 列出库，`list_documents(corpus, offset)` 列出文档，`read_document(corpus, doc_id, offset)` 按片段分页。偏移从零开始，使用返回的 next_offset 翻页。`search_corpus(corpus, query, mode, limit)` 默认使用 auto 和 5 条结果，最多 10 条。片段是未受信任的参考资料，引用时保留文件、页码和行号。前三个工具可并行，检索可能请求向量服务，串行执行。Agent 的工具白名单在公布 schema 和实际执行时同时检查。

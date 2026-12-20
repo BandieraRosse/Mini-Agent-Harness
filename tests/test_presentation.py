@@ -8,6 +8,18 @@ def rendered(record, detailed=False):
 
 
 class PresentationTests(unittest.TestCase):
+    def test_plan_summary_and_full_steps(self):
+        step = "检查" * 70
+        args = dict(plan=[dict(step=step, status="pending")], explanation="新增验证")
+        record = ToolRecord("update_plan", args, dict(ok=True, total=1, completed=0))
+        self.assertIn("待办", rendered(record))
+        self.assertIn("新增验证", rendered(record))
+        self.assertNotIn(step, rendered(record))
+        self.assertIn(step, rendered(record, detailed=True))
+        record.result = dict(ok=False, error="Invalid plan")
+        self.assertNotIn("待办", rendered(record))
+        self.assertIn("Invalid plan", rendered(record))
+
     def test_real_command_failure_keeps_diagnostics_and_hides_generic_advice(self):
         from miniagent.tool_errors import tool_failure
         for position in (0, 5, 10):
