@@ -6,6 +6,7 @@ import time
 import uuid
 
 from . import images
+from .edit_recovery import EditRecovery
 from .sessions import now
 from .compaction import Budgets, compact_tool, CompactionError, check_view, excerpt, failure_details, failure_message
 from .compaction import history_index, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, validated
@@ -584,6 +585,7 @@ class Agent:
         self._sync_vision()
         self._wait_notice = False
         self._select_turn(prompt)
+        self._edit_recovery = EditRecovery()
         turn = self.session.data["active_turn"]
         self._turn_base_elapsed = float(turn.get("elapsed_seconds") or 0.0)
         self._turn_started = time.monotonic()
@@ -654,6 +656,7 @@ class Agent:
             result, elapsed = future.result() if future is not None else self._timed_execute(call)
             if name in {'run_command', 'poll_command', 'cancel_command'}:
                 self._track_job(name, result)
+            self._edit_recovery.observe(name, result)
             tool_image = result.pop("tool_image", None) if isinstance(result, dict) else None
             entry = {"role": "tool", "tool_call_id": call["id"],
                      "content": json.dumps(result, ensure_ascii=False)}

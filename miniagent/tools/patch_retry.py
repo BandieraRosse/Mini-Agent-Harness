@@ -14,9 +14,13 @@ class PendingPatch:
     fingerprints: dict
     failures: list
 
-    def repair(self, patch_id, replacements):
-        if self.id != patch_id or time.monotonic() >= self.expires:
-            raise ToolError("Unknown or expired patch_id. Send a fresh full patch.", "EDIT_CONFLICT")
+    def validate_id(self, patch_id):
+        if time.monotonic() >= self.expires:
+            raise ToolError("Repair ID expired.", "PATCH_EXPIRED")
+        if self.id != patch_id:
+            raise ToolError("Unknown repair ID.", "PATCH_ID_INVALID")
+
+    def repair(self, replacements):
         required = {}
         for error in self.failures:
             required.setdefault(error["path"], []).append(error["hunk"] - 1)
@@ -55,6 +59,6 @@ def mismatch(sections, fingerprints, failures, missed, redact):
     if missed == len(failures) and cacheable(sections):
         pending = PendingPatch(secrets.token_hex(8), time.monotonic() + 600, sections, fingerprints, failures)
         result.update(patch_id=pending.id, next_action=(
-            "Use apply_patch with patch_id and a context patch containing only the failed hunks "
+            "Use repair_patch with patch_id and a context patch containing only the failed hunks "
             "in original order per file. All files will be rechecked."))
     return pending, result

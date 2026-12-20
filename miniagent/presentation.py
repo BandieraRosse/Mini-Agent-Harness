@@ -56,7 +56,7 @@ def preview_args(name, arguments):
         parsed = json.loads(arguments)
         return parsed if isinstance(parsed, dict) else {}
     except ValueError:
-        if name != "apply_patch":
+        if name not in {"apply_patch", "repair_patch"}:
             return {}
     end = arguments.rfind("\\n")
     if end >= 0:
@@ -221,7 +221,7 @@ def _edit_heading(record, name, args, result):
     diff = record.review or result.get("diff") or args.get("patch", "")
     if diff:
         added, removed = _diff_counts(diff)
-        prefix = "计划 " if name == "apply_patch" and not result.get("ok") else ""
+        prefix = "计划 " if name in {"apply_patch", "repair_patch"} and not result.get("ok") else ""
         title += f" · {prefix}+{added} −{removed}"
     if result.get("files_modified") is False:
         title += " · 未写入"
@@ -237,7 +237,7 @@ def _action_heading(record, width, path):
     if name == "list_symbols":
         suffix = f" · {len(result.get('symbols', []))} returned" if result.get("ok") else ""
         return "Symbols", _short(path), suffix
-    if name in {"create_file", "replace_text", "apply_patch"}:
+    if name in {"create_file", "replace_text", "apply_patch", "repair_patch"}:
         return _edit_heading(record, name, args, result)
     if name == "run_command":
         command = _short(args.get("command", ""), max(12, width - 24))
@@ -344,7 +344,7 @@ def _details(record, result):
         yield from _search_details(name, args, result)
     if name in {"read_file", "search_text", "find_files", "list_directory", "list_symbols"}:
         yield from _block("路径", result.get("path", args.get("path", ".")), style="class:path")
-    if name in {"apply_patch", "replace_text", "create_file"}:
+    if name in {"apply_patch", "repair_patch", "replace_text", "create_file"}:
         yield from _block("路径", _edit_paths(record), style="class:path")
     for key, label in (("content", "文件内容" if name == "read_file" else "内容"),
                        ("output", "输出"), ("output_tail", "最新输出尾部（与前部不连续）")):
@@ -352,7 +352,7 @@ def _details(record, result):
             yield from _block(label, result[key])
     for key, label in (("entries", "目录内容"), ("files", "文件列表"),
                        ("matches", "搜索结果"), ("symbols", "符号列表")):
-        if not isinstance(result.get(key), list) or (key == "files" and name == "apply_patch"):
+        if not isinstance(result.get(key), list) or (key == "files" and name in {"apply_patch", "repair_patch"}):
             continue
         yield "class:tool.muted", f"  {label}\n"
         if not result[key]:
@@ -378,7 +378,7 @@ def _details(record, result):
                          "union": "联合体", "enum": "枚举", "typedef": "类型别名", "macro": "宏"}.get(kind, kind)
                 yield "", f"    {symbol}"
                 yield "class:tool.muted", f" · {label} · {start}–{end} 行\n"
-    diff = record.review or result.get("diff") or (args.get("patch") if name == "apply_patch" else None)
+    diff = record.review or result.get("diff") or (args.get("patch") if name in {"apply_patch", "repair_patch"} else None)
     if diff:
         yield from _block("变更预览" if record.review else "变更", diff, diff=True)
 
@@ -392,7 +392,7 @@ def _status(record, failed, running, result):
         return {"timed_out": "超时", "cancelled": "已取消"}[result["status"]]
     if record.streaming:
         return "生成中"
-    if record.name == "apply_patch":
+    if record.name in {"apply_patch", "repair_patch"}:
         if record.awaiting_approval:
             return "等待审批"
         if running and not record.review:
@@ -552,7 +552,7 @@ def search_note_record(notes, group=0) -> ToolRecord | None:
 
 
 def _patch_info(record, result, detailed):
-    if record.name != "apply_patch":
+    if record.name not in {"apply_patch", "repair_patch"}:
         return
     if record.streaming:
         patch = str(record.args.get("patch", ""))

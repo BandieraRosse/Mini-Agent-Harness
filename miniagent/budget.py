@@ -7,7 +7,7 @@ import re
 _HAN = re.compile(r"[\u4e00-\u9fff]+")
 
 CONTEXT_TOKENS = 256_000
-EDIT_TOOLS = {"create_file", "replace_text", "apply_patch"}
+EDIT_TOOLS = {"create_file", "replace_text", "apply_patch", "repair_patch"}
 COMMAND_TOOLS = {"run_command", "poll_command", "cancel_command"}
 DISCOVERY_TOOLS = {"list_directory", "find_files", "search_text", "read_file", "read_tool_result", "list_symbols"}
 
@@ -138,6 +138,20 @@ def request_size(messages, schemas, config, *, chars=False):
     return len(json.dumps(normalized, ensure_ascii=False)) if chars else estimate_tokens(normalized)
 
 
+def _edit_diagnostics(result, value, limit):
+    for key in ("path", "hunk", "offending_line", "expected", "actual", "diagnostics_truncated"):
+        if key in value:
+            result[key] = value[key]
+    for hunk in value.get("failed_hunks", []):
+        kept = result.setdefault("failed_hunks", [])
+        kept.append(hunk)
+        if len(json.dumps(result, ensure_ascii=False)) > limit:
+            kept.pop()
+            result.update(diagnostics_truncated=True,
+                          guidance="Read result_ref with read_tool_result before repairing.")
+            break
+
+
 def preview_result(message, limit):
     """Keep call pairing and operational metadata; the archive keeps full text."""
     if message.get("role") != "tool" or len(message["content"]) <= limit:
@@ -153,10 +167,13 @@ def preview_result(message, limit):
             "partial_write", "applied_files", "uncertain", "interrupted", "denied", "declined", "next_offset",
             "has_more", "output_mode", "omitted_range", "skipped_range", "output_tail_end_offset",
             "next_column", "truncated", "scan_truncated", "skipped_files",
-            "skipped_directories", "patch_id", "failed_count", "files_modified", "patch_line")
+            "skipped_directories", "patch_id", "failed_count", "files_modified", "patch_line", "recovery")
     result = {key: value[key] for key in keep if isinstance(value, dict) and key in value}
-    result.update(result_ref=message["tool_call_id"], context_truncated=True,
-                  preview=content[:limit // 2] + "\n[... omitted ...]\n" + content[-limit // 2:])
+    result.update(result_ref=message["tool_call_id"], context_truncated=True)
+    if "recovery" in result:
+        _edit_diagnostics(result, value, limit)
+    else:
+        result["preview"] = content[:limit // 2] + "\n[... omitted ...]\n" + content[-limit // 2:]
     bounded = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
     return {**message, "content": bounded} if len(bounded) < len(content) else message
 

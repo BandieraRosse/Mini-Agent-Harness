@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..tool_errors import ToolError, tool_failure
+from ..edit_recovery import edit_result
 
 
 from .files import MAX_FILE_BYTES, FileTools, _bounded_text, _protected
@@ -127,9 +128,11 @@ SCHEMAS = [
              "new_text": _string("Replacement text")},
             ["path", "old_text", "new_text"]),
     _schema("apply_patch", "Edit existing files: *** Begin Patch, *** Update File: path, @@ or @@ exact anchor line, space/minus/plus lines, optional *** End of File, *** End Patch. Match uniquely after anchor. All files preflighted. Use create_file for new files.",
-            {"patch": _string("Context patch (preferred) or strict unified diff; no renames/additions/deletions"),
-             "patch_id": _string("Retry only: send only failed context hunks in original order per file with normal patch headers.")},
+            {"patch": _string("Full context patch or strict unified diff; no renames/additions/deletions")},
             ["patch"]),
+    _schema("repair_patch", "Only after PATCH_CONTEXT_MISMATCH with patch_id. Send all failed hunks only, in original order per file, with normal context patch headers.",
+            {"patch_id": _string("Exact repair ID"), "patch": _string("Corrected failed hunks")},
+            ["patch_id", "patch"]),
     _schema("run_command", "Run a shell command. Shows recent output while running and both ends of long completed logs. If complete=false, pass job_id to poll_command.",
             {"command": _string("Shell command"), "cwd": _string("Workspace-relative directory, default '.'"),
              "timeout": {"type": "number", "minimum": 0, "maximum": 86400, "description": "Total process lifetime in positive seconds, default 600; termination deadline is not extended by polling. Set explicitly for long tasks"},
@@ -163,6 +166,10 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         self.redact = redact
         self.permission_mode = permission_mode or (lambda: 'ask')
         self._specs = {schema["function"]["name"]: schema["function"]["parameters"] for schema in SCHEMAS}
+        # Accept legacy retries without advertising patch_id on new full edits.
+        spec = self._specs["apply_patch"]
+        self._specs["apply_patch"] = {**spec, "properties": {
+            **spec["properties"], "patch_id": _string("Legacy retry ID")}}
         self.session = None
 
     def _allowed(self, name):
@@ -229,6 +236,12 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         raise ToolError("No archived result for this tool_call_id.", "NOT_FOUND")
 
     def execute(self, name: str, arguments: dict) -> dict:
+        result = self._execute(name, arguments)
+        if name in ("apply_patch", "repair_patch", "replace_text", "create_file"):
+            return edit_result(name, result, self._allowed("repair_patch"))
+        return result
+
+    def _execute(self, name, arguments):
         try:
             if not isinstance(name, str) or name not in self._specs:
                 raise ToolError("Unknown tool name.", "UNKNOWN_TOOL")

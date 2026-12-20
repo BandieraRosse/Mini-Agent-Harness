@@ -323,23 +323,37 @@ class FileTools:
 
     _pending_patch = None
 
+    def _repair_patch(self, patch_id: str, patch: str):
+        if not patch_id.strip():
+            raise ToolError("Expected a nonblank repair ID.", "PATCH_ID_INVALID")
+        return self._apply_patch(patch, patch_id)
+
     def _apply_patch(self, patch: str, patch_id: str | None = None) -> dict:
         if isinstance(patch_id, str) and not patch_id.strip():
             patch_id = None
+        if patch_id is None:
+            self._pending_patch = None
         try:
             if patch_id is not None or patch.lstrip().startswith("***"):
-                sections = parse_context(patch)
-                pending = self._pending_patch if patch_id is not None else None
+                pending = self._pending_patch
                 if patch_id is not None:
                     if not pending:
-                        raise ToolError("No pending edit. Send a fresh full patch.", "EDIT_CONFLICT")
-                    sections = pending.repair(patch_id, sections)
+                        raise ToolError("No pending edit in this live session.", "PATCH_NOT_PENDING")
+                    pending.validate_id(patch_id)
+                sections = parse_context(patch)
+                if pending:
+                    sections = pending.repair(sections)
+                    self._pending_patch = None
                 return self._prepare_edits(sections.items(), True, pending)
             return self._prepare_edits(_parse_patch(patch), False, None)
         except PatchSyntax as exc:
             exc.result["offending_line"] = self.redact(exc.result["offending_line"])[:180]
+            if patch_id is not None:
+                exc.result.update(patch_id=patch_id, next_action="Fix the failed hunks and retry repair_patch with this ID.")
             return exc.result
         except ToolError as exc:
+            if exc.code == "PATCH_EXPIRED":
+                self._pending_patch = None
             return tool_failure(exc.code, str(exc)[:2000], files_modified=False)
 
     def _prepare_edits(self, sections, context, pending):

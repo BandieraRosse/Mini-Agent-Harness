@@ -33,7 +33,7 @@ def _call(function):
         detail = f'{detail} {args["path"]}'.strip()
     if name == "read_file":
         detail += f' · 从第 {args.get("offset", 1)} 行'
-    if name == "apply_patch":
+    if name in {"apply_patch", "repair_patch"}:
         paths = [s.removeprefix("+++ b/").removeprefix("*** Update File: ")
                  for s in str(args.get("patch", "")).splitlines()
                  if s.startswith(("+++ b/", "*** Update File: "))]

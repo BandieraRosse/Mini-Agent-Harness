@@ -88,8 +88,11 @@ unique surrounding context. Verify original imports and signatures first.
 Use @@ followed by a space and an exact anchor line to search after it.
 Use a single space for unchanged blank lines and + or - for added or removed blanks.
 Inspect every failed hunk. Nearby text is a hint only. Read missing context as
-needed. With patch_id, send only the corrected failed hunks in file order
-inside normal patch headers. On EDIT_CONFLICT reread and prepare a fresh patch.
+needed. Follow the recovery action. Use repair_patch with the returned patch_id
+and only the corrected failed hunks in file order inside normal patch headers.
+On EDIT_CONFLICT reread and prepare a fresh patch. Syntax and ID errors alone
+do not imply file changes. Do not switch to shell rewriting solely for these
+errors. Scripts are appropriate for generated files or bulk transformations.
 Never discard existing work
 with destructive git reset, clean, checkout or restore operations.
 

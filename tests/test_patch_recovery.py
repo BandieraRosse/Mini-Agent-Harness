@@ -51,7 +51,7 @@ class PatchRecovery(StorageCase):
         self.assertIn("core.py", self.approve.call_args.args[1])
         self.assertEqual(other.read_bytes(), b"second\n")
         self.assertTrue(self.target.read_bytes().endswith(b"middle\nupdated method\n"))
-        self.assertEqual(self.edit(correction, patch_id=token)["error_code"], "EDIT_CONFLICT")
+        self.assertEqual(self.edit(correction, patch_id=token)["error_code"], "PATCH_NOT_PENDING")
 
     def test_bare_blank_is_context_only(self):
         self.target.write_bytes(b"notice()\r\n\r\ndef _run():\r\n")
@@ -103,9 +103,9 @@ class PatchRecovery(StorageCase):
         other.write_bytes(b"a\n")
         token = self.edit(body)["patch_id"]
         with patch("miniagent.tools.patch_retry.time.monotonic", return_value=float("inf")):
-            self.assertEqual(self.edit(fix, patch_id=token)["error_code"], "EDIT_CONFLICT")
+            self.assertEqual(self.edit(fix, patch_id=token)["error_code"], "PATCH_EXPIRED")
         self.tools.bind_session(object())
-        self.assertEqual(self.edit(fix, patch_id=token)["error_code"], "EDIT_CONFLICT")
+        self.assertEqual(self.edit(fix, patch_id=token)["error_code"], "PATCH_NOT_PENDING")
         self.approve.assert_not_called()
         self.approve.return_value = False
         token = self.edit(body)["patch_id"]
@@ -164,3 +164,63 @@ class PatchRecovery(StorageCase):
         shown = "".join(t for _, t in tool_fragments(record, detailed=True))
         self.assertIn("未写入", shown)
         self.assertIn("预期原文", shown)
+
+    def test_repair_protocol_and_lifetime(self):
+        self.target.write_bytes(b"old\n")
+        specs = {s["function"]["name"]: s["function"]["parameters"] for s in self.tools.schemas}
+        self.assertEqual(list(specs["apply_patch"]["properties"]), ["patch"])
+        self.assertEqual(set(specs["repair_patch"]["required"]), {"patch", "patch_id"})
+        bad = self.edit("@@\n-wrong\n+new")
+        self.assertEqual(bad["recovery"]["tool"], "repair_patch")
+        token = bad["patch_id"]
+        text = "*** Begin Patch\n*** Update File: ui.py\n@@\n-old\n+new\n*** End Patch"
+
+        def repair(key, patch=text):
+            return self.tools.execute("repair_patch", dict(patch_id=key, patch=patch))
+
+        for key in (" ", " " + token):
+            self.assertEqual(repair(key)["error_code"], "PATCH_ID_INVALID")
+        syntax = repair(token, text + " »")
+        self.assertEqual(syntax["recovery"]["action"], "repair_failed_hunks")
+        self.assertEqual(syntax["patch_id"], token)
+        self.approve.assert_not_called()
+        self.assertTrue(repair(token)["ok"])
+        self.assertEqual(repair(token)["error_code"], "PATCH_NOT_PENDING")
+        token = self.edit("@@\n-wrong\n+other")["patch_id"]
+        self.edit("bad")
+        self.assertEqual(repair(token)["error_code"], "PATCH_NOT_PENDING")
+        self.approve.return_value = False
+        token = self.edit("@@\n-wrong\n+other")["patch_id"]
+        denied = repair(token, text.replace("-old", "-new").replace("+new", "+other"))
+        self.assertEqual(denied["recovery"]["action"], "stop_write")
+        self.assertEqual(repair(token)["error_code"], "PATCH_NOT_PENDING")
+        self.assertEqual(self.target.read_bytes(), b"new\n")
+
+    def test_recovery_preview_and_streak(self):
+        from miniagent.budget import preview_result
+        from miniagent.edit_recovery import EditRecovery
+        self.target.write_bytes(b"old\n")
+        state = EditRecovery()
+        for _ in range(2):
+            result = self.edit("@@\n-wrong\n+new")
+            state.observe("apply_patch", result)
+        self.assertTrue(result["recovery"]["repeated_error"])
+        self.assertIn("no files", result["recovery"]["hint"])
+        result["failed_hunks"][0]["actual"] = "a" * 4000
+        message = dict(role="tool", tool_call_id="id", content=json.dumps(result))
+        preview = json.loads(preview_result(message, 1000)["content"])
+        self.assertTrue(preview["diagnostics_truncated"])
+        self.assertEqual(preview["result_ref"], "id")
+        self.assertIn("read_tool_result", preview["guidance"])
+        self.assertEqual(preview["recovery"], result["recovery"])
+        state.observe("repair_patch", {"ok": True})
+        self.assertEqual(state.failures, 0)
+
+    def test_reject_trailing_input_and_redact_before_clipping(self):
+        self.target.write_bytes(b"old\n")
+        text = "*** Begin Patch\n*** Update File: ui.py\n@@\n-old\n+new\n*** End Patch"
+        for suffix in ("\n*** Update File: more", " " * 162 + "test-secret"):
+            result = self.tools.execute("apply_patch", dict(patch=text + suffix))
+            self.assertEqual(result["error_code"], "PATCH_SYNTAX_ERROR")
+            self.assertNotIn("test-", result["offending_line"])
+        self.approve.assert_not_called()

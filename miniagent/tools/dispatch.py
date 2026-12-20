@@ -7,6 +7,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from ..tool_errors import tool_failure
+from ..edit_recovery import edit_result
+from ..budget import EDIT_TOOLS
 
 
 def execute_tool_call(tools, call):
@@ -17,7 +19,9 @@ def execute_tool_call(tools, call):
             raise ValueError("Tool arguments must be a JSON object")
         return tools.execute(function.get("name", "unknown"), arguments)
     except (ValueError, TypeError) as error:
-        return tool_failure("INVALID_ARGUMENT", str(error))
+        result = tool_failure("INVALID_ARGUMENT", str(error))
+        name = function.get("name")
+        return edit_result(name, result, False) if isinstance(name, str) and name in EDIT_TOOLS else result
 
 
 def timed_execute(tools, call):
