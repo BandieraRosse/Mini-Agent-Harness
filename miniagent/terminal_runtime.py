@@ -54,7 +54,7 @@ def request_input(terminal, styles, kind, label='', **kwargs):
     def prepare():
         with terminal._lock:
             if kind == 'read' and terminal._pending_inputs:
-                request['value'] = terminal._pending_inputs.pop(0)
+                request['value'] = terminal._pending_queue.pop_first()
                 request['event'].set()
                 terminal._changed()
                 return

@@ -27,6 +27,8 @@ from prompt_toolkit.widgets import Frame
 
 from .terminal_runtime import ensure_app, request_input
 from .compact_display import CompactMessage
+from .composer import (PasteStore, handle_composer_selection_key, paste_highlight_processor,
+                       pending_preview_fragments, register_composer_bindings, selection_footer)
 from .input import register_approval, TaskMenu, cancel_hint, register_completion_bindings, register_editing_bindings
 from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
                               draw_collapse_bar, fold_rows, follow_frame, highlight_range, wrap_transcript)
@@ -53,14 +55,21 @@ class UnifiedApplication(Application):
                 self._on_resize()
 
 
-def _composer(terminal, buffer, editing, available, secret):
-    control = BufferControl(buffer=buffer, lexer=terminal._input_lexer(),
-                            key_bindings=ConditionalKeyBindings(editing, available),
-                            # Mask only the value; adding the label first would
-                            # turn the configuration prompt into stars as well.
-                            input_processors=[ConditionalProcessor(PasswordProcessor(), secret), InputTabs(),
-                                BeforeInput(lambda: terminal._safe(
-                                    (terminal._request or {}).get('label', '') + ' › '))])
+def _composer(terminal, buffer, editing, available, secret, pastes, on_mouse_down):
+    class ComposerControl(BufferControl):
+        def mouse_handler(self, mouse_event):
+            if mouse_event.event_type == MouseEventType.MOUSE_DOWN:
+                on_mouse_down()
+            return super().mouse_handler(mouse_event)
+
+    control = ComposerControl(buffer=buffer, lexer=terminal._input_lexer(),
+                              key_bindings=ConditionalKeyBindings(editing, available),
+                              # Mask only the value; adding the label first would
+                              # turn the configuration prompt into stars as well.
+                              input_processors=[ConditionalProcessor(PasswordProcessor(), secret),
+                                  paste_highlight_processor(pastes), InputTabs(),
+                                  BeforeInput(lambda: terminal._safe(
+                                      (terminal._request or {}).get('label', '') + ' › '))])
     composer = Window(control, height=Dimension(min=1, max=8), always_hide_cursor=~available,
                       dont_extend_height=True, wrap_lines=True, style='class:input')
     return control, composer
@@ -85,10 +94,40 @@ def _timing_suffix(step, task):
     return (' · ' + ' · '.join(parts)) if parts else ''
 
 
+def _menu_pane(terminal, task_menu, menu_window, choosing):
+    title = Window(FormattedTextControl(
+        lambda: terminal._safe((task_menu.request() or {}).get('label', ''))), height=1)
+    return (ConditionalContainer(title, filter=choosing),
+            ConditionalContainer(menu_window, filter=choosing))
+
+
+def _composer_pane(terminal, composer, choosing, activity, show_follow_control, last, get_columns):
+    pending = Window(FormattedTextControl(lambda: pending_preview_fragments(terminal, get_columns())),
+                     height=Dimension(max=6), dont_extend_height=True, wrap_lines=False)
+    return (ConditionalContainer(pending, filter=~choosing & Condition(terminal.has_pending_inputs)),
+            ConditionalContainer(follow_frame(Frame(composer), activity, show_follow_control, last), filter=~choosing))
+
+
+def _root_layout(terminal, body, composer_pane, menu_pane, footer, get_columns):
+    return FloatContainer(HSplit([
+        ConditionalContainer(Window(FormattedTextControl(lambda: terminal.header(get_columns())),
+                                    height=Dimension(max=4), dont_extend_height=True, wrap_lines=True),
+                             filter=Condition(lambda: terminal._header is not None)),
+        body,
+        *menu_pane,
+        *composer_pane,
+        Window(FormattedTextControl(terminal.statistics), dont_extend_height=True,
+               wrap_lines=True, style='class:stats'),
+        Window(FormattedTextControl(footer), height=1, style='class:toolbar'),
+    ]), floats=[Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=9))])
+
+
 def build_app(terminal, styles):
     bindings = KeyBindings()
     editing = KeyBindings()
-    register_editing_bindings(editing)
+    pastes = PasteStore()
+    terminal._paste_store = pastes
+    register_editing_bindings(editing, pastes=pastes)
     task_menu = TaskMenu(terminal)
     following = Condition(task_menu.accepting_followups)
     ready_for_input = Condition(lambda: not terminal._busy and terminal._request is None
@@ -99,11 +138,12 @@ def build_app(terminal, styles):
     reading = Condition(lambda: bool(terminal._request and terminal._request['kind'] == 'read')) | following | ready_for_input
     choosing = Condition(lambda: task_menu.request() is not None)
     completer = ConditionalCompleter(terminal.completer, reading)
-    register_completion_bindings(editing, completer)
+    has_menu = register_completion_bindings(editing, completer)
 
     def accept(buffer):
+        raw = buffer.text
         if following() or ready_for_input():
-            text = buffer.text.strip()
+            text = pastes.expand(raw).strip()
             if not text:
                 return True
             if text.startswith('/') and following():
@@ -111,16 +151,18 @@ def build_app(terminal, styles):
                 return True
             with terminal._lock:
                 buffer.history = terminal.editor.history
-                buffer.append_to_history()
-                terminal._pending_inputs.append(text)
+                terminal.editor.history.append_string(text)
+                terminal._pending_queue.enqueue(text, display=raw.strip(), pastes=pastes.snapshot(raw),
+                                                delay=None if following() else 0.0)
+                pastes.clear()
                 buffer.reset()
-                terminal._changed()
             return True
         if available():
             request = terminal._request
+            value = pastes.expand(raw).strip() if request['kind'] == 'read' else raw.strip()
             if request['kind'] == 'read':
-                buffer.append_to_history()
-            finish(buffer.text.strip())
+                terminal.editor.history.append_string(value)
+            finish(value)
         return True
 
     # The accept handler records only user tasks, then clears the buffer before
@@ -137,7 +179,11 @@ def build_app(terminal, styles):
     def withdraw(event):
         terminal.withdraw_pending_input(buffer)
 
-    control, composer = _composer(terminal, buffer, editing, available, secret)
+    control, composer = _composer(terminal, buffer, editing, available, secret, pastes, lambda: clear_selection())
+    register_composer_bindings(editing, pastes,
+        get_width=lambda: composer.render_info.window_width if composer.render_info else max(1, app.output.get_size().columns - 2),
+        get_prefix_width=lambda: get_cwidth(terminal._safe((terminal._request or {}).get('label', '') + ' › ')),
+        reading=reading, secret=secret, has_menu=has_menu)
     user_rows, indented = set(), set()
     snapshot, rows, row_starts = [], [Point(0, 0)], [0]
     cached, fold_map, viewport_width = None, {}, 1
@@ -243,6 +289,7 @@ def build_app(terminal, styles):
                 return NotImplemented
             index = offset(mouse_event.position)
             if mouse_event.event_type == MouseEventType.MOUSE_DOWN:
+                buffer.exit_selection()
                 start = selection['start'] if MouseModifier.SHIFT in mouse_event.modifiers else None
                 selection['target'] = click_target(mouse_event)
                 selection.update(start=index if start is None else start, end=index, dragging=True, edge=0)
@@ -380,6 +427,7 @@ def build_app(terminal, styles):
             request['value'], request['error'] = value, error
             # Clear before waking the caller, including Buffer's working lines
             # and completions, so secret input cannot enter history afterwards.
+            pastes.clear()
             buffer.reset()
             terminal._changed()
             request['event'].set()
@@ -507,15 +555,19 @@ def build_app(terminal, styles):
                 copy_text(text, event.app.output)
             clear_selection()
             return
+        if handle_composer_selection_key(event, buffer, secret=secret(), pastes=pastes):
+            return
         clear_selection()
         if terminal._busy and terminal._cancel:
             task_menu.handle_key(buffer, event.key_sequence[-1].key == 'c-c')
+            pastes.prune(buffer.text)
         elif terminal._request and terminal._request['kind'] == 'read' and terminal.detailed and event.key_sequence[-1].key == 'escape':
             terminal.toggle_details()
         elif terminal._request and terminal._request['kind'] == 'read':
             if event.key_sequence[-1].key == 'c-c' and not buffer.text:
                 finish(error=EOFError())
             else:
+                pastes.clear()
                 buffer.reset()
                 terminal._changed()
         elif terminal._request:
@@ -586,6 +638,8 @@ def build_app(terminal, styles):
         if policy:
             policy.tick(terminal, app, buffer, finish)
         terminal.refresh_jobs()
+        if terminal._pending_queue.remaining() > 0:
+            app.invalidate()
         if rendered_seconds is not None or rendered_task_seconds is not None:
             step, task = _timing_state(terminal)
             if (step, task) != (rendered_seconds, rendered_task_seconds):
@@ -597,9 +651,9 @@ def build_app(terminal, styles):
         rendered_task_seconds = None
         if policy and policy.warning:
             return policy.warning
-        selected = selected_text()
-        if selected:
-            return f' 已选中 {len(selected)} 字符 · Ctrl+C 复制并取消选择 · Esc 取消选择 · PgUp/PgDn 跨页'
+        hint = selection_footer(selected_text(), buffer, secret=secret(), pastes=pastes)
+        if hint:
+            return hint
         if choosing():
             return ' ↑↓ 选择 · PgUp/PgDn 翻页 · 滚轮滚动 · Enter 确认 · Esc 取消'
         if terminal._stopping:
@@ -624,19 +678,9 @@ def build_app(terminal, styles):
         follow_hint = ' · Enter 追加指令' if following() else ''
         return f' {state}{queued}{follow_hint} · {cancel_hint(terminal, buffer)} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
-    root = FloatContainer(HSplit([
-        ConditionalContainer(Window(FormattedTextControl(lambda: terminal.header(app.output.get_size().columns)), height=Dimension(max=4),
-                                    dont_extend_height=True, wrap_lines=True),
-                             filter=Condition(lambda: terminal._header is not None)),
-        body,
-        ConditionalContainer(Window(FormattedTextControl(
-            lambda: terminal._safe((task_menu.request() or {}).get('label', ''))), height=1), filter=choosing),
-        ConditionalContainer(menu_window, filter=choosing),
-        ConditionalContainer(follow_frame(Frame(composer), activity, show_follow_control, last), filter=~choosing),
-        Window(FormattedTextControl(terminal.statistics), dont_extend_height=True,
-               wrap_lines=True, style='class:stats'),
-        Window(FormattedTextControl(footer), height=1, style='class:toolbar'),
-    ]), floats=[Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=9))])
+    root = _root_layout(terminal, body,
+        _composer_pane(terminal, composer, choosing, activity, show_follow_control, last, lambda: app.output.get_size().columns),
+        _menu_pane(terminal, task_menu, menu_window, choosing), footer, lambda: app.output.get_size().columns)
     app = UnifiedApplication(layout=Layout(root, focused_element=control), key_bindings=bindings,
                       full_screen=True, mouse_support=True, style=Style.from_dict(styles),
                       min_redraw_interval=0.03,
@@ -650,4 +694,5 @@ def build_app(terminal, styles):
     app.composer_window = composer
     app.menu_window = menu_window
     app.transcript_selection = selection
+    app.paste_store = pastes
     return app
