@@ -29,6 +29,7 @@ class ToolRecord:
     latest_result: dict | None = None
     compact_hidden: bool = False
     linked_poll: bool = False
+    poll_source: dict | None = None
     call_id: str | None = None
     preview_arguments: str = ""
     interrupted: bool = False
@@ -43,6 +44,12 @@ class ToolRecord:
     started_ms: int | None = None
     parallel: bool = False
     fold: object = None
+
+    def link_poll(self, jobs):
+        if self.name == "poll_command":
+            job_id = self.args.get("job_id")
+            original = jobs.get(job_id) if isinstance(job_id, str) else None
+            self.poll_source = original.args if original else None
 
     def timing(self, message):
         if type(message.get('started_ms')) is int:
@@ -256,9 +263,28 @@ def _action_heading(record, width, path):
     if name == "run_command":
         command = _short(args.get("command", ""), max(12, width - 24))
         return "Run", "", " " + command if command else ""
-    if name in {"poll_command", "cancel_command"}:
-        return ("Poll" if name == "poll_command" else "Cancel", "", " " + _short(args.get("job_id", "")))
+    if name == "poll_command":
+        return _poll_heading(record, width)
+    if name == "cancel_command":
+        return "Cancel", "", " " + _short(args.get("job_id", ""))
     return _short(name), "", ""
+
+
+def _poll_heading(record, width):
+    source = record.poll_source or {}
+    target = source.get("command") or record.args.get("job_id", "")
+    args = record.args
+    if (record.call_id or "").startswith("runtime_"):
+        label = "自动收集任务结果"
+    elif args.get("output_mode") is not None or args.get("offset") is not None or args.get("wait_for_completion") is False:
+        label = "查看任务输出"
+    elif args.get("wait_ms") == 0 or (record.result or {}).get("complete"):
+        label = "检查已有任务"
+    else:
+        label = "等待已有任务"
+    cwd = source.get("cwd")
+    directory = f" · {_short(cwd, 24)}" if cwd and cwd != "." else ""
+    return label, "", " " + _short(target, max(12, width - 38 - len(directory))) + directory
 
 
 def _limitations(result, name=""):
@@ -352,8 +378,9 @@ def _search_details(name, args, result):
 
 def _details(record, result):
     name, args = record.name, record.args
-    if name == "run_command" and isinstance(args.get("command"), str) and args["command"]:
-        yield from _block("命令", args["command"])
+    command = (record.poll_source or args).get("command")
+    if name in {"run_command", "poll_command"} and isinstance(command, str) and command:
+        yield from _block("命令", command)
     if name in {"search_text", "find_files"}:
         yield from _search_details(name, args, result)
     if name in {"read_file", "search_text", "find_files", "list_directory", "list_symbols"}:
@@ -450,7 +477,7 @@ def _execution_info(record, result, running, detailed, state):
 
 
 def _directory(record, result, detailed):
-    cwd = str(result.get("cwd", record.args.get("cwd", ".")))
+    cwd = str(result.get("cwd", (record.poll_source or record.args).get("cwd", ".")))
     command = record.name in {"run_command", "poll_command", "cancel_command"}
     if not detailed and command and record.args.get("cwd") not in (None, "", "."):
         return [("class:tool.muted", f" · {_short(record.args['cwd'], 32)}")]

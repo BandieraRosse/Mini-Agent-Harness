@@ -7,6 +7,7 @@ import uuid
 
 from . import images
 from .activity import phase
+from .composer import append_followups
 from .edit_recovery import EditRecovery
 from .change_tracker import ChangeTracker
 from .sessions import now
@@ -407,6 +408,7 @@ class Agent:
                 manager.turn_wait_ms = None
                 manager.wait_for_tasks = False
                 manager.followup_pending = None
+                manager.followup_interrupted_wait = False
             total_elapsed = self._flush_turn_elapsed()
             if hasattr(self.ui, "set_task_timer"):
                 self.ui.set_task_timer(total_elapsed, running=False)
@@ -454,13 +456,8 @@ class Agent:
         self.session.append({"role": "user", "content": prompt, **({"images": refs} if refs else {})})
 
     def _append_pending_inputs(self):
-        take = getattr(type(self.ui), 'take_ready_pending_inputs', None) or getattr(self.ui, 'take_pending_inputs', None)
-        pending = self.ui.take_ready_pending_inputs() if take is getattr(type(self.ui), 'take_ready_pending_inputs', None) and take else (take() if take else [])
-        if self.session.data.get('active_turn', {}).get('jobs'):
-            pending = [prompt for prompt in pending if prompt.strip() != '继续']
-        for prompt in pending:
-            self._append_user(prompt)
-        return bool(pending)
+        jobs = self.session.data.get('active_turn', {}).get('jobs')
+        return append_followups(self.ui, self._append_user, jobs, getattr(self.tools, 'process_manager', None))
 
     def _prepare_request(self, managed_wait, wait_before_request, resuming):
         self.ui.check_cancelled()

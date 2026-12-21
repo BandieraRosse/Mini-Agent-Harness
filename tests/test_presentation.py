@@ -61,6 +61,12 @@ class PresentationTests(unittest.TestCase):
             self.assertIn("Run python test.py", text)
             self.assertNotIn("hidden", text)
 
+    def test_poll_distinguishes_log_views_and_immediate_checks(self):
+        for options, label in [({"offset": 0}, "查看任务输出"), ({"output_mode": "tail"}, "查看任务输出"),
+                               ({"wait_ms": 0}, "检查已有任务"), ({}, "等待已有任务")]:
+            record = ToolRecord("poll_command", {"job_id": "abc", **options}, poll_source={"command": "make"})
+            self.assertIn(label + " make", rendered(record))
+
     def test_command_summary_shows_runtime_limit_and_remaining_while_running(self):
         result = {"ok": True, "status": "running", "timeout": 600, "remaining": 580.5}
         text = rendered(ToolRecord("poll_command", {"job_id": "job1"}, result))

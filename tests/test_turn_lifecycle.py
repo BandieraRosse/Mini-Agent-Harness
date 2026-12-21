@@ -455,6 +455,7 @@ class TurnLifecycleTests(StorageCase):
         self.assertEqual(tool['tool_call_id'], 'poll')
         self.assertFalse(json.loads(tool['content'])['complete'])
         self.assertEqual(followup['content'], 'stop that test')
+        self.ui.notice.assert_any_call('追加输入已加入本轮，已停止等待，未取消后台任务。')
 
     def test_noninteractive_waits_for_job_and_observes_timeout(self):
         command = python_command('import time; time.sleep(10)')

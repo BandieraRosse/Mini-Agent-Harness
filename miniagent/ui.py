@@ -414,6 +414,7 @@ class Terminal(Transcript):
                 record.args = self.redact.value(parsed)
             record.preview_arguments = self._safe(safe_arguments)
             record.call_id = update.get("id")
+            record.link_poll(self._job_records)
             self._changed()
 
     def discard_tool_stream(self, *, keep_ids=(), interrupted=False):
@@ -449,6 +450,7 @@ class Terminal(Transcript):
                 self.current_tool.streaming = False
                 self.current_tool.preview_arguments = ""
             self.current_tool.call_id, self.current_tool.round_number = call_id, self.current_round
+            self.current_tool.link_poll(self._job_records)
         followup = name in {'poll_command', 'cancel_command'}
         job_id = arguments.get('job_id')
         linked = followup and isinstance(job_id, str) and job_id in self._job_records

@@ -9,6 +9,22 @@ from .input import grapheme_boundaries
 from .presentation import _clip
 
 
+def append_followups(ui, append, jobs, manager):
+    if hasattr(type(ui), 'take_ready_pending_inputs'):
+        pending = ui.take_ready_pending_inputs()
+    else:
+        pending = ui.take_pending_inputs() if hasattr(ui, 'take_pending_inputs') else []
+    if jobs:
+        pending = [prompt for prompt in pending if prompt.strip() != '继续']
+    for prompt in pending:
+        append(prompt)
+    if getattr(manager, 'followup_interrupted_wait', False) is True:
+        manager.followup_interrupted_wait = False
+        if pending:
+            ui.notice('追加输入已加入本轮，已停止等待，未取消后台任务。')
+    return bool(pending)
+
+
 def _display_width(char):
     try:
         from prompt_toolkit.utils import get_cwidth

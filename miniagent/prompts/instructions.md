@@ -45,7 +45,9 @@ investigate failures and fix those in scope. Check every requested outcome.
 
 Apply follow-ups to the active task unless paused, cancelled or redirected.
 Preserve earlier requirements that still apply. Answer mid-task questions
-briefly in commentary and resume.
+briefly in commentary and resume. Before resuming an interrupted wait,
+check whether new input changes the goal, priority or approach. Address
+changes first. If another long wait is necessary, briefly explain why.
 
 Use tools directly. During longer work, share meaningful findings, changes
 of approach or blockers in commentary, not routine narration. Unmarked text

@@ -199,6 +199,7 @@ class ProcessManager:
         self.turn_wait_ms: float | None = None
         self.wait_for_tasks = False
         self.followup_pending: Callable[[], bool] | None = None
+        self.followup_interrupted_wait = False
 
     def _safe(self, value: str) -> str:
         for secret in self.secrets:
@@ -237,13 +238,15 @@ class ProcessManager:
                 if scope is None or job.job_id in scope:
                     self._cancel(job)
                 raise KeyboardInterrupt()
-            if followup is not None and followup():
-                return
+            pending = followup is not None and followup()
             with job.changed:
                 if job.done.is_set() or (offset is not None and job.total_bytes > offset):
                     return
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    return
+                if pending:
+                    self.followup_interrupted_wait = True
                     return
                 # Output and completion signal the condition. Cancellation
                 # and queued input are checked at bounded intervals.

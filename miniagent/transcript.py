@@ -182,6 +182,7 @@ class Transcript:
             args = tool_arguments(function['arguments'])
             record = ToolRecord(function['name'], self.redact.value(args), group=self._group,
                                 call_id=call['id'], round_number=(counts or {}).get('round'))
+            record.link_poll(self._job_records)
             records[call['id']] = record
             self.events.append(record)
 

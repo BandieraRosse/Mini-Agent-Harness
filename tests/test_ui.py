@@ -139,18 +139,36 @@ class UITests(unittest.TestCase):
             terminal.usage({'input_tokens': 5007, 'output_tokens': 33})
         compact = ''.join(text for _, text in terminal.fragments())
         for text in (output.getvalue(), compact):
-            self.assertEqual(text.count('Poll job'), 2)
+            self.assertEqual(text.count('已有任务 command'), 2)
+            self.assertNotIn('已有任务 job', text)
             self.assertEqual(text.count('last'), 1)
             self.assertEqual(text.count('本次请求用量'), 2)
-            self.assertLess(text.index('输入 4,651'), text.index('Poll job · 执行中'))
-            self.assertLess(text.index('Poll job · 完成 · exit 0'), text.index('输入 5,007'))
+            self.assertLess(text.index('输入 4,651'), text.index('等待已有任务 command · 执行中'))
+            self.assertLess(text.index('检查已有任务 command · 完成 · exit 0'), text.index('输入 5,007'))
         self.assertIn('Run command · 完成 · exit 0', compact)
-        self.assertNotIn('last', compact.split('Poll job', 1)[1])
+        self.assertNotIn('last', compact.split('已有任务 command', 1)[1])
         self.assertEqual(terminal.events[0].result, initial)
         terminal.toggle_details()
         detailed = ''.join(text for _, text in terminal.fragments())
-        self.assertEqual(detailed.count('Poll job'), 2)
+        self.assertEqual(detailed.count('已有任务 command'), 2)
         self.assertIn('first', detailed)
+
+    def test_restored_automatic_poll_uses_original_command_and_directory(self):
+        terminal = Terminal(Redactor(), plain=True)
+        messages = []
+        for key, name, args, done in [
+            ('run', 'run_command', {'command': 'make test', 'cwd': 'src'}, False),
+            ('runtime_1', 'poll_command', {'job_id': 'ab1234'}, True),
+        ]:
+            function = {'name': name, 'arguments': json.dumps(args)}
+            messages.append({'role': 'assistant', 'tool_calls': [{'id': key, 'function': function}]})
+            result = {'job_id': 'ab1234', 'ok': True, 'complete': done, 'exit_code': 0 if done else None}
+            messages.append({'role': 'tool', 'tool_call_id': key, 'content': json.dumps(result)})
+        terminal.restore(messages)
+        text = ''.join(text for _, text in terminal.fragments())
+        self.assertIn('自动收集任务结果 make test · src · 完成 · exit 0', text)
+        self.assertNotIn('任务结果 ab1234', text)
+        self.assertEqual(terminal.events[-1].args, {'job_id': 'ab1234'})
 
     def test_work_summary_shows_duration_and_local_end_timestamp(self):
         terminal = Terminal(Redactor(), plain=True)
