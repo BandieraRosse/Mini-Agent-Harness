@@ -69,6 +69,25 @@ class CLITests(StorageCase):
             self.assertEqual(code, 0, output)
             self.assertEqual("## Planning" in requests[0][0]["content"], bool(flags))
 
+    def test_history_search_offered_only_after_compact_and_only_this_run(self):
+        code, output, _, _ = self.invoke(["--history-search", "-p", "start"], [completion()])
+        self.assertEqual(code, 0, output)
+        path, = (workspace_root(self.workspace) / "sessions").glob("*.json")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertNotIn("history_offered", data["turn_usage"]["0"])
+        data.update(context_start=len(data["messages"]), context_preview_until=len(data["messages"]),
+                    summary="Old observation")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        for flags in (["--history-search"], []):
+            code, output, requests, _ = self.invoke([*flags, "--resume", "-p", "next"], [completion()])
+            self.assertEqual(code, 0, output)
+            self.assertNotIn("history_offered", json.dumps(requests))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            turns = data["turn_usage"]
+            last = turns[max(turns, key=int)]
+            self.assertEqual(last["post_compact_requests"], 1)
+            self.assertEqual(last["history_offered"], int(bool(flags)))
+
     def test_one_shot_saves_redacted_conversation_and_displays_answer(self):
         code, output, requests, _ = self.invoke(["-p", "test-secret-key test"], [completion("finished test-secret-key")])
         self.assertEqual(code, 0)

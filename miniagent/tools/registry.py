@@ -22,6 +22,7 @@ from .shell import ShellTools
 from .web import WebTools
 from .corpus import CorpusTools, READ
 from .vision import VisionTools
+from .history import HistorySearch
 
 
 def _schema(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -162,12 +163,19 @@ SCHEMAS = [
              "max_output_bytes": OUTPUT_BUDGET}, ["job_id"]),
     _schema("cancel_command", "Cancel a known running job and its child processes.",
             {"job_id": _string("ID from run_command")}, ["job_id"]),
+    _schema("search_history",
+            "Find earlier calls by operation or argument before the last compact boundary. "
+            "Use read_history(id) for the archived result. Read files again for current state.",
+            {"query": _string("Literal text in the call description, e.g. orders.py"),
+             "tool_name": _string("Exact tool name"),
+             "before": {"type": "integer", "minimum": 1, "description": "Exclusive archive ID for the next page"},
+             "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, []),
 ]
 
 
-class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, VisionTools):
+class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, VisionTools, HistorySearch):
     update_plan_enabled = False
-    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "list_symbols", "read_tool_result", "read_history", "read_skill"} | READ)
+    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "list_symbols", "read_tool_result", "read_history", "search_history", "read_skill"} | READ)
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
         self.skills = skills
@@ -189,9 +197,12 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         self.session = None
         self.changes = ChangeTracker()
 
-    def _allowed(self, name):
+    def _allowed(self, name, *, after_compact=False):
         if not self.permitted(name):
             return False
+        if name == "search_history":
+            return self.history_search_enabled and self.permitted("read_history") and (
+                after_compact or bool(self.session and self.session.data["context_start"]))
         if name == "search_corpus":
             return True
         if name == "view_image":
@@ -223,7 +234,10 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
 
     @property
     def schemas(self):
-        return [item for item in SCHEMAS if self._allowed(item["function"]["name"])
+        return self.request_schemas()
+
+    def request_schemas(self, *, after_compact=False):
+        return [item for item in SCHEMAS if self._allowed(item["function"]["name"], after_compact=after_compact)
                 and (item["function"]["name"] != "read_skill" or self.skill_catalog())]
 
     def _selected_skills(self):

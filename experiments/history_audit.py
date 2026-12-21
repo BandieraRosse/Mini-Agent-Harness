@@ -8,6 +8,7 @@ import re
 from miniagent import storage
 from miniagent.budget import estimate_tokens, model_observation
 from miniagent.sessions import read_checkpoint
+from . import history_followup
 
 OBSERVE = {"read_file", "search_text", "run_command"}
 READ = {"read_history", "read_tool_result"}
@@ -91,7 +92,7 @@ def measure(data):
     return counts
 
 
-def scan(directories, seen):
+def scan(directories, seen, metric=measure):
     totals = Counter()
     for directory in directories:
         for path in storage.checked(directory).glob("*.json"):
@@ -102,7 +103,7 @@ def scan(directories, seen):
                 if data["id"] in seen:
                     totals["duplicates"] += 1
                     continue
-                counts = measure(data)
+                counts = metric(data)
                 seen.add(data["id"])
                 totals.update(counts)
             except (OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError, OverflowError):
@@ -113,12 +114,16 @@ def scan(directories, seen):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy", action="store_true", help="also inspect ~/.miniagent/sessions")
+    parser.add_argument("--followup", action="store_true", help="measure all recorded compact boundaries and subsequent use")
     args = parser.parse_args()
     seen = set()
     dirs = (storage.workspace_root(w["path"]) / "sessions" for w in storage.workspaces())
-    result = {"central": scan(dirs, seen)}
+    metric = history_followup.measure if args.followup else measure
+    result = {"central": scan(dirs, seen, metric)}
     if args.legacy:
-        result["legacy"] = scan([Path.home() / ".miniagent" / "sessions"], seen)
+        result["legacy"] = scan([Path.home() / ".miniagent" / "sessions"], seen, metric)
+    if args.followup:
+        result = {key: history_followup.report(value) for key, value in result.items()}
     print(json.dumps(result, sort_keys=True, indent=2))
 
 

@@ -199,6 +199,8 @@ Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profil
 
 `read_history` 按会话归档 ID（从 1 起）读取原始消息 JSON。offset 与 limit 是字符单位，默认每页 8000 字符，最大 24000；只读，不重放工具。
 
+实验分支可在启动时指定 `--history-search`。当前会话有压缩边界，且 Agent 允许 `search_history` 和 `read_history` 时，才可调用 `search_history(query="", tool_name="", before=None, limit=5)`。查询只匹配脱敏后的历史调用说明，忽略大小写。工具名精确匹配，省略查询可倒序浏览。每页 1–10 条，返回工具名、预览和结果消息编号。下一页传入 `before=next_before`，不含该编号。可并行只读，历史输出只反映当时的状态。详见[实验说明](compact-history-experiment.md)。
+
 ## 参数兼容
 
 当前工具的可选参数接收 `null` 时使用工具默认值。未知参数和必填参数仍按原规则校验，保留显式的 `false`、零、空数组和空字符串。仅完整补丁兼容空白 `patch_id`。结束标记必须单独占一行，尾随字符会返回实际行号、脱敏片段和预期标记，不会执行前半段。

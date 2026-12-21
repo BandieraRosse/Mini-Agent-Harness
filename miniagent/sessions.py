@@ -409,7 +409,7 @@ class Session:
         totals["received_bytes"] = totals.get("received_bytes", 0) + received
         self.data["usage"] = totals
 
-    def record_usage(self, usage, *, compact=False, manual=False):
+    def record_usage(self, usage, *, compact=False, manual=False, schemas=None):
         totals = self.data["usage"].copy()
         counts = usage_counts(usage)
         add_usage(totals, counts)
@@ -425,6 +425,10 @@ class Session:
         row["requests"] = row.get("requests", 0) + 1
         if compact:
             row["compactions"] = row.get("compactions", 0) + 1
+        elif self.data["context_start"] and schemas is not None:
+            offered = any(s.get("function", {}).get("name") == "search_history" for s in schemas)
+            row["post_compact_requests"] = row.get("post_compact_requests", 0) + 1
+            row["history_offered"] = row.get("history_offered", 0) + int(offered)
         add_usage(row, counts)
 
     def active_refs(self):

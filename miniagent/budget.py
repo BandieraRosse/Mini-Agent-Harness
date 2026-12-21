@@ -143,6 +143,23 @@ def request_size(messages, schemas, config, *, chars=False):
     return len(json.dumps(normalized, ensure_ascii=False)) if chars else estimate_tokens(normalized)
 
 
+def context_size(agent, messages, *, tokens=False, after_compact=False):
+    """Include tools that become available as soon as the checkpoint commits."""
+    from . import images
+
+    tools = agent.tools
+    if after_compact and getattr(tools, "history_search_enabled", False) is True:
+        schemas = tools.request_schemas(after_compact=True)
+    else:
+        schemas = tools.schemas
+    config = agent.client.config
+    media = images.reserve(agent.session)
+    size = request_size(messages, schemas, config, chars=not tokens and agent.context_chars is not None)
+    if agent.context_chars is None and not media:
+        size = agent.calibration.adjust(size, messages, config, schemas)
+    return size + media
+
+
 def _edit_diagnostics(result, value, limit):
     for key in ("path", "hunk", "offending_line", "expected", "actual", "diagnostics_truncated"):
         if key in value:

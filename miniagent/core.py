@@ -21,7 +21,7 @@ from .config import DEFAULT_OUTPUT_TOKENS
 from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute
 from .messages import unapplied_marker
 from .reply import ReplyDisplay, discard_reply, validate_reply
-from .budget import CONTEXT_TOKENS, PromptCalibration, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
+from .budget import CONTEXT_TOKENS, PromptCalibration, context_size, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
 from .prompts import active_instructions, instruction
 
 
@@ -71,11 +71,8 @@ class Agent:
     def tool_statistics(self):
         return tool_statistics(self.session.messages)
 
-    def _request_size(self, messages, *, tokens=False):
-        size = request_size(messages, self.tools.schemas, self.client.config, chars=not tokens and self.context_chars is not None)
-        if self.context_chars is None and not images.reserve(self.session):
-            size = self.calibration.adjust(size, messages, self.client.config, self.tools.schemas)
-        return size + images.reserve(self.session)
+    def _request_size(self, messages, *, tokens=False, after_compact=False):
+        return context_size(self, messages, tokens=tokens, after_compact=after_compact)
 
     def _preview_count(self, until, start):
         return max(0, until - start) + bool(self.session.data["summary"])
@@ -226,7 +223,7 @@ class Agent:
                 messages.insert(0, failure_message())
             if summary:
                 messages.insert(0, session.memory_message(summary))
-            return self._request_size(self.request_messages(messages, fit=False))
+            return self._request_size(self.request_messages(messages, fit=False), after_compact=bool(raw))
 
         view, sources = rebuild(raw, refs, keep, users, failed, b,
                                 lambda v: size(v) <= min(b.target, self.input_budget), discarded)
@@ -284,7 +281,7 @@ class Agent:
             summary = legacy_summary(self, start, cut, instructions, force)
         retained = [self.session.memory_message(summary), *history[cut:]]
         until = max(cut, old_until)
-        if self._request_size(self.request_messages(retained, preview_count=1 + until - cut)) > self.input_budget:
+        if self._request_size(self.request_messages(retained, preview_count=1 + until - cut), after_compact=True) > self.input_budget:
             raise ValueError("Recent input still exceeds context budget; original history preserved.")
         self._save_context(summary=summary, context_start=cut, context_preview_until=until)
         return True
@@ -500,8 +497,9 @@ class Agent:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
         request = images.attach_tool_images(request, self.session, self.client.config, self.vision)
-        response = self.client.complete(request, self.tools.schemas, **callbacks)
-        self.session.record_usage(response.get("usage"))
+        schemas = self.tools.schemas
+        response = self.client.complete(request, schemas, **callbacks)
+        self.session.record_usage(response.get("usage"), schemas=schemas)
         self.ui.check_cancelled()
         message, calls, final, ids = validate_reply(response["choices"][0], self.session.messages)
         self.session.data.pop("last_failure", None)
@@ -512,7 +510,7 @@ class Agent:
         self.session.data["status"] = "running"
         if request is messages:
             reply = next(model_history([message]))
-            self.calibration.observe(messages, self.tools.schemas, self.client.config, response.get("usage"), reply)
+            self.calibration.observe(messages, schemas, self.client.config, response.get("usage"), reply)
             self.session.data["context_measurement"] = self.calibration.measurement
         self._record_reply(message, response, display, blockers, number)
         return message, calls, final, blockers, response.get("usage") or {}

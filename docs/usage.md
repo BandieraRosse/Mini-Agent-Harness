@@ -77,7 +77,12 @@ miniagent --no-save --plain
 
 # 仅本次启用任务计划工具（默认关闭）
 miniagent --update-plan
+
+# 实验分支可在本次压缩后查找历史工具结果，默认关闭
+miniagent --history-search
 ```
+
+历史搜索按运行启用，使用 `--resume` 恢复时也需要显式指定。查询范围和本地统计见[压缩后历史回读实验](compact-history-experiment.md)。
 
 `--base-url` 可填服务根路径、API 前缀或完整接口路径。`openai` 来源的根地址自动补 `/v1`。在 `auto` 模式下，官方 DeepSeek、OpenAI 和内置中转 8443 默认使用 Responses。8445 和其他自定义网关默认使用 Chat Completions。完整路径 `/responses` 或 `/chat/completions` 锁定对应协议。两个同前缀接口共用密钥。仅允许 HTTPS，本机 loopback 可用 HTTP。
 
