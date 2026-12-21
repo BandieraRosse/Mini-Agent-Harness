@@ -6,8 +6,10 @@ import tempfile
 from unittest.mock import patch
 
 from experiments.history_audit import measure, scan
-from experiments.history_benchmark import LimitedClient, Script, freeze, run, trial
+from experiments.history_benchmark import LimitedClient, Script, freeze, run, trial, usage
 from experiments.history_cases import Project, call
+from experiments.history_live import blind, run_project
+from experiments.history_report import summarize
 from experiments.history_score import grade, metrics
 from miniagent.api import APIError
 from miniagent.config import Config
@@ -55,6 +57,51 @@ class HistoryAuditTests(StorageCase):
 
 
 class MatrixTests(StorageCase):
+    def test_fixed_index_size_and_no_body_leak(self):
+        p = Project(0)
+        p.extend_archive()
+        empty, last, all_items = [blind(p, n)[False]["summary"] for n in (0, 10, 50)]
+        self.assertNotIn(p.file, empty)
+        self.assertNotIn(p.file, last)
+        self.assertIn(f"#{p.ids[p.file]} read_file {p.file}", all_items)
+        self.assertEqual((last.count("\n#"), all_items.count("\n#")), (10, 50))
+        self.assertFalse(any(value in all_items for value in p.old.values()))
+
+    def test_two_compactions_and_batch_keep_original_ids(self):
+        project = Project(0)
+        for scenario, count in (("handoff", 2), ("batch", 1)):
+            if scenario == "batch":
+                project.batch()
+            snapshot, info = freeze(project, Script(project, True), True, None, scenario=scenario)
+            self.assertFalse(info["failed"])
+            self.assertEqual(len(snapshot["compact_reports"]), count)
+            for case in project.cases():
+                if case.historical:
+                    self.assertIn(case.answer, snapshot["messages"][case.result_id-1]["content"])
+
+    def test_paired_reporting_does_not_count_missing_or_duplicate_rows(self):
+        project, rows = Project(0), []
+        with patch("experiments.history_live.LimitedClient", side_effect=lambda *_: Script(project, False)):
+            self.assertTrue(run_project(project, "fixture", ["G0", "G2"], 2, rows.append, "blind"))
+        for row in rows:
+            row.update(model="fixture", scenario="blind")
+        rows[0]["correct"] = None
+        result = summarize(rows)
+        block = result["experiments"]["fixture/blind"]
+        self.assertEqual(result["usage"]["prompt_missing"], 12)
+        self.assertEqual(block["versus_base"]["G2"]["n"], 5)
+        self.assertEqual(block["versus_base"]["G2"]["cached"]["n"], 0)
+        with self.assertRaises(ValueError):
+            summarize(rows + [rows[0]])
+
+    def test_cache_is_part_of_input_and_reasoning_part_of_output(self):
+        with trial(Script(Project(0), False), Project(0), "G0") as agent:
+            agent.session.data["usage"] = dict(prompt=1000, cached=800, completion=500, reasoning=200)
+            row = usage(agent, 0, 0, [1, 2, 4])
+            self.assertAlmostEqual(row["cost"], .0032)
+            agent.session.data["usage"]["cached_missing"] = True
+            self.assertIsNone(usage(agent, 0, 0, [1, 2, 4])["cost"])
+
     def test_offline_matrix_and_pairs(self):
         with patch("miniagent.api.ChatClient._send", side_effect=AssertionError):
             result = run()

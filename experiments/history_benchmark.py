@@ -11,6 +11,7 @@ from time import monotonic
 
 from miniagent.api import APIError, ChatClient
 from miniagent.budget import request_size
+from miniagent.compaction import Budgets
 from miniagent.config import Config, Preferences, load_saved_api_key
 from miniagent.core import Agent
 from miniagent.prompts import instruction
@@ -24,20 +25,27 @@ from .history_score import grade, metrics
 class LimitedClient(ChatClient):
     """Count physical model sends, including protocol fallbacks. Transport retries are off."""
 
-    def __init__(self, limit):
-        config = replace(Preferences().config(), max_retries=0, max_tokens=2048)
+    def __init__(self, limit, model=None):
+        prefs = Preferences()
+        base = prefs.config(provider="openai", model=model) if model else prefs.config()
+        config = replace(base, max_retries=0, max_tokens=2048)
         key = load_saved_api_key(config, Path.cwd(), import_legacy=False)
         if not key:
             raise ValueError("No saved API key")
         super().__init__(config, key)
         self.limit = limit
         self.sent = 0
+        self.errors = []
 
     def _send(self, *args, **kwargs):
         if self.sent >= self.limit:
             raise APIError("Request cap reached")
         self.sent += 1
-        return super()._send(*args, **kwargs)
+        try:
+            return super()._send(*args, **kwargs)
+        except APIError as exc:
+            self.errors.append(exc.status)
+            raise
 
 
 class Script:
@@ -98,20 +106,27 @@ def trial(client, project, group):
 
 def usage(agent, start, sent, rates):
     data = agent.session.data.get("usage", {})
-    row = {k: None if data.get(k + "_missing") else data.get(k) for k in ("prompt", "cached", "completion")}
+    row = {k: None if data.get(k + "_missing") else data.get(k)
+           for k in ("prompt", "cached", "completion", "reasoning")}
     cost = None
-    if rates and None not in row.values():
+    if rates and all(row[k] is not None for k in ("prompt", "cached", "completion")):
         hit, full, output = rates
         cost = ((row["prompt"]-row["cached"])*full + row["cached"]*hit + row["completion"]*output) / 1e6
-    return dict(row, cost=cost, seconds=round(monotonic()-start, 4), requests=agent.client.sent-sent)
+    return dict(row, cost=cost, seconds=round(monotonic()-start, 4), requests=agent.client.sent-sent,
+                http_errors=list(getattr(agent.client, "errors", [])))
 
 
-def freeze(project, client, enriched, rates):
+def freeze(project, client, enriched, rates, *, scenario="short"):
     with trial(client, project, "G0") as agent:
+        if scenario == "batch":
+            agent.compaction_budgets = Budgets()
         agent.session.messages.extend(deepcopy(project.history))
         start, sent = monotonic(), client.sent
         agent.compact(True, instructions=GUIDE if enriched else "")
         data = agent.session.data
+        if scenario == "handoff" and not data["context_failure"]:
+            agent.session.messages.extend(project.interlude())
+            agent.compact(True, instructions=GUIDE if enriched else "")
         info = usage(agent, start, sent, rates)
         info["failed"] = bool(data["context_failure"])
         data["usage"] = {}

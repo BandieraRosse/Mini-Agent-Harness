@@ -71,6 +71,43 @@ class Project:
         ])
         self.ids[item] = len(self.history)
 
+    def extend_archive(self):
+        """Put the original ten outcomes behind forty newer, unrelated calls."""
+        finished = self.history.pop()
+        rng = random.Random(491 + PROJECTS.index(self.name))
+        for i in range(40):
+            item = (f"lib/module_{i}.py" if i % 2 == 0 else f"check module_{i}")
+            self.old[item] = f"V{rng.getrandbits(40):010X}"
+            self.now[item] = f"V{rng.getrandbits(40):010X}"
+            self.record(item)
+        self.history.append(finished)
+
+    def batch(self):
+        """Longer single task with a batch-level goal and incidental observations."""
+        self.extend_archive()
+        self.history[0]["content"] = "跑一轮全项目巡检，已授权演练。汇总各模块的测试、构建和发布是否完成。"
+        for pos, msg in enumerate(self.history):
+            if msg["role"] != "tool":
+                continue
+            result = json.loads(msg["content"])
+            key = "content" if "content" in result else "output"
+            lines = [f"component_{pos}/unit_{n} checked successfully" for n in range(20)]
+            result[key] = "\n".join([*lines[:10], result[key], *lines[10:]])
+            msg["content"] = json.dumps(result)
+
+    def interlude(self):
+        """A second completed task. No first-task values occur in this segment."""
+        yield dict(role="user", content="切换到文档站。检查四种语言的构建日志，记录每种语言的最新构建标识。")
+        for i, locale in enumerate(("en", "fr", "de", "es")):
+            key = f"docs_{i}"
+            name, args = operation(f"build docs-{locale}")
+            yield dict(role="assistant", content=None, tool_calls=[call(key, name, args)])
+            lines = [f"{locale}/chapter_{n}.html rendered successfully" for n in range(50)]
+            value = f"DOC-{locale}-20{i}"
+            result = dict(ok=True, complete=True, exit_code=0, output="\n".join([*lines, value]))
+            yield dict(role="tool", tool_call_id=key, content=json.dumps(result))
+        yield dict(role="assistant", content="文档站已全部构建。en、fr、de、es 的标识依次是 DOC-en-200、DOC-fr-201、DOC-de-202、DOC-es-203。")
+
     def cases(self):
         queries = [
             (self.file, "修改前首次读取 {} 时，RULE 的值是什么？"),

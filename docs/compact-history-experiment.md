@@ -2,6 +2,8 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 入口](../AGENTS.md) · [压缩机制](architecture.md#压缩) · [实验实现](../experiments/compact_history.py)
 
+已完成的 Gemini 与 GPT 模型对照、缓存用量和复现矩阵见[压缩后历史回读实测](compact-history-results.md)。以下为基础协议，扩展场景和独立计费入口在实测文档中列出。
+
 ## 决策问题
 
 主线基准为 `0be4320`，实验原型为 `4837f9e`。已有 `read_history` 和 `read_tool_result` 能精确回读。要检验的是，摘要没有留下编号时，额外一次索引查询能否帮助模型找回过去的观察，并减少不必要的重复执行。日常 CLI 沿用原工具集。实验入口独立运行，默认离线。

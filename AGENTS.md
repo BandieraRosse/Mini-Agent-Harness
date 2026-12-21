@@ -14,6 +14,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 
 | 任务 | 先读文档 | 主要代码 |
 | --- | --- | --- |
+| 历史回读的真实模型结果 | [实测与复算](docs/compact-history-results.md) | `experiments/history_live.py`、`experiments/history_report.py` |
 | 压缩后历史回读实验 | [会话审计与对照实验](docs/compact-history-experiment.md) | `experiments/compact_history.py`、`experiments/history_audit.py`、`experiments/history_benchmark.py`、`tests/test_history_benchmark.py` |
 | 终端需求澄清、实验依据和权限边界 | [需求澄清](docs/clarification.md) | `miniagent/clarification.py`、`miniagent/prompts/clarify.md`、`tests/test_clarification.py` |
 | 语料库、向量检索、Agent 和 Skill 管理 | [知识库与配置](docs/knowledge.md) | `miniagent/knowledge.py`、`documents.py`、`embedding.py`、`profiles.py`、`management.py`、`tools/corpus.py` |
