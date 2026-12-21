@@ -101,7 +101,7 @@ class SessionPicker:
                     return self.manager.actions(self.rows[selected], back=True)
                 except MenuBack:
                     continue
-            if result != self.manager.session.data["id"]:
+            if result != self.manager.session.data["id"] or self.manager.session.viewer:
                 self.manager.app.load(result)
             return
 

@@ -1,0 +1,76 @@
+"""Checkpoint and append-only journal readers for shared session snapshots."""
+import json
+
+JOURNAL_FIELDS = ("provider", "model", "updated_at", "last_message_at", "last_user_input_at",
+                  "summary", "context_start", "status", "active_turn", "paused_turns", "usage", "context_measurement")
+
+
+def journal_path(path):
+    journal = path.with_suffix('.jsonl')
+    if journal.is_symlink():
+        raise ValueError('Session journal must not be a symlink')
+    return journal
+
+
+def signature(path):
+    def stamp(file):
+        try:
+            info = file.stat()
+            return info.st_ino, info.st_mtime_ns, info.st_size
+        except FileNotFoundError:
+            return None
+    return stamp(path), stamp(journal_path(path))
+
+
+def _merge_usage(data, event):
+    if 'turn_usage' in event:
+        row = event['turn_usage']
+        if not isinstance(row, dict) or not isinstance(data.setdefault('turn_usage', {}), dict):
+            raise ValueError('Invalid session journal usage')
+        data['turn_usage'].update(row)
+    if 'message_usage' in event:
+        rows = data.setdefault("message_usage", {})
+        if not isinstance(rows, dict):
+            raise ValueError("Invalid message usage")
+        rows[str(len(data["messages"]))] = event["message_usage"]
+
+
+def read_checkpoint(path):
+    if path.is_symlink() or path.stat().st_size > 32_000_000:
+        raise ValueError('Unsafe or oversized session file')
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or not isinstance(data.get('messages'), list):
+        raise ValueError('Invalid session checkpoint')
+    return read_journal(path, data)
+
+
+def read_journal(path, data):
+    checkpoint = data.get('_journal_seq', 0)
+    if type(checkpoint) is not int or checkpoint < 0:
+        raise ValueError('Invalid journal checkpoint sequence')
+    journal = journal_path(path)
+    if not journal.exists():
+        return data
+    if journal.stat().st_size > 32_000_000:
+        raise ValueError('Oversized session journal')
+    last = checkpoint
+    for line in journal.read_bytes().splitlines(keepends=True):
+        if not line.endswith(b'\n'):
+            break  # A crash may leave one incomplete final append, including UTF-8.
+        event = json.loads(line)
+        if not isinstance(event, dict) or type(event.get('seq')) is not int:
+            raise ValueError('Invalid session journal event')
+        sequence = event['seq']
+        if sequence <= checkpoint:
+            continue  # Snapshot committed, but old journal cleanup was interrupted.
+        if sequence != last + 1 or not isinstance(event.get('state'), dict) or not isinstance(event.get('message'), dict):
+            raise ValueError('Invalid or out-of-order session journal')
+        if set(event['state']).difference(JOURNAL_FIELDS):
+            raise ValueError('Invalid session journal state')
+        data.update(event['state'])
+        _merge_usage(data, event)
+        data['messages'].append(event['message'])
+        last = sequence
+    if last != checkpoint:
+        data['_journal_seq'] = last
+    return data

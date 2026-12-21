@@ -15,13 +15,12 @@ from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .lifecycle import log_event
 from .security import Redactor
+from .session_journal import JOURNAL_FIELDS, journal_path, read_checkpoint, read_journal, signature
 from .storage import checked, workspace_root
 from .tool_errors import tool_failure
 
 
 COMPACT_LOG = Path("logs/compact.log")
-JOURNAL_FIELDS = ("provider", "model", "updated_at", "last_message_at", "last_user_input_at",
-                  "summary", "context_start", "status", "active_turn", "paused_turns", "usage", "context_measurement")
 
 
 def _conversation_text(messages):
@@ -62,67 +61,6 @@ def _activity_time(row):
         return datetime.fromisoformat(row["updated_at"].replace("Z", "+00:00")).timestamp()
     except (ValueError, OverflowError, OSError):
         return float("-inf")
-
-
-def journal_path(path):
-    journal = path.with_suffix('.jsonl')
-    if journal.is_symlink():
-        raise ValueError('Session journal must not be a symlink')
-    return journal
-
-
-def _merge_usage(data, event):
-    if 'turn_usage' in event:
-        row = event['turn_usage']
-        if not isinstance(row, dict) or not isinstance(data.setdefault('turn_usage', {}), dict):
-            raise ValueError('Invalid session journal usage')
-        data['turn_usage'].update(row)
-    if 'message_usage' in event:
-        rows = data.setdefault("message_usage", {})
-        if not isinstance(rows, dict):
-            raise ValueError("Invalid message usage")
-        rows[str(len(data["messages"]))] = event["message_usage"]
-
-
-def read_checkpoint(path):
-    if path.is_symlink() or path.stat().st_size > 32_000_000:
-        raise ValueError('Unsafe or oversized session file')
-    data = json.loads(path.read_text(encoding='utf-8'))
-    if not isinstance(data, dict) or not isinstance(data.get('messages'), list):
-        raise ValueError('Invalid session checkpoint')
-    return read_journal(path, data)
-
-
-def read_journal(path, data):
-    checkpoint = data.get('_journal_seq', 0)
-    if type(checkpoint) is not int or checkpoint < 0:
-        raise ValueError('Invalid journal checkpoint sequence')
-    journal = journal_path(path)
-    if not journal.exists():
-        return data
-    if journal.stat().st_size > 32_000_000:
-        raise ValueError('Oversized session journal')
-    last = checkpoint
-    for line in journal.read_bytes().splitlines(keepends=True):
-        if not line.endswith(b'\n'):
-            break  # A crash may leave one incomplete final append, including UTF-8.
-        event = json.loads(line)
-        if not isinstance(event, dict) or type(event.get('seq')) is not int:
-            raise ValueError('Invalid session journal event')
-        sequence = event['seq']
-        if sequence <= checkpoint:
-            continue  # Snapshot committed, but old journal cleanup was interrupted.
-        if sequence != last + 1 or not isinstance(event.get('state'), dict) or not isinstance(event.get('message'), dict):
-            raise ValueError('Invalid or out-of-order session journal')
-        if set(event['state']).difference(JOURNAL_FIELDS):
-            raise ValueError('Invalid session journal state')
-        data.update(event['state'])
-        _merge_usage(data, event)
-        data['messages'].append(event['message'])
-        last = sequence
-    if last != checkpoint:
-        data['_journal_seq'] = last
-    return data
 
 
 def _validate_message_usage(rows, messages):
@@ -248,6 +186,8 @@ class Session:
         self.redact = redact or Redactor()
         self._pending_appends = 0
         self._writer = None
+        self.shared = False
+        self.follow_busy = False
         self._closed = False
         self.viewer = False
         self.on_message = None
@@ -273,15 +213,40 @@ class Session:
 
     def close(self):
         self._closed = True
+        self._unlock()
+
+    def _unlock(self):
         if self._writer is not None:
             self._writer.close()
             self._writer = None
+
+    def share(self):
+        self.flush()
+        stamp = signature(self.path)
+        self.shared = True
+        self._unlock()
+        return stamp
+
+    def reclaim(self, stamp):
+        """Reuse the in-memory snapshot only if still current under the lock."""
+        try:
+            writer = acquire_lock(self.workspace, f"session-{self.data['id']}.lock")
+        except LockBusyError:
+            return False
+        try:
+            if signature(self.path) != stamp:
+                return False
+            self._writer, self.shared = writer, False
+            return True
+        finally:
+            if self._writer is not writer:
+                writer.close()
 
     def _acquire_writer(self, identifier):
         try:
             return acquire_lock(self.workspace, f"session-{identifier}.lock")
         except LockBusyError as exc:
-            raise ValueError(f"会话 {identifier} 已在使用中。请用 /sessions 查看其他会话，或关闭原会话后恢复。") from exc
+            raise ValueError(f"会话 {identifier} 已在使用中。请等待当前任务结束，或用 /takeover 停止后台任务并接管。") from exc
 
     def require_control(self):
         if self.viewer:
@@ -289,6 +254,8 @@ class Session:
 
     def _ensure_writer(self):
         self.require_control()
+        if self.shared:
+            raise ValueError("会话尚未同步，请重新提交。")
         if self._closed:
             raise ValueError("Session is closed")
         if self.enabled and self._writer is None:
@@ -544,10 +511,23 @@ class Session:
         return identifier
 
     def _should_checkpoint(self):
-        return journal_path(self.path).exists() or self.data.get("status") == "interrupted"
+        return journal_path(self.path).exists() or self.data.get("status") == "interrupted" and (
+            read_checkpoint(self.path) != self.data)
 
     def _needs_lock(self, identifier):
         return self._writer is None or self.data["id"] != identifier
+
+    def _load_writer(self, pending, identifier, view, follow_busy):
+        if view or not self.enabled:
+            return None, view
+        if not self._needs_lock(identifier):
+            return self._writer, False
+        try:
+            return pending.enter_context(self._acquire_writer(identifier)), False
+        except ValueError as error:
+            if not follow_busy or not isinstance(error.__cause__, LockBusyError):
+                raise
+            return None, True
 
     def load(self, identifier, *, save_current=False, view=False, follow_busy=False):
         if self._closed:
@@ -555,28 +535,24 @@ class Session:
         identifier = self._resolve_id(identifier)
         if save_current:
             self.flush()
+        explicit_view = view
         with ExitStack() as pending:
-            writer = None if view else self._writer
-            if self.enabled and not view and self._needs_lock(identifier):
-                try:
-                    writer = pending.enter_context(self._acquire_writer(identifier))
-                except ValueError as error:
-                    if not follow_busy or not isinstance(error.__cause__, LockBusyError):
-                        raise
-                    view, writer = True, None
+            writer, view = self._load_writer(pending, identifier, view, follow_busy)
             data = self._read_session(identifier, live=view)
-            previous = self.data, self._writer, self.viewer, self._pending_appends, self.dirty
+            previous = self.data, self._writer, self.viewer, self._pending_appends, self.dirty, self.shared
             self.data, self._writer, self.viewer = data, writer, view
+            self.shared = False
             self._pending_appends, self.dirty = 0, False
             try:
                 if writer and self._should_checkpoint():
                     self.save(preserve_time=True)
             except BaseException:
-                self.data, self._writer, self.viewer, self._pending_appends, self.dirty = previous
+                self.data, self._writer, self.viewer, self._pending_appends, self.dirty, self.shared = previous
                 raise
             pending.pop_all()
         if previous[1] is not None and writer is not previous[1]:
             previous[1].close()
+        self.follow_busy = view and not explicit_view
         return self
 
     def _read_session(self, identifier, *, live=False, incremental=False):

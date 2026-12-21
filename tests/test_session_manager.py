@@ -1,11 +1,12 @@
 """Exercise the controller, CLI and browser against isolated storage."""
 import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from miniagent import commands
+from miniagent import background, commands
 from miniagent.cli import parse_options
 from miniagent.lifecycle import Heartbeat, TerminalPolicy, log_event
 from miniagent.sessions import Session, read_checkpoint
@@ -82,6 +83,7 @@ class SessionManagementTests(StorageCase):
             request.thread.join(2)
             self.assertTrue(app.session.data["title"].endswith("…"))
             app.manager.sync()
+            app.manager.prepare_write()
             app.session.append(dict(role="user", content="另外一条消息"))
             app.load(app.session.data["id"])
             self.assertEqual(app.session.data["title"], "修复登录错误")
@@ -217,6 +219,73 @@ class SessionManagementTests(StorageCase):
         manager.next_poll = 0
         self.assertTrue(manager.sync())
         self.assertEqual(web.app.session.messages, self.owner.messages)
+
+    def test_idle_windows_alternate_writes_without_detach_or_stale_saves(self):
+        self.owner.append(dict(role="user", content="original"))
+        self.owner.close()
+        first, second = [self.browser("--resume", self.identifier) for _ in range(2)]
+        self.assertFalse(first.app.session.viewer)
+        self.assertFalse(second.app.session.viewer)
+        first.app.manager.prepare_write()
+        first.app.session.append(dict(role="assistant", content="new reply"))
+        with self.assertRaisesRegex(ValueError, "只读"):
+            commands.dispatch(second.app, "/rename stale")
+        first.app.manager.idle()
+        commands.dispatch(second.app, "/rename updated")
+        second.app.manager.idle()
+        first.app.manager.prepare_write()
+        self.assertEqual(first.app.session.data["title"], "updated")
+        self.assertEqual(first.app.session.messages[-1]["content"], "new reply")
+        self.assertEqual(len(first.app.session.messages), 2)
+
+    def test_busy_resume_becomes_writable_but_explicit_view_does_not(self):
+        self.owner.append(dict(role="user", content="task"))
+        resumed = self.browser("--resume", self.identifier)
+        explicit = self.browser("--view", self.identifier)
+        self.owner.append(dict(role="assistant", content="done"))
+        self.owner.close()
+        self.assertFalse(resumed.state(None)["viewer"])
+        self.assertTrue(explicit.state(None)["viewer"])
+        self.assertEqual(resumed.app.session.messages[-1]["content"], "done")
+        with self.assertRaisesRegex(ValueError, "只读"):
+            commands.dispatch(explicit.app, "/rename wrong")
+
+    def test_takeover_stops_detached_action_before_recovering(self):
+        self.owner.data["status"] = "running"
+        self.owner.append(dict(role="user", content="task"))
+        self.owner.append(tool_message("pending"))
+        client = self.browser("--resume", self.identifier)
+        ui = self.browser().ui
+        ui.detached = True
+        ready = threading.Event()
+
+        def action():
+            background.watch_handoff(self.owner, ui)
+            ready.set()
+            ui._cancel_event.wait(8)
+            ui.check_cancelled()
+
+        def worker():
+            try:
+                ui.run_action(action)
+            except KeyboardInterrupt:
+                self.owner.data["status"] = "interrupted"
+                self.owner.save()
+            finally:
+                self.owner.close()
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        self.assertTrue(ready.wait(2))
+        commands.dispatch(client.app, "/takeover")
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(client.app.session.viewer)
+        self.assertTrue(client.app.agent.can_continue)
+        result = client.app.session.messages[-1]
+        self.assertEqual(result["tool_call_id"], "pending")
+        self.assertTrue(json.loads(result["content"])["interrupted"])
 
     def test_background_disconnect_rejects_pending_approval_and_preserves_permissions(self):
         app = self.browser().app

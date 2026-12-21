@@ -156,7 +156,12 @@ def run_application(args, release):
     app = Application(args, ui)
     if release:
         def release_task():
+            from .background import watch_handoff
             log_event(app.session, "background_started")
+            try:
+                watch_handoff(app.session, ui)
+            except (ValueError, OSError, RuntimeError):
+                ui.notice("后台接管不可用，任务结束后可恢复。")
             release(app.session.data["id"])
         ui.release = release_task
     try:
@@ -323,6 +328,7 @@ class Application:
         session = self.session
         try:
             if session.enabled and not session.viewer and session.messages:
+                self.manager.prepare_write()
                 if draft.strip() and not draft.lstrip().startswith("/"):
                     session.data["draft"] = self.redact(draft)
                 session.data.update(closed_at=now(), exit_reason="idle_exit")
@@ -446,6 +452,20 @@ class Application:
             return self.config
         return self._restore_model(provider, model, initial)
 
+    def sync_config(self):
+        config = self._session_config(initial=False)
+        if config.provider != self.config.provider:
+            self.key, self.connected = None, False
+        if (config.provider, config.model) != (self.config.provider, self.config.model):
+            self.config = config
+            self.agent.client = self.make_client(config)
+            self.known_models = model_menu(config)
+            if self.saved_only:
+                self.connect(saved_only=True)
+        self.session.data.update(provider=self.config.provider, model=self.config.model)
+        profiles.bind(self)
+        self.update_header()
+
     def model_config(self, model, effort=None):
         if not effort:
             effort = (self.config.reasoning_effort if model == self.config.model
@@ -493,7 +513,8 @@ class Application:
     def _show_restored(self, *, initial):
         self.ui.restore(self.session.messages, self.session.data)
         if self.session.viewer:
-            self.ui.notice(f"只读查看 {self.session.data['id']} · /takeover 尝试接管")
+            note = "任务结束后自动可写，/takeover 停止后台任务并接管" if self.session.follow_busy else "/takeover 尝试接管"
+            self.ui.notice(f"只读查看 {self.session.data['id']} · {note}")
             return
         note = "后台任务不跨进程恢复。" if initial else "等待新指令，不自动执行历史操作。"
         self.ui.notice(f"已恢复 {self.session.data['id']}；{note}")
@@ -585,7 +606,7 @@ class Application:
         self.ui.thinking_display = config.thinking_display
 
     def run_task(self, prompt=None, *, interactive=True):
-        self.session.require_control()
+        self.manager.prepare_write()
         if prompt is not None and not prompt.strip():
             return False
         self.connect()
@@ -624,6 +645,8 @@ class Application:
         self.manager.apply_title()
         if not prompt:
             return False
+        if prompt.strip() == "继续":
+            self.manager.prepare_write()
         if prompt.strip() == "继续" and self.agent.can_continue:
             prompt = "/continue"
         if prompt.startswith("/"):
@@ -647,6 +670,10 @@ class Application:
         while not (ui.detached or ui.exit_requested):
             try:
                 try:
+                    try:
+                        self.manager.idle()
+                    except (OSError, ValueError) as error:
+                        ui.error(f"会话未释放：{error}")
                     prompt = ui.read()
                 except KeyboardInterrupt:
                     # Cancelling input is separate from cancelling running work.

@@ -39,7 +39,7 @@ COMMANDS = (
     Command("session", "搜索并切换当前项目会话", "[关键词]"),
     Command("manager", "搜索、查看、归档或清理会话", "[关键词]"),
     Command("view", "只读查看会话", "[ID|latest]"),
-    Command("takeover", "获取已释放的会话控制权"),
+    Command("takeover", "停止已转入后台的任务并接管，不抢占前台任务"),
     Command("detach", "释放会话控制权并只读查看"),
     Command("rename", "重命名当前会话", "标题"),
     Command("archive", "归档会话", "[ID]"),

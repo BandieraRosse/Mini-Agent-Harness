@@ -108,6 +108,7 @@ class Workspace:
             app.skills = SkillLibrary(args.workspace, auto=not args.no_auto_skills)
             app.configure()
             app.initialize(True, saved_only=True)
+            app.manager.idle()
             self.refresh()
         except BaseException:
             app.close()
@@ -155,7 +156,7 @@ class Workspace:
         if command and (batch or command not in LOCAL | TASKS or text.split() in (["/resume"], ["/resume", "manage"])):
             raise ValueError("请使用侧栏恢复会话，或输入支持的命令。附件仅随新任务发送。")
         if command not in commands.VIEW_COMMANDS:
-            self.app.session.require_control()
+            self._check_write()
         if command not in LOCAL and not self.app.connected:
             raise ValueError("请先在终端 /settings 保存 API key，重启 Web 服务。")
         if batch:
@@ -171,6 +172,11 @@ class Workspace:
         self.worker.start()
         return {}
 
+    def _check_write(self):
+        if self.app.session.viewer:
+            self.app.manager.prepare_write()
+            self.app.manager.idle()
+
     def run(self, text, batch):
         try:
             if text.startswith("/"):
@@ -185,6 +191,7 @@ class Workspace:
             self.ui.error(str(error))
         finally:
             try:
+                self.app.manager.idle()
                 self.refresh()
             except Exception as error:
                 self.ui.error(str(error))

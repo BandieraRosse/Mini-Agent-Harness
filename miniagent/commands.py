@@ -348,7 +348,7 @@ def dispatch(app, prompt):
         app.session.flush()
         return True
     if command not in VIEW_COMMANDS:
-        app.session.require_control()
+        app.manager.prepare_write()
     if session_command(app, command, argument):
         return False
     if not management.handle(app, command, argument):

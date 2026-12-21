@@ -1,24 +1,16 @@
 """Session selection, single-writer handoff and read-only monitoring."""
 from contextlib import contextmanager
 import shutil
-from time import monotonic
+from time import monotonic, sleep
 
+from .background import request_handoff
 from .locks import LockBusyError, acquire_lock
 from .lifecycle import log_event
 from .input import MenuBack
 from .session_title import TitleRequest
-from .sessions import Session, journal_path, read_checkpoint
+from .session_journal import journal_path, read_checkpoint, signature
+from .sessions import Session
 from .storage import checked, workspaces
-
-
-def signature(path):
-    def stamp(file):
-        try:
-            info = file.stat()
-            return info.st_ino, info.st_mtime_ns, info.st_size
-        except FileNotFoundError:
-            return None
-    return stamp(path), stamp(journal_path(path))
 
 
 class SessionManager:
@@ -53,28 +45,72 @@ class SessionManager:
             self.title_request.client.cancel()
             self.title_request = None
 
+    def idle(self):
+        session = self.session
+        if session._writer is None or self.app.ui.detached:
+            return
+        if any(not job["complete"] for job in self.app.processes.list_jobs()):
+            return
+        self.last = session.share()
+
+    def prepare_write(self):
+        session = self.session
+        if session.shared or session.follow_busy:
+            self._claim()
+        session.require_control()
+
+    def _claim(self):
+        session = self.session
+        previous = session.data
+        was_viewer = session.viewer
+        if session.shared and session.reclaim(self.last):
+            return
+        session.load(previous["id"], follow_busy=True)
+        if session.viewer:
+            self.last = None
+        if session.data != previous or was_viewer != session.viewer:
+            self.display_snapshot(session, session.data)
+        if not session.viewer:
+            self.app.sync_config()
+
     def apply_title(self):
         request = self.title_request
         if request and not request.thread.is_alive():
             self.title_request = None
             try:
+                self.prepare_write()
                 if request.apply(self.session):
                     self.app.update_header()
             except (OSError, ValueError):
                 self.app.ui.notice("会话标题暂未保存。")
 
     def sync(self):
-        self.apply_title()
         session = self.session
-        if not session.viewer or monotonic() < self.next_poll:
+        if self.title_request and not self.title_request.thread.is_alive():
+            self.apply_title()
+            self.next_poll = 0
+        if monotonic() < self.next_poll:
             return False
         self.next_poll = monotonic() + 2
         try:
-            return self._refresh(session)
+            self.idle()
+            if ((session.shared and signature(session.path) != self.last)
+                    or (session.follow_busy and self._available())):
+                self._claim()
+                self.idle()
+                return True
+            return session.viewer and self._refresh(session)
         except (ValueError, OSError) as error:
             if str(error) != self.error:
                 self.app.ui.error(f"同步暂停，将重试：{error}")
                 self.error = str(error)
+            return False
+
+    def _available(self):
+        try:
+            with acquire_lock(self.app.workspace, f"session-{self.session.data['id']}.lock"):
+                return True
+        except LockBusyError:
             return False
 
     def _refresh(self, session):
@@ -107,6 +143,12 @@ class SessionManager:
             raise ValueError("需要已保存的会话，且当前角色必须与目标不同。")
         if any(not job["complete"] for job in self.app.processes.list_jobs()):
             raise ValueError("仍有进程运行，请先完成或停止任务。")
+        if not view and not self._available() and request_handoff(self.session):
+            deadline = monotonic() + 5
+            while not self._available() and monotonic() < deadline:
+                sleep(.1)
+            if not self._available():
+                raise ValueError("已请求后台任务停止，仍在等待释放写锁。请稍后重试 /takeover。")
         self.app.load(self.session.data["id"], view=view, takeover=not view)
         if view:
             log_event(self.session, "control_released")
@@ -118,7 +160,7 @@ class SessionManager:
             raise ValueError("--no-save 下不能管理已保存的会话。")
         identifier = self.session._resolve_id(identifier)
         if identifier == self.session.data["id"]:
-            self.session.require_control()
+            self.prepare_write()
             yield self.session
             return
         other = Session(self.app.workspace, "", "", redact=self.app.redact)

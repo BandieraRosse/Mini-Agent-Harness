@@ -4,6 +4,52 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
+import uuid
+
+from .storage import checked, workspace_root
+
+
+def _marker(session):
+    return checked(workspace_root(session.workspace) / "locks" / f"background-{session.data['id']}")
+
+
+def request_handoff(session):
+    """Only a detached worker with this exact ticket can receive the request."""
+    marker = _marker(session)
+    try:
+        ticket = uuid.UUID(marker.read_text(encoding="ascii"))
+        checked(marker.with_suffix("." + ticket.hex)).touch(mode=0o600)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def watch_handoff(session, ui):
+    marker = _marker(session)
+    ticket = uuid.uuid4().hex
+    request = checked(marker.with_suffix("." + ticket))
+    action = ui._cancel_event
+    if action is None or not ui.detached:
+        return
+    marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    marker.write_text(ticket, encoding="ascii")
+
+    def watch():
+        try:
+            while ui._cancel_event is action and not action.wait(.1):
+                if request.exists():
+                    with ui._lock:
+                        if ui._cancel_event is action and ui._cancel:
+                            ui._cancel()
+                    break
+        finally:
+            if marker.exists() and marker.read_text(encoding="ascii") == ticket:
+                marker.unlink(missing_ok=True)
+            request.unlink(missing_ok=True)
+
+    # Finish cleanup before the detached worker exits normally.
+    threading.Thread(target=watch, name="background-handoff", daemon=False).start()
 
 
 def _inherit(writer):
@@ -60,7 +106,8 @@ def detach(channel, identifier):
     """Called after prompt-toolkit has restored the tty. Never restart the task."""
     if os.name != 'nt':
         os.setsid()
-    print(f'任务已转入后台（PID {os.getpid()}）。完成后用 miniagent --resume {identifier} 查看。'
+    print(f'任务已转入后台（PID {os.getpid()}）。用 miniagent --resume {identifier} 跟进，'
+          '输入 /takeover 可停止后台任务并接管。'
           '需要新审批的操作将被拒绝。', flush=True)
     with open(os.devnull, 'r+b') as null:
         for fd in (0, 1, 2):
