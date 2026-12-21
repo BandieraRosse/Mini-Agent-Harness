@@ -2,6 +2,12 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
+## 2026-12-21 安装器跨平台检查与报告复核
+
+实验分支的安装器测试仅在 Windows 模拟 POSIX 启动文件时替代 fcntl，并校验加锁次数。测试中的路径使用 HOME 展开，避免 Windows 盘符冒号被解析为 PATH 分隔符。Windows 原生安装仍使用注册表，POSIX 仍执行真实文件锁。未改动安装器实现，也未增加跳过项。
+
+Windows Python 3.13.15 的 python scripts/dev.py check 通过，745 项测试中跳过 23 项。单测 tests.test_installer 共 17 项，跳过 3 项。WSL Python 3.12.13 在源码快照中复测安装器 17 项，跳过 1 项，完整 745 项跳过 4 项，其余均通过。之前记录的 10 个 fcntl 错误已消除。未重新请求模型，使用已保存的 965 条记录复核[报告](compact-history-results.md)的场景用量、144 对结果与订单构建示例。
+
 ## 2026-12-21 历史回读真实模型评估（实验分支）
 
 Windows Python 3.13.15 运行 Neon、Hydrogen 和 Astra 的合成任务，使用已保存的 OpenAI 兼容配置。分组、推理档位、缺失项与用量见[实测及复算](compact-history-results.md)。无真实命令、用户会话或工作区文件参与模型评估。未更改日常 CLI。
