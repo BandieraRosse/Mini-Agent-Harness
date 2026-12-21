@@ -18,6 +18,7 @@ from .ui import Terminal
 
 
 class BrowserUI(Terminal):
+    browser = True
     preview = True
 
     def __init__(self, approval):
@@ -115,7 +116,11 @@ class Workspace:
     def refresh(self):
         app = self.app
         session = app.session
+        menu = commands.menu_names(app) | {"usage"}
+        shortcuts = ["/" + name for name in ("status", "skills", "usage", "compact", "jobs", "continue", "takeover")
+                     if name in menu and "/" + name in LOCAL | TASKS]
         self.meta = dict(workspace=str(app.workspace), model=app.config.model, provider=app.config.provider,
+                         shortcuts=shortcuts,
                          agent=session.data.get("agent_profile"),
                          permission=self.ui.approval, save=session.enabled, connected=app.connected,
                          search=app.config.search_mode if app.args.search else None,
@@ -147,7 +152,7 @@ class Workspace:
         text = text.strip()
         batch = attachments(data)
         command = text.split()[0] if text.startswith("/") else ""
-        if command and (batch or command not in LOCAL | TASKS or text == "/resume"):
+        if command and (batch or command not in LOCAL | TASKS or text.split() in (["/resume"], ["/resume", "manage"])):
             raise ValueError("请使用侧栏恢复会话，或输入支持的命令。附件仅随新任务发送。")
         if command not in commands.VIEW_COMMANDS:
             self.app.session.require_control()

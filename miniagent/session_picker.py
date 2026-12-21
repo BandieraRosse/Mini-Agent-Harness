@@ -45,6 +45,9 @@ class SessionPicker:
                 group = row["group"]
                 headings[len(options)] = group
             options.append((identifier, row["label"]))
+        if not query:
+            headings[len(options)] = "管理"
+            options.append(("manage", "会话操作、归档、工作区和存储"))
         return options, headings
 
     def title(self):
@@ -60,9 +63,6 @@ class SessionPicker:
         request.update(options=options, headings=headings, lines=lines, index=0, label=self.title())
 
     def run(self):
-        if not self.rows:
-            self.ui.notice("当前项目没有保存的会话。")
-            return
         selected = None
         while True:
             options, headings = self.matches()
@@ -73,6 +73,8 @@ class SessionPicker:
                                     headings=headings, default=selected, picker=self)
             if not result:
                 return
+            if result in ("manage", ("details", "manage")):
+                return self.manager.menu()
             if isinstance(result, tuple):
                 _, selected = result
                 try:

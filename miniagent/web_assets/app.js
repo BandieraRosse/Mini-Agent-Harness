@@ -167,7 +167,15 @@ function render(s) {
   $("#send").textContent=s.busy?"■":"↑";
   $("#send").setAttribute("aria-label",s.busy?"中断":"发送");
   $("#send").disabled=s.busy && !s.cancellable;
-  document.querySelectorAll("[data-task],#commands,#add").forEach(b=>b.disabled=s.busy);
+  document.querySelectorAll("[data-task],#commands,#add").forEach(b=>{
+    b.disabled=s.busy || (s.viewer && ["add","/compact","/skills"].includes(b.dataset.task||b.id));
+  });
+  if(!s.busy && (prev.busy || prev.shortcuts?.join()!==s.shortcuts.join())){
+    $("#actions").replaceChildren(...s.shortcuts.map(cmd=>button(cmd,()=>{
+      if(input.value==="/")input.value="";
+      run(cmd);
+    })));
+  }
   $("#welcome").hidden=s.events.some(e=>e.kind!=="notice");
   if(prev.busy!==s.busy || !s.busy)historyList(s);
   const list=$("#records");
@@ -250,9 +258,6 @@ input.onpaste=e=>{if(e.clipboardData.files.length){e.preventDefault();add(e.clip
 $("#allow").onclick=()=>control("approve",{id:state.approval.id,allow:true});
 $("#deny").onclick=()=>control("approve",{id:state.approval.id,allow:false});
 $("#commands").onclick=()=>$("#actions").hidden=!$("#actions").hidden;
-for(const cmd of ["/takeover","/detach","/status","/logs","/usage","/usage turns","/jobs","/compact","/skills","/save","/sessions","/continue"]){
-  $("#actions").append(button(cmd,()=>{if(input.value==="/")input.value="";run(cmd)}));
-}
 document.querySelectorAll("[data-task]").forEach(b=>b.onclick=()=>run(b.dataset.task));
 $("#budget").onclick=$("#info").onclick=()=>{
   $("#details h2").textContent="会话详情";
@@ -261,10 +266,10 @@ $("#budget").onclick=$("#info").onclick=()=>{
 };
 document.querySelectorAll(".x").forEach(b=>b.onclick=()=>b.closest("dialog").close());
 $("#menu").onclick=$("#close").onclick=()=>document.body.classList.toggle("open");
-const tabs={"/corpus":"语料库","/embedding":"向量模型","/agent":"Agent","/skills":"Skill"};
+const tabs={"/corpus":"语料库","/embedding":"向量模型","/skills":"Skill","/agent":"配置预设"};
 const operations={list:"查看列表",create:"创建",edit:"重新配置",delete:"删除",rename:"重命名",
   docs:"文档列表",read:"阅读原文",search:"检索测试",status:"索引状态",index:"重建向量索引",
-  unindex:"移除索引",use:"切换",export:"导出带引用的摘录",publish:"导出上一轮回答及来源",set:"配置接口",off:"退出 Agent",
+  unindex:"移除索引",use:"切换",export:"导出带引用的摘录",publish:"导出上一轮回答及来源",set:"配置接口",off:"关闭预设",
   show:"查看详情",enable:"启用",disable:"禁用",link:"关联语料库",attach:"附加到下一条消息",
   add:"导入",remove:"移除",update:"更新快照",copy:"复制"};
 let inventory, group="/corpus";

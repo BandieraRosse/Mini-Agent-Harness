@@ -293,8 +293,12 @@ def handle(app, command, argument):
 
 
 def dispatch(app, command, argument):
+    if command == "/corpus" and argument.split(maxsplit=1)[:1] == ["embedding"]:
+        command, argument = "/embedding", argument[len("embedding"):].strip()
     if argument == "help":
         app.ui.print("\n".join(f"{command} {k} {v}" for k, v in ACTIONS[command].items()))
+        if command == "/corpus":
+            app.ui.print("/corpus embedding help · 向量模型设置")
         return
     op, args = parse(command, argument)
     if app.redact(argument) != argument:

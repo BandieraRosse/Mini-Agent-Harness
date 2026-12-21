@@ -37,6 +37,13 @@ class KnowledgeTests(StorageCase):
         self.act("/corpus create 资料")
         self.act('/corpus add 资料 "a b.md"')
 
+    def test_nested_embedding_uses_existing_permission_checks(self):
+        with patch.object(management, "perform", return_value={}) as perform:
+            commands.dispatch(self.app, "/corpus embedding list")
+            perform.assert_called_once_with(self.app, "/embedding", "list", [])
+        with patch.object(self.app.ui, "approval", "read-only"), self.assertRaisesRegex(ValueError, "未批准"):
+            commands.dispatch(self.app, "/corpus embedding delete test")
+
     def test_lifecycle(self):
         self.assertFalse(knowledge.location(self.root).exists())
         self.assertNotIn("search_corpus", str(self.tools.schemas))

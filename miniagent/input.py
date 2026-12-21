@@ -25,13 +25,15 @@ class Command:
     arguments: str = ""
     choices: tuple = ()
     aliases: tuple = ()
-    hidden: bool = False
+
+
+COMMON = frozenset("clear resume status model permissions skills search settings compact clarify help quit".split())
 
 
 COMMANDS = (
     Command("clear", "清空当前对话并开始新会话"),
-    Command("resume", "选择并恢复已保存的会话", "[ID|latest]", ("latest",)),
-    Command("status", "查看模型、权限和会话状态"),
+    Command("resume", "搜索、恢复和管理会话", "[ID|latest|manage]", ("latest", "manage")),
+    Command("status", "查看会话、接口与能力"),
     Command("model", "选择模型与思考档位", "[名称 [档位]]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
     Command("session", "搜索并切换当前项目会话", "[关键词]"),
@@ -43,13 +45,13 @@ COMMANDS = (
     Command("archive", "归档会话", "[ID]"),
     Command("api", "查看或选择协议", "[auto|responses|chat]", ("auto", "responses", "chat")),
     Command("thinking", "设置思考显示", "[auto|full|summary|off]", ("auto", "full", "summary", "off")),
-    Command("corpus", "语料库与检索", "[操作]", ("list", "create", "add", "docs", "read", "search", "index", "export", "help")),
+    Command("corpus", "语料库与检索", "[操作]", ("list", "create", "add", "docs", "read", "search", "index", "export", "embedding", "help")),
     Command("embedding", "向量服务", "[操作]", ("list", "set", "key", "delete", "help")),
-    Command("agent", "管理工作区 Agent", "[操作]", ("list", "create", "edit", "copy", "use", "off", "delete", "help")),
+    Command("agent", "工作区配置预设（兼容）", "[操作]", ("list", "create", "edit", "copy", "use", "off", "delete", "help")),
     Command("skills", "刷新或管理 Skill", "[操作]"),
     Command("search", "查看或保存联网搜索和网页读取开关", "[auto|native|bing|exa|off]", ("auto", "native", "bing", "exa", "off", "on")),
-    Command("usage", "查看工具统计、诊断与用量", "[工具名|turns|audit|history [天数]|budget]",
-            ("turns", "audit", "history", "budget")),
+    Command("usage", "查看工具统计、诊断与用量", "[工具名|summary|turns|audit|history [天数]|budget|logs]",
+            ("summary", "turns", "audit", "history", "budget", "logs")),
     Command("continue", "恢复等待结果、中断或达到轮次上限的任务"),
     Command("jobs", "查看当前进程及近期命令的状态"),
     Command("cancel", "停止指定的后台任务", "JOB_ID"),
@@ -59,25 +61,32 @@ COMMANDS = (
     Command("compact", "压缩较早的对话上下文", "[本次压缩要求]"),
     Command("clarify", "先只读调查，再澄清影响交付的要求", "[任务]"),
     Command("help", "显示命令和快捷键"),
-    Command("image", "添加图片到下一任务，或查看待发数量", "[路径|paste|screenshot|#编号|clear]",
-            ("paste", "screenshot", "clear")),
-    Command("media", "添加媒体附件", "[路径|#编号|clear]"),
+    Command("media", "添加附件或截图", "[路径|paste|screenshot|#编号|clear]",
+            ("paste", "screenshot", "clear"), ("image",)),
     Command("logs", "查看最近 10 条压缩诊断"),
     Command("workspaces", "查看工作目录与会话数量"),
     Command("quit", "保存会话并退出", aliases=("exit",)),
-    Command("sessions", "搜索并切换当前项目会话", hidden=True),
-    Command("save", "保存当前会话", hidden=True),
-    Command("paste", "普通输入模式下输入多行文本", hidden=True),
+    Command("sessions", "搜索并切换当前项目会话"),
+    Command("save", "保存当前会话"),
+    Command("paste", "普通输入模式下输入多行文本"),
 )
 
 
 def help_text():
-    lines = []
-    for command in COMMANDS:
-        if not command.hidden:
+    lines = ["常用命令"]
+    for section, names in (("", COMMON), ("按需显示", {"continue", "jobs", "takeover"}),
+                           ("高级命令（输入前缀补全）", {"media", "usage", "corpus"})):
+        if section:
+            lines.extend(["", section])
+        for command in COMMANDS:
+            if command.name not in names:
+                continue
             usage = f"/{command.name} {command.arguments}".rstrip()
             lines.append(f"{usage:<27} {command.description}")
-    lines.append("兼容命令：/exit、/approval、/sessions、/save、/paste。")
+    lines.extend(["/resume manage 管理归档与工作区；/settings 设置来源、协议与思考显示。",
+                  "/usage summary 精确用量；/usage logs 压缩诊断；/cancel JOB_ID 停止进程。",
+                  "/skills help、/corpus help、/corpus embedding help 查看管理操作。",
+                  "兼容命令：/exit、/approval、/sessions、/save、/image、/agent（配置预设）。"])
     lines.extend([
         "",
         "增强输入：输入 / 显示菜单；↑/↓ 选择，Tab 补全，Enter 执行。",
@@ -268,8 +277,9 @@ def cancel_hint(terminal, buffer):
 class SlashCompleter:
     """Complete slash commands and Skill references at the start of an input."""
 
-    def __init__(self, choices=None, *, skill_choices=None):
+    def __init__(self, choices=None, *, skill_choices=None, menu=None):
         self._completion, _ = _completion_types()
+        self.menu = menu
         self.choices = choices or {}
         self.skill_choices = skill_choices
 
@@ -287,6 +297,17 @@ class SlashCompleter:
                 value = f"{source}:{name}" if scope else name
                 yield self._completion(value, start_position=-len(token), display_meta=f"{labels[source]} · {description}")
 
+    def _commands(self, text):
+        prefix = text[1:]
+        visible = self.menu() if not prefix and self.menu else COMMON
+        for command in COMMANDS:
+            names = (command.name, *command.aliases) if prefix else (command.name,)
+            for name in names:
+                if not name.startswith(prefix) or not prefix and name not in visible:
+                    continue
+                yield self._completion("/" + name, start_position=-len(text),
+                                       display_meta=f"{command.arguments} {command.description}".strip())
+
     def get_completions(self, document, complete_event):
         text = document.text_before_cursor
         # Limit completions to the first input line and keep the rest of a prompt intact.
@@ -299,16 +320,7 @@ class SlashCompleter:
         if not text.startswith("/"):
             return
         if not any(char.isspace() for char in text):
-            prefix = text[1:]
-            for command in COMMANDS:
-                names = (command.name, *command.aliases)
-                for name in names:
-                    if name.startswith(prefix) and (prefix or not command.hidden and name == command.name):
-                        yield self._completion(
-                            "/" + name, start_position=-len(text),
-                            display="/" + name,
-                            display_meta=f"{command.arguments} {command.description}".strip(),
-                        )
+            yield from self._commands(text)
             return
         name, _, tail = text.partition(" ")
         if " " in tail or not name or not tail and not text.endswith(" "):

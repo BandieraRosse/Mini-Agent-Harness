@@ -67,6 +67,12 @@ class EnhancedInputTests(unittest.TestCase):
 
     def test_slash_menu_descriptions_and_hidden_aliases(self):
         choices = self.choices("/")
+        self.assertEqual({c.text for c in choices}, {
+            "/clear", "/resume", "/status", "/model", "/permissions", "/skills",
+            "/search", "/compact", "/clarify", "/settings", "/help", "/quit"})
+        self.assertEqual([c.text for c in self.choices("/", menu=lambda: {"jobs"})], ["/jobs"])
+        self.assertEqual([c.text for c in self.choices("/image s")], ["screenshot"])
+        self.assertEqual([c.text for c in self.choices("/resume m")], ["manage"])
         self.assertEqual([choice.text for choice in choices[:5]], ["/clear", "/resume", "/status", "/model", "/permissions"])
         self.assertTrue(all(choice.display_meta_text for choice in choices))
         self.assertNotIn("/exit", [choice.text for choice in choices])

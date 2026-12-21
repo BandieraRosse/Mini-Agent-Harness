@@ -227,11 +227,14 @@ class SessionManager:
         ui.notice(f"已删除 {count} 个空会话。")
 
     def actions(self, row, *, back=False):
+        options = [("resume", "恢复"), ("view", "只读查看"), ("name", "重命名"),
+                   ("archive", "取消归档" if row["archived"] else "归档"), ("delete", "删除")]
+        if row["id"] == self.session.data["id"] and not self.session.viewer:
+            options[1] = ("detach", "释放控制权并只读查看")
         while True:
             action = self.app.ui.choose(
-                f"{row['model']} · {row['count']} 条 · {row['tokens']} tokens · {row['id']} · {row['title']}", [
-                    ("resume", "恢复"), ("view", "只读查看"), ("name", "重命名"),
-                    ("archive", "取消归档" if row["archived"] else "归档"), ("delete", "删除")], back=back)
+                f"{row['model']} · {row['count']} 条 · {row['tokens']} tokens · {row['id']} · {row['title']}",
+                options, back=back)
             try:
                 return self._act(row, action)
             except MenuBack:
@@ -241,6 +244,8 @@ class SessionManager:
         ui, identifier = self.app.ui, row["id"]
         if action in ("resume", "view"):
             self.app.load(identifier, view=action == "view")
+        elif action == "detach":
+            self.handoff(True)
         elif action == "name":
             self.change(identifier, title=ui.ask("新标题", back=True))
         elif action == "archive":

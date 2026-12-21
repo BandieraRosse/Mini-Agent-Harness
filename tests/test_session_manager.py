@@ -31,6 +31,44 @@ class SessionManagementTests(StorageCase):
         self.addCleanup(web.close)
         return web
 
+    def test_status_omits_footer_but_summary_retains_diagnostics(self):
+        app = self.browser().app
+        with patch.object(app.ui, "browser", False), patch.object(app.ui, "editor", Mock()):
+            rows = dict(commands.status_rows(app))
+            self.assertEqual(set(rows), {"目录", "会话", "接口", "能力", "限制"})
+            self.assertEqual(rows["目录"], str(self.root))
+            self.assertIn(app.session.data["id"], rows["会话"])
+            summary = commands.info_panel(app, "/usage", "summary").text()
+            self.assertIn("其中压缩请求", summary)
+            self.assertIn("Grammar 路由", summary)
+        with patch.object(app.ui, "browser", False):
+            self.assertTrue({"模型", "权限", "估算", "用量"} <= dict(commands.status_rows(app)).keys())
+
+    def test_context_menu_and_job_confirmation(self):
+        web = self.browser()
+        app = web.app
+        self.assertNotIn("/continue", web.state(None)["shortcuts"])
+        self.assertNotIn("jobs", commands.menu_names(app))
+        with patch.object(app, "agent", can_continue=True), patch.object(app, "processes", has_jobs=True) as processes:
+            self.assertTrue({"continue", "jobs"} <= commands.menu_names(app))
+            processes.list_jobs.return_value = [dict(job_id="abc", complete=False, elapsed=3, command="test")]
+            with patch.object(app.ui, "choose", side_effect=["abc", "no", "abc", "yes"]), \
+                    patch.object(commands, "work") as work:
+                commands.manage_jobs(app)
+                work.assert_not_called()
+                commands.manage_jobs(app)
+                work.assert_called_once_with(app, "/cancel", "abc")
+
+    def test_settings_and_resume_management_routes(self):
+        app = self.browser().app
+        with patch.object(app.ui, "choose", return_value="manage"), patch.object(app.manager, "menu") as manage:
+            commands.dispatch(app, "/resume")
+            manage.assert_called_once_with()
+        for action, value in (("api", "chat"), ("thinking", "off")):
+            with patch.object(app.ui, "choose", side_effect=[action, value]), patch.object(commands, "mode_command") as mode:
+                commands.dispatch(app, "/settings")
+                mode.assert_called_once_with(app, "/" + action, value)
+
     def test_title_request_uses_redacted_excerpt_only_and_is_not_replayed(self):
         app = self.browser().app
         app.session.on_message = app.manager.update_title
@@ -118,6 +156,8 @@ class SessionManagementTests(StorageCase):
         for client in (web, other):
             state = client.state(None)
             self.assertTrue(state["viewer"])
+            self.assertEqual(set(state["shortcuts"]), {"/status", "/usage", "/takeover"})
+            self.assertNotIn("permissions", commands.menu_names(client.app))
             self.assertEqual(state["status"], "running")
             self.assertEqual(len(client.app.session.messages), 2)
             with self.assertRaisesRegex(ValueError, "只读"):
