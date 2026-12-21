@@ -119,6 +119,22 @@ class SessionManagementTests(StorageCase):
             self.assertFalse(request.apply(app.session))
             self.assertNotIn("title", app.session.data)
 
+    def test_resume_orders_by_message_instant_and_shows_names(self):
+        with patch("miniagent.sessions.now", return_value="2024-01-02T01:00:00+08:00"):
+            self.owner.append(dict(role="user", content="较早任务"))
+        other = Session(self.root, "deepseek", "model")
+        self.addCleanup(other.close)
+        with patch("miniagent.sessions.now", return_value="2024-01-01T18:00:00Z"):
+            other.append(dict(role="user", content="最近任务"))
+        self.assertEqual(self.owner._resolve_id("latest"), other.data["id"])
+        app = self.browser().app
+        with patch.object(app.ui, "choose", return_value=None) as choose:
+            commands.dispatch(app, "/resume")
+        first, second = choose.call_args.args[1][:2]
+        self.assertEqual(first[0], other.data["id"])
+        self.assertIn("最近任务", first[1])
+        self.assertIn("较早任务", second[1])
+
     def test_session_picker_searches_body_and_follows_busy_owner(self):
         self.owner.append(dict(role="user", content="title"))
         self.owner.append(dict(role="assistant", content="Body keyword"))

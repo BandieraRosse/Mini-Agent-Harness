@@ -16,7 +16,7 @@ from . import __version__
 from . import capabilities, chat, responses
 from .protocol import Callbacks, _validate_completion
 from .transport import (Transport, APIError, _connection_failure, _events as _events,
-                        MAX_RESPONSE_BYTES, MAX_RETRY_AFTER, TRANSIENT_STATUSES, _retry_after)
+                        MAX_RESPONSE_BYTES, TRANSIENT_STATUSES, _retry_after)
 
 MISSING_REASONING = re.compile(
     r"The `?reasoning_text`? in the thinking mode must be passed back to the API\."
@@ -154,8 +154,9 @@ class ChatClient(Transport):
                            error.code in TRANSIENT_STATUSES)
         if error.code in (429, 503) and error.headers:
             retry_after = _retry_after(error.headers.get("Retry-After", ""))
-            if retry_after > MAX_RETRY_AFTER:
-                failure = APIError(f"{failure} (Retry-After exceeds {MAX_RETRY_AFTER}s, try later)",
+            if retry_after > self.config.max_retry_after:
+                failure = APIError(f"{failure} (Retry-After {retry_after:g}s 超过上限 "
+                                   f"{self.config.max_retry_after}s，稍后可用 /continue 继续)",
                                    error.code)
         failure.provider_error = True
         missing_reasoning = error.code == 400 and MISSING_REASONING.fullmatch(detail)

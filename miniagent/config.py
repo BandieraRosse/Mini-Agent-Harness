@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 
 DEFAULT_OUTPUT_TOKENS = 32_768
+DEFAULT_MAX_RETRY_AFTER = 180
 
 PROVIDERS = {
     "deepseek": ("https://api.deepseek.com", "deepseek-flash", ".deepseek_api_key"),
@@ -111,6 +112,7 @@ class Preferences:
         profile = self.data.get("profiles", {}).get(provider, {})
         model = model or profile.get("model")
         return Config(provider=provider, model=model,
+                      max_retry_after=self.data.get("max_retry_after", DEFAULT_MAX_RETRY_AFTER),
                       api_mode=profile.get("api_mode", "auto") if not base_url else "auto",
                       thinking_display=self.data.get("thinking_display", "auto"),
                       search_mode=self.data.get("search_mode", "auto"),
@@ -152,7 +154,7 @@ class Preferences:
                                          api_mode=config.api_mode, efforts=levels)
         data = dict(version=1, provider=config.provider, profiles=profiles,
                     thinking_display=config.thinking_display)
-        for key in ("search", "search_mode", "terminal"):
+        for key in ("search", "search_mode", "terminal", "max_retry_after"):
             if key in self.data:
                 data[key] = self.data[key]
         self._write(data)
@@ -215,12 +217,15 @@ class Config:
     thinking_display: str = "auto"
     search_mode: str = "auto"
     grammar_mode: str = "auto"
+    max_retry_after: int = DEFAULT_MAX_RETRY_AFTER
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
             raise ValueError("provider must be deepseek or openai")
         self._validate_modes()
         self._validate_connection()
+        if type(self.max_retry_after) is not int or not 0 <= self.max_retry_after <= 3600:
+            raise ValueError("max_retry_after must be an integer between 0 and 3600")
 
     def _validate_modes(self):
         if self.grammar_mode not in GRAMMAR_MODES:

@@ -17,8 +17,9 @@ class Activity:
         self.reset('正在等待模型响应')
         self.sent = sent
 
-    def retry(self, number, limit, delay):
-        self.reset(f'正在重试请求 · {number}/{limit}')
+    def retry(self, number, limit, delay, status=None):
+        reason = f'HTTP {status}' if status else '请求中断'
+        self.reset(f'{reason} · {number}/{limit}')
         self.retry_until = self.started + delay
 
     def receive(self, size):
@@ -33,7 +34,7 @@ class Activity:
 
     def label(self):
         if self.retry_until:
-            return f'{self.phase} · {max(0, self.retry_until - monotonic()):.1f}s 后重试'
+            return f'{self.phase} · {max(0, self.retry_until - monotonic()):.1f}s 后重试 · Esc 暂停'
         parts = [self.phase, f'{int(monotonic() - self.started)}s']
         if self.sent:
             parts.append('↑ ' + byte_count(self.sent))

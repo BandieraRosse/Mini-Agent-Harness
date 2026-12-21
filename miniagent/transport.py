@@ -22,7 +22,6 @@ from .config import Config, _clean_key
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_EVENT_BYTES = 1024 * 1024
 TRANSIENT_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
-MAX_RETRY_AFTER = 30
 
 
 def _retry_after(value: str) -> float:
@@ -286,7 +285,7 @@ class Transport:
             raise failure from None
         delay = max(retry_after, min(0.5 * 2 ** attempt, 4.0))
         if activity := progress.get("activity"):
-            activity.retry(attempt + 1, self.config.max_retries, delay)
+            activity.retry(attempt + 1, self.config.max_retries, delay, failure.status)
         if self.cancel_event is not None:
             self.cancel_event.wait(delay)
         else:

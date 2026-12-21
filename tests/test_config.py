@@ -11,6 +11,15 @@ from miniagent.config import Config, Preferences, key_path, load_api_key, save_a
 
 
 class ConfigTests(unittest.TestCase):
+    def test_retry_after_limit_survives_profile_save(self):
+        prefs = Preferences()
+        prefs.data['max_retry_after'] = 30
+        prefs.save(prefs.config())
+        self.assertEqual(Preferences().config('openai').max_retry_after, 30)
+        for invalid in (True, -1, 3601, '30'):
+            with self.assertRaisesRegex(ValueError, 'max_retry_after'):
+                Config(max_retry_after=invalid)
+
     def test_hidden_prompt_callback_is_used_only_when_no_saved_key_exists(self):
         config = Config(provider='openai', base_url='https://example.com/v1')
         prompt = Mock(return_value='private-key')

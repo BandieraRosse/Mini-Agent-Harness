@@ -2,19 +2,41 @@
 from datetime import datetime
 
 from .input import MenuBack
-from .presentation import _clip
+from .presentation import _clip, terminal_text
 from .tables import get_cwidth
 
 
-def local_date(stamp):
+def local_date(stamp, now):
     try:
         date = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone()
-        days = (datetime.now().date() - date.date()).days
-        if days in (0, 1):
-            return ("今天" if not days else "昨天", date.strftime("%H:%M"))
+        days = (now.date() - date.date()).days
+        minutes = int((now - date).total_seconds() // 60)
+        if days == 0 and minutes >= 0:
+            if minutes < 60:
+                return "今天", f"{minutes} 分钟前" if minutes else "刚刚"
+            return "今天", f"{minutes // 60} 小时前"
+        if days == 1:
+            return "昨天", date.strftime("昨天 %H:%M")
         return "更早", date.strftime("%Y-%m-%d")
     except (ValueError, OverflowError, OSError):
-        return "更早", ""
+        return "更早", "时间未知"
+
+
+def session_label(row, now, width, state=""):
+    group, stamp = local_date(row["updated_at"], now)
+    prefix = stamp + " " * max(2, 13 - get_cwidth(stamp))
+    suffix = f"  ·  {state}" if state else ""
+    title = terminal_text(row["title"]).strip() or "未命名"
+    return group, prefix + _clip(title, max(6, width - get_cwidth(prefix + suffix))) + suffix
+
+
+def resume_choices(session):
+    rows = session.list_saved()[:30]
+    now = datetime.now().astimezone()
+    for row in rows:
+        yield row["id"], session_label(row, now, 72)[1]
+    yield "latest", "恢复最近的会话"
+    yield "manage", "会话管理"
 
 
 class SessionPicker:
@@ -24,14 +46,12 @@ class SessionPicker:
         self.query = query
         self.rows = {}
         width = self.ui.editor.app.output.get_size().columns if self.ui.editor else 100
+        now = datetime.now().astimezone()
         for row in manager.session.list_saved(searchable=True):
-            row["group"], stamp = local_date(row["updated_at"])
             state = manager.state(row)
             if row["id"] == manager.session.data["id"] and manager.session.viewer:
                 state = "当前只读"
-            suffix = f"  ·  {state}  ·  {stamp}"
-            title = _clip(self.ui._safe(row["title"] or "未命名"), max(6, width - get_cwidth(suffix) - 4))
-            row["label"] = title + suffix
+            row["group"], row["label"] = session_label(row, now, width - 4, state)
             self.rows[row["id"]] = row
 
     def matches(self):

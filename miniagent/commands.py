@@ -4,6 +4,7 @@ from .capture import capture
 from .capabilities import capability_status
 from .config import API_MODES, DISPLAYS, key_path, user_directory, write_private
 from .input import COMMON, MenuBack
+from .local_shell import open_shell
 from .panels import Panel, TITLES
 from .session_picker import SessionPicker
 from .settings import edit_key, select_source
@@ -372,6 +373,8 @@ def local(app, command, argument):
     ui = app.ui
     if command in {"/new", "/clear"}:
         app.new_session(clear=command == "/clear")
+    elif command == "/shell":
+        open_shell(app, argument)
     elif command == "/workspaces":
         show_workspaces(ui)
     elif command in ("/media", "/image"):

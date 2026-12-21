@@ -201,7 +201,9 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 
 ## 交互命令
 
-增强终端输入 `/` 默认列出 `/clear`、`/resume`、`/status`、`/model`、`/permissions`、`/skills`、`/search`、`/settings`、`/compact`、`/clarify`、`/help`、`/quit`。有待续任务时增加 `/continue`，有进程记录时增加 `/jobs`。只读查看会话时仅推荐允许的操作，并提供 `/takeover`。可输入命令前缀查找高级和兼容操作。启动参数分为 `miniagent --help`（常用）和 `miniagent --help-all`（全部）。
+增强终端输入 `/` 默认列出 `/clear`、`/resume`、`/status`、`/model`、`/permissions`、`/skills`、`/search`、`/settings`、`/shell`、`/compact`、`/clarify`、`/help`、`/quit`。有待续任务时增加 `/continue`，有进程记录时增加 `/jobs`。只读查看会话时仅推荐允许的操作，并提供 `/takeover`。可输入命令前缀查找高级和兼容操作。启动参数分为 `miniagent --help`（常用）和 `miniagent --help-all`（全部）。
+
+在本机前台终端单独输入 `/shell`，从工作区启动交互 Shell，输入 `exit` 返回原会话。Linux、macOS 和 Termux 优先使用 `$SHELL`，再找 Bash、sh；Windows 依次尝试 PowerShell 7、Windows PowerShell、cmd。`ask` 模式确认启动一次，`read-only` 禁用。内部命令以当前用户权限直接执行，不逐条审批，不受 `/jobs` 管理。MiniAgent 不采集 Shell 输入输出，也不发送给模型；Shell 自身可能保存历史。`cd` 和环境变量变动不会带回会话，文件修改会保留。
 
 Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端命令参考，并非所有条目都会出现在默认菜单。
 
@@ -300,7 +302,7 @@ miniagent -C /path/to/project --resume SESSION_ID --no-save
 
 会话保存 assistant/tool 的完整对应关系。`workspaces/<目录名-摘要>/sessions/SESSION_ID.json` 是完整检查点，旁边同名 `.jsonl` 是其后的增量；恢复时自动合并，显式保存或正常收尾时更新完整检查点。恢复后等待新指令；输入“检查当前状态后继续”即可。历史中的后台 job ID 不可在新进程使用，需要检查实际文件或重新运行必要的验证。强制关机后的未知结果不代表命令未执行。
 
-遇到连接/空闲读取超时可提高 `--timeout`（默认 120 秒）。尚未收到生成内容时，部分网络错误与 429/5xx 默认最多重试两次。模型请求遇到 HTTP 429 或 503 时，等待时间取本地退避和有效 `Retry-After`（秒数或 HTTP 日期）中的较大值。服务端要求等待超过 30 秒时停止自动重试，可稍后用 `/continue` 继续。收到内容后发生网络故障时不自动重试，不执行不完整工具调用。
+遇到连接/空闲读取超时可提高 `--timeout`（默认 120 秒）。尚未收到生成内容时，部分网络错误与 429/5xx 默认最多重试两次。模型请求遇到 HTTP 429 或 503 时，等待时间取本地退避和有效 `Retry-After`（秒数或 HTTP 日期）中的较大值。增强终端显示重试倒计时，按 Esc 可暂停。服务端要求单次等待超过 180 秒时停止自动重试，可稍后用 `/continue` 继续。用户 `config.json` 顶层可设置 `"max_retry_after": 30` 恢复旧上限（整数秒，范围 0～3600；0 表示不自动等待正值 `Retry-After`，不关闭本地退避）。收到内容后发生网络故障时不自动重试，不执行不完整工具调用。
 
 默认不限制单个任务的模型请求轮数；如需设定上限，可在启动时显式传入 `--max-rounds N`，达到上限后可用 `/continue` 继续（轮数与任务累计用时顺延递增）。上下文窗口默认 256,000 token，可用 `--context-tokens` 设置，最少 16,384。旧 `--context-chars` 是显式字符预算覆盖，仅用于兼容。
 

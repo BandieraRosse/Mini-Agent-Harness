@@ -411,7 +411,7 @@ class APITests(unittest.TestCase):
     def test_retry_after_respects_server_delay_and_bounds_wait(self):
         client = ChatClient(Config(max_retries=1), 'secret-token')
         for code, value, delay in [(429, '3', 3), (503, 'Thu, 01 Jan 1970 00:00:09 GMT', 9),
-                                   (429, 'bad', .5), (503, '31', None)]:
+                                   (429, 'bad', .5), (503, '180', 180), (503, '181', None)]:
             with self.subTest(value=value):
                 headers = Message()
                 headers['Retry-After'] = value
@@ -423,10 +423,29 @@ class APITests(unittest.TestCase):
                 if delay is None:
                     sleep.assert_not_called()
                     self.assertEqual(opener.call_count, 1)
-                    self.assertIn('Retry-After', str(caught.exception))
+                    self.assertIn('Retry-After 181s 超过上限 180s', str(caught.exception))
                 else:
                     sleep.assert_called_once_with(delay)
                     self.assertEqual(opener.call_count, 2)
+
+    def test_gateway_cooldown_can_be_cancelled_without_resending(self):
+        from miniagent.activity import Activity
+        client = ChatClient(Config(), 'fake')
+        client.activity = Activity()
+        client.cancel_event = threading.Event()
+        headers = Message()
+        headers['Retry-After'] = '87'
+        errors = [urllib.error.HTTPError(client.config.endpoint, code, 'busy', headers, io.BytesIO())
+                  for code in (500, 503)]
+        def wait(delay):
+            if delay == 87:
+                self.assertIn('HTTP 503 · 2/2', client.activity.label())
+                self.assertIn('Esc', client.activity.label())
+                client.cancel_event.set()
+        with patch.object(client._opener, 'open', side_effect=errors) as opener, \
+                patch.object(client.cancel_event, 'wait', side_effect=wait), self.assertRaises(KeyboardInterrupt):
+            client.complete([])
+        self.assertEqual(opener.call_count, 2)
 
     def test_responses_eof_retries_only_before_output(self):
         client = ChatClient(Config(max_retries=1), 'secret-token')

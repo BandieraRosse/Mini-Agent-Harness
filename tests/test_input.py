@@ -36,6 +36,20 @@ class TextBoundaryTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("prompt_toolkit"), "Optional terminal extra is not installed")
 class EnhancedInputTests(unittest.TestCase):
+    def test_resume_menu_displays_time_and_name_but_submits_id(self):
+        from datetime import datetime
+        from unittest.mock import Mock
+        from miniagent.session_picker import resume_choices
+
+        session = Mock()
+        session.list_saved.return_value = [
+            dict(id="20260101-abcdef", title="修复终端", updated_at=datetime.now().astimezone().isoformat())]
+        choices = {"resume": lambda: resume_choices(session)}
+        first = self.choices("/resume ", choices=choices)[0]
+        self.assertEqual(first.display_text.split(), ["刚刚", "修复终端"])
+        self.assertEqual(first.text, "20260101-abcdef")
+        self.assertEqual(self.read("/resume \x1b[B\r", choices), "/resume 20260101-abcdef")
+
     def choices(self, text, **kwargs):
         from prompt_toolkit.completion import CompleteEvent
         from prompt_toolkit.document import Document
@@ -69,7 +83,7 @@ class EnhancedInputTests(unittest.TestCase):
         choices = self.choices("/")
         self.assertEqual({c.text for c in choices}, {
             "/clear", "/resume", "/status", "/model", "/permissions", "/skills",
-            "/search", "/compact", "/clarify", "/settings", "/help", "/quit"})
+            "/search", "/compact", "/clarify", "/settings", "/shell", "/help", "/quit"})
         self.assertEqual([c.text for c in self.choices("/", menu=lambda: {"jobs"})], ["/jobs"])
         self.assertEqual([c.text for c in self.choices("/image s")], ["screenshot"])
         self.assertEqual([c.text for c in self.choices("/resume m")], ["manage"])

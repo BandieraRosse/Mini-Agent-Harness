@@ -19,6 +19,7 @@ from .processes import ProcessManager
 from .security import Redactor
 from .sessions import Session, now
 from .session_manager import SessionManager
+from .session_picker import resume_choices
 from .lifecycle import IdleTimeout, TerminalPolicy, log_event
 from .skills import SkillLibrary
 from .tools import ToolRegistry
@@ -397,7 +398,7 @@ class Application:
             ui.completer.menu = lambda: commands.menu_names(self)
             ui.completer.skill_choices = self.skills.list
             ui.completer.choices["model"] = lambda: self.known_models
-            ui.completer.choices["resume"] = lambda: ["latest", "manage", *[item["id"] for item in self.session.list_saved()[:30]]]
+            ui.completer.choices["resume"] = lambda: resume_choices(self.session)
         self.bind_agent()
         if args.resume:
             self._show_restored(initial=True)

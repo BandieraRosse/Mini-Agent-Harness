@@ -57,6 +57,13 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _activity_time(row):
+    try:
+        return datetime.fromisoformat(row["updated_at"].replace("Z", "+00:00")).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return float("-inf")
+
+
 def journal_path(path):
     journal = path.with_suffix('.jsonl')
     if journal.is_symlink():
@@ -504,7 +511,7 @@ class Session:
                 items.append(row)
             except (ValueError, OSError, AttributeError, TypeError):
                 continue
-        return sorted(items, key=lambda row: row["updated_at"], reverse=True)
+        return sorted(items, key=_activity_time, reverse=True)
 
     def _listing(self, path, data):
         title = data.get("title") or next((m.get("content", "") for m in data["messages"]
@@ -523,7 +530,7 @@ class Session:
             items = self.list_saved()
             if not items:
                 raise ValueError("No saved sessions in this project")
-            identifier = max(items, key=lambda item: item["updated_at"])["id"]
+            identifier = items[0]["id"]
         if not re.fullmatch(r"[A-Za-z0-9_-]+", identifier):
             raise ValueError("Use a session ID from /sessions")
         if not (self.directory / f"{identifier}.json").is_file():

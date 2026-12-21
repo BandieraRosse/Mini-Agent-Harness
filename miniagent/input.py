@@ -27,7 +27,7 @@ class Command:
     aliases: tuple = ()
 
 
-COMMON = frozenset("clear resume status model permissions skills search settings compact clarify help quit".split())
+COMMON = frozenset("clear resume status model permissions skills search settings compact clarify shell help quit".split())
 
 
 COMMANDS = (
@@ -54,6 +54,7 @@ COMMANDS = (
             ("summary", "turns", "audit", "history", "budget", "logs")),
     Command("continue", "恢复等待结果、中断或达到轮次上限的任务"),
     Command("jobs", "查看当前进程及近期命令的状态"),
+    Command("shell", "打开本地交互终端，输入 exit 返回会话"),
     Command("cancel", "停止指定的后台任务", "JOB_ID"),
     Command("new", "开始新会话，保留旧会话供恢复"),
     Command("settings", "配置 API 来源、URL、模型和密钥"),
@@ -332,9 +333,11 @@ class SlashCompleter:
         if callable(choices):
             choices = choices()
         labels = {"ask": "每次修改或运行命令前确认", "trust": "信任当前项目会话", "latest": "恢复最近的会话"}
-        for value in choices:
+        for choice in choices:
+            value, display = choice if isinstance(choice, tuple) else (choice, None)
             if value.startswith(tail):
-                yield self._completion(value, start_position=-len(tail), display_meta=labels.get(value, command.description))
+                yield self._completion(value, start_position=-len(tail), display=display,
+                                       display_meta="" if display else labels.get(value, command.description))
 
     async def get_completions_async(self, document, complete_event):
         for item in self.get_completions(document, complete_event):
