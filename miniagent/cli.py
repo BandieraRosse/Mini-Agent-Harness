@@ -41,6 +41,8 @@ def nonnegative(value):
 
 
 def _terminal_options(result):
+    result.add_argument("--clarify", action="store_true", help="Clarify the next new task before execution")
+    result.add_argument("--max-questions", type=positive_int, default=3, help="Maximum answers per clarification (default 3)")
     result.add_argument("--no-auto-title", action="store_true", help="Use the first message as title without an extra model request")
     result.add_argument("--manager", action="store_true", help="Open session manager")
     result.add_argument("--idle-timeout", type=nonnegative, metavar="MIN", help="Exit after terminal detachment (default 30 minutes, 0 disables)")
@@ -181,6 +183,7 @@ class Application:
         self.args, self.workspace, self.ui = args, args.workspace, ui
         self.session = self.processes = self.key = None
         self.connected = False
+        self.clarify_next = getattr(args, "clarify", False)
         self.pending_images = []
         self.manager = SessionManager(self)
         self.policy = None
@@ -563,6 +566,12 @@ class Application:
         if prompt is not None and not prompt.strip():
             return False
         self.connect()
+        if prompt and self.clarify_next:
+            from .clarification import clarify_task
+            self.clarify_next = False
+            prompt = clarify_task(self, prompt)
+            if prompt is None:
+                return False
         attachments = ()
         if self.pending_images and prompt:
             images.require_images(self.config, self.args.vision)

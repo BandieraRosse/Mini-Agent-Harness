@@ -57,6 +57,7 @@ COMMANDS = (
     Command("settings", "配置 API 来源、URL、模型和密钥"),
     Command("provider", "切换 API 来源", "[deepseek|openai]", ("deepseek", "openai")),
     Command("compact", "压缩较早的对话上下文", "[本次压缩要求]"),
+    Command("clarify", "先只读调查，再澄清影响交付的要求", "[任务]"),
     Command("help", "显示命令和快捷键"),
     Command("image", "添加图片到下一任务，或查看待发数量", "[路径|paste|screenshot|#编号|clear]",
             ("paste", "screenshot", "clear")),

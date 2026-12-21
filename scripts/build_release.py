@@ -143,7 +143,8 @@ def _wheel_files(data, name, version):
 def _source_files():
     paths = [ROOT / "LICENSE", ROOT / "agent.py", ROOT / "scripts" / "install.py"]
     paths.append(ROOT / "miniagent" / "assets" / "tools" / "apply_patch.lark")
-    for name in ("instructions", "compact", "legacy_compact", "continue", "native_continue", "phase_conflict", "exploration"):
+    for name in ("instructions", "compact", "legacy_compact", "continue", "native_continue", "phase_conflict",
+                 "exploration", "clarify"):
         paths.append(ROOT / "miniagent" / "prompts" / f"{name}.md")
     paths.extend(sorted((ROOT / "miniagent").glob("*.py")))
     for name in ("index.html", "style.css", "app.js"):

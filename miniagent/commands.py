@@ -191,7 +191,13 @@ def info_panel(app, command, argument):
 
 def work(app, command, argument):
     ui, agent = app.ui, app.agent
-    if command == "/continue":
+    if command == "/clarify":
+        app.clarify_next = True
+        if argument:
+            app.run_task(argument)
+        else:
+            ui.notice("下一条新任务将先澄清需求。")
+    elif command == "/continue":
         if argument:
             raise ValueError("用法：/continue（不接受参数）")
         if not agent.can_continue:
@@ -316,7 +322,7 @@ def local(app, command, argument):
         show_workspaces(ui)
     elif command in ("/media", "/image"):
         image_command(app, argument)
-    elif command in {"/continue", "/cancel", "/compact"}:
+    elif command in {"/continue", "/cancel", "/compact", "/clarify"}:
         work(app, command, argument)
     elif command in TITLES:
         panel = info_panel(app, command, argument)

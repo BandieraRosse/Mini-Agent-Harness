@@ -14,6 +14,8 @@
 
 ## 快速开始
 
+遇到需要用户决定的业务规则时，输入 `/clarify 给订单增加批量更新`，或用 `miniagent --clarify --max-questions 3 -p "给订单增加批量更新"`。先只读调查，必要时提问，再按原权限执行。见[需求澄清与实验依据](docs/clarification.md)。
+
 Windows、Linux 和 macOS 均可在仓库根目录用 Python 3.10+（含 `venv`、`pip`）启动，无需安装 Make。首次启动自动创建 `.venv` 并安装增强终端依赖，随后运行当前源码。复用 `dist/wheels/` 的校验缓存，缓存缺失或损坏时从官方 PyPI 下载。
 
 ```powershell

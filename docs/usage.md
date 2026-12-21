@@ -4,6 +4,12 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
+## 需求澄清
+
+终端输入 `/clarify 任务`，或单独输入 `/clarify` 让下一条新任务先做只读调查。启动参数 `--clarify` 同样只作用一次。`--max-questions N` 指定最多回答几次，默认 3，必须为正整数，单独设置不会启用澄清。
+
+调查可能不提问。答复时输入空行或 `/stop` 可取消任务，达到上限或模型确认已足够明确时进入原权限下的任务执行。只想梳理需求时请同时使用 `--read-only`。澄清依赖终端问答，仅支持文本和工作区文件，待发附件不会被消耗。详见[适用场景、示例与实验依据](clarification.md)。
+
 ## 联网搜索与网页读取
 
 默认 `/search auto`。内置 8443、官方 OpenAI 和官方 DeepSeek 的 Responses 请求优先使用厂商搜索：8443 上的 GPT 与 Claude 声明 `web_search`，DeepSeek 声明 `deepseek_web_search`（含深度搜索的打开页面步骤，单步失败不影响整轮）。Gemini 保留本地 `web_search` 工具，由独立的 Google 原生搜索请求执行。其他端点、Chat、逐次审批模式或接口明确拒绝厂商搜索时，提供 MiniAgent 的 Bing 搜索。
