@@ -132,7 +132,7 @@ def request_size(messages, schemas, config, *, chars=False):
         from . import chat, responses
         adapter = responses if config.uses_responses else chat
         return estimate_tokens(adapter.payload(config, messages, schemas, True))
-    omitted = {"responses_items", "responses_reasoning", "reasoning_source"}
+    omitted = {"responses_items", "responses_reasoning", "reasoning_source", "native_search", "search_notes", "search_lead"}
     if getattr(config, "provider", None) == "openai" and not getattr(config, "uses_responses", False):
         omitted.add("reasoning_content")
     normalized = [
@@ -270,7 +270,7 @@ def model_history(messages, preview_count=0, limit=None):
         if item["role"] != "tool":
             names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
             private = {"reasoning_summary", "summary_seconds", "reply_seconds", "deepseek_thinking",
-                       "images", "input_images", "runtime_notice", "search_notes", "search_lead"}
+                       "images", "input_images", "runtime_notice", "search_notes", "search_lead", "native_search"}
             yield {k: v for k, v in item.items() if k not in private}
         else:
             name = names.get(item["tool_call_id"])

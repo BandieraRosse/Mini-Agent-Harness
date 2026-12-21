@@ -128,7 +128,10 @@ def search_records(message, safe, group):
     if (lead := message.get("search_lead")) and lead.strip():
         body = safe(lead.strip())
         records.append(TextRecord(body + '\n\n', markdown=True, body_tokens=estimate_tokens(body)))
-    if record := search_note_record([safe(note) for note in message.get("search_notes") or ()], group=group):
+    if "native_search" in message:
+        from .native_search import native_records
+        records.extend(native_records(message["native_search"], safe, group))
+    elif record := search_note_record([safe(note) for note in message.get("search_notes") or ()], group=group):
         records.append(record)
     return records
 
@@ -333,7 +336,8 @@ class Transcript:
             self._changed()
 
     def search_record(self, notes, lead=None):
-        records = search_records({"search_notes": notes, "search_lead": lead}, self._safe, self._group)
+        message = notes if isinstance(notes, dict) else {"search_notes": notes, "search_lead": lead}
+        records = search_records(message, self._safe, self._group)
         if not records:
             return
         with self._lock:

@@ -28,7 +28,7 @@ def _flush_tool_images(clean_messages, pending_images):
 
 _STRIP_FIELDS = (
     "tool_image", "tool_ms", "started_ms", "parallel", "summary_seconds", "reply_seconds", "deepseek_thinking",
-    "reasoning_source", "search_notes", "search_lead", "reasoning_summary",
+    "reasoning_source", "search_notes", "search_lead", "reasoning_summary", "native_search",
     "responses_reasoning", "responses_items", "phase_confirmation",
 )
 

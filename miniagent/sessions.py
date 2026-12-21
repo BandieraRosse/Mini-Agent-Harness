@@ -96,6 +96,9 @@ def _legacy_reasoning(message):
 
 
 def _validate_display(message):
+    if "native_search" in message:
+        from .native_search import validate
+        validate(message["native_search"])
     if "search_notes" in message and (not isinstance(message["search_notes"], list)
                                       or not all(isinstance(note, str) for note in message["search_notes"])):
         raise ValueError("Invalid stored search details")

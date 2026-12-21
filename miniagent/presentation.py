@@ -201,12 +201,14 @@ def _heading(record, width):
 
 def _web_heading(name, args, result):
     if name == "web_search":
+        if "native_label" in result:
+            return result["native_label"], _short(args.get("query", "")), result["native_detail"]
         count = len(result.get("results", []))
         engine = {"bing": "Bing", "exa": "Exa", "google": "Google", "native": "厂商"}.get(result.get("provider"), "")
         if not result.get("ok"):
             suffix = ""
         elif not count and result.get("provider") == "native":
-            suffix = " · 未返回来源"
+            suffix = " · 来源信息不可用"
         else:
             suffix = f" · {count} 条结果"
         return "Web search" + (f" · {engine}" if engine else ""), _short(args.get("query", "")), suffix
@@ -425,6 +427,8 @@ def _details(record, result):
 
 
 def _status(record, failed, running, result):
+    if "native_label" in result:
+        return {True: "已完成", False: "失败", None: "状态未知"}[result.get("ok")]
     if record.interrupted:
         return "已中断"
     if result.get("denied") or result.get("declined"):
@@ -451,7 +455,8 @@ def _tool_heading(record, width, state, failed, running, result):
     if suffix:
         fragments.append(("" if record.name == "run_command" else "class:tool.muted", suffix))
     status = _status(record, failed, running, result)
-    fragments.append((f"class:tool.{state}", f" · {status}"))
+    if not result.get("citation_only"):
+        fragments.append((f"class:tool.{state}", f" · {status}"))
     return fragments
 
 
@@ -525,6 +530,8 @@ def _tool_state(record, detailed):
     running = record.streaming or not failed and (
         (record.result is None and not record.live_status) or result.get("status") == "running")
     state = "error" if failed else "running" if running else "success"
+    if "native_label" in result and result.get("ok") is None:
+        state = "muted"
     return result, failed, running, state
 
 
@@ -550,7 +557,7 @@ def _file_preview(record, result, width, interactive):
 
 
 def _web_preview(record, result, width, interactive):
-    if not interactive or record.name not in {"web_search", "web_fetch"} or not result.get("ok"):
+    if not interactive or record.name not in {"web_search", "web_fetch"} or not result.get("ok", "native_label" in result):
         return []
     if record.name == "web_fetch":
         lines = str(result.get("content") or "").splitlines()
@@ -583,11 +590,12 @@ def search_note_record(notes, group=0) -> ToolRecord | None:
                 results.append({"title": title.strip() or url, "url": url, "snippet": ""})
             elif rest:
                 results.append({"title": rest, "url": rest, "snippet": ""})
-    queries = [q.strip() for q in query.split("、") if q.strip()] if query else []
+    detail = f"{len(results)} 条结果" if results else "来源信息不可用"
     return ToolRecord(
         "web_search",
         {"query": query},
-        {"ok": True, "provider": "native", "queries_used": queries, "results": results},
+        {"provider": "native", "queries_used": [query] if query else [], "results": results,
+         "native_label": "Web search · 厂商 · 历史摘要", "native_detail": " · " + detail},
         group=group,
     )
 

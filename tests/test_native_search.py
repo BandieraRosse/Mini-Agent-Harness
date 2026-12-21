@@ -156,7 +156,8 @@ class NativeSearchDisplay(unittest.TestCase):
     def test_empty_native_search_says_no_sources(self):
         record = search_note_record(["模型调用了厂商自带搜索 · harness"])
         text = "".join(t for _, t in tool_fragments(record))
-        self.assertIn("未返回来源", text)
+        self.assertIn("来源信息不可用", text)
+        self.assertIn("状态未知", text)
         self.assertNotIn("0 条结果", text)
         record = search_note_record(["模型调用了厂商自带搜索 · harness", "来源 · A https://a.org"])
         self.assertIn("1 条结果", "".join(t for _, t in tool_fragments(record)))

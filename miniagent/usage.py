@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import re
 
@@ -90,6 +91,47 @@ def _observe(message, call, rows, recent):
         _compare(call, ('file', result.get('path')), result, recent[name], row)
 
 
+def _native(message, row):
+    trace = message.get("native_search")
+    if not trace:
+        if any(n.startswith("模型调用了厂商自带搜索") for n in message.get("search_notes", ())):
+            row["legacy"] += 1
+        return
+    from .native_search import validate
+    validate(trace)
+    actions = trace["actions"]
+    row["responses"] += int(bool(actions or trace["unlinked"] or trace["truncated"]))
+    row["unlinked"] += trace["unlinked"]
+    row["cut"] += int(trace["truncated"]) + int(trace["citations_count"] > len(trace["citations"]))
+    row["citations"] += trace["citations_count"]
+    row["sources"] += len({s["url"] for a in actions for s in a["sources"]})
+    for a in actions:
+        row["actions"] += 1
+        row[a["action"] if a["action"] != "unknown" else "unknown_kind"] += 1
+        row[a["status"]] += 1
+        row[a["action"], a["status"]] += 1
+        row["terms"] += len(a["queries"])
+        row[a["sources_state"]] += 1
+        row["cut"] += int(a["sources_truncated"] or a["queries_truncated"])
+        if a["observed_ms"] is not None:
+            row["timed"] += 1
+            row["ms"] += a["observed_ms"]
+
+
+def _native_report(r):
+    if not r or os.getenv("MINIAGENT_SEARCH_STATS") == "0":
+        return
+    elapsed = f"{r['ms']/r['timed']:.1f}ms" if r["timed"] else "未知"
+    yield (f"厂商搜索 · 结构化响应 {r['responses']} · 旧摘要 {r['legacy']} · 未关联响应 {r['unlinked']} · "
+           f"动作 {r['actions']} · 查询 {r['search']} · 可见词条 {r['terms']}")
+    for kind in ("search", "open_page", "find_in_page", "unknown"):
+        if r[kind if kind != "unknown" else "unknown_kind"]:
+            yield (f"  {kind} · 完成 {r[kind, 'completed']} · 失败 {r[kind, 'failed']} · 未知 {r[kind, 'unknown']}")
+    yield (f"  来源有值 {r['present']} · 空列表 {r['empty']} · 未观察 {r['not_observed']} · 解析异常 {r['invalid']}"
+           f" · 响应内去重可见来源 {r['sources']} · 响应内去重回答引用 {r['citations']} · 截断标记 {r['cut']}")
+    yield (f"  平均客户端观察耗时 {elapsed} (n={r['timed']}/{r['actions']}) · 独立 token 和费用不可用")
+
+
 def summarize(data):
     messages = data['messages']
     calls = tool_statistics(messages)
@@ -107,6 +149,8 @@ def summarize(data):
         if m['role'] == 'tool':
             _observe(m, calls[m['tool_call_id']], rows, recent)
         else:
+            if m["role"] == "assistant" and ("native_search" in m or "search_notes" in m):
+                _native(m, rows["native"])
             total['text'] += history_tokens(m)
             count = _requests(m, calls, rows)
             if in_turn:
@@ -151,8 +195,9 @@ def _count(row):
 def report(rows):
     t = rows['total']
     yield f"会话 {t['sessions']} · 跳过 {t['skipped']} · 调用 {t['calls']}（自动轮询 {t['auto']}）"
+    yield from _native_report(rows.get("native"))
     for name, row in sorted(rows.items(), key=lambda pair: -_count(pair[1])):
-        if not _count(row):
+        if name == "native" or not _count(row):
             continue
         elapsed = f"{row['ms']/row['timed']:.1f}ms (n={row['timed']})" if row['timed'] else '未知'
         success = _rate(row['ok'], row['ok'] + row['failed'])

@@ -85,7 +85,9 @@ class ReplyDisplay:
     def _search(self, message):
         notes = message.get("search_notes")
         if hasattr(self.ui, "search_record"):
-            if notes or message.get("search_lead"):
+            if "native_search" in message:
+                self.ui.search_record(message)
+            elif notes or message.get("search_lead"):
                 self.ui.search_record(notes or [], lead=message.get("search_lead"))
         else:
             for note in notes or ():

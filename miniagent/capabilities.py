@@ -6,6 +6,7 @@ from dataclasses import replace
 from .config import DEEPSEEK_OFFICIAL_BASES, PROVIDERS
 from .tool_protocol import CUSTOM_TOOLS
 from .transport import APIError
+from .native_search import OPTION
 
 
 VERIFIED_GRAMMAR = {("openai", PROVIDERS["openai"][0], "gpt-6.3-astra")}
@@ -111,6 +112,10 @@ def missing_endpoint(error, config, detail):
 
 def unsupported(error, payload, config, compacting):
     detail = str(error).lower()
+    if OPTION in detail and OPTION in payload.get("include", ()):
+        if error.status in (400, 422) and any(s in detail for s in ("unsupported", "not supported", "unknown parameter")):
+            raise APIError("来源扩展不受支持，请取消 MINIAGENT_SEARCH_SOURCES_BASE 后再请求。", error.status) from None
+        return None
     if missing_endpoint(error, config, detail):
         return "chat"
     if compacting and error.status == 400 and "to turn thinking off" in detail and "reasoning" in payload:

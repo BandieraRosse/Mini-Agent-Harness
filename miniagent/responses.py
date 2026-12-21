@@ -3,6 +3,7 @@
 import json
 
 from .messages import PHASES
+from .native_search import CITATION_TYPES, Trace, include_sources
 from .presentation import SEARCH_PROGRESS
 from .images import parts
 from .capabilities import grammar_tools, replayable
@@ -17,7 +18,6 @@ PHASE_INSTRUCTION = (
 )
 # OpenAI and gateways cite with url_citation; Anthropic-style gateways keep
 # web_search_result_location. Both carry url and title.
-CITATION_TYPES = ("url_citation", "web_search_result_location")
 MAX_SEARCH_SOURCES = 20
 
 
@@ -101,6 +101,7 @@ def request_body(config, items, tools, stream, allow_grammar=True):
         result["reasoning"]["effort"] = config.reasoning_effort
     if tools:
         result["tools"] = [response_tool(config, tool["function"], grammar) for tool in tools]
+        include_sources(result, config.api_base)
     return result
 
 
@@ -283,7 +284,7 @@ def _collect_message_sources(content, sources, by_url, texts):
                 _add_source(ref.get("url"), ref.get("title"), sources, by_url)
 
 
-def completion(result, phase_fields=None, transport=None):
+def completion(result, phase_fields=None, transport=None, trace=None):
     if not isinstance(result, dict):
         raise APIError("Responses API returned an invalid response")
     if result.get("status") != "completed":
@@ -296,8 +297,7 @@ def completion(result, phase_fields=None, transport=None):
     except ValueError as exc:
         raise APIError(str(exc)) from None
     message["responses_items"] = items
-    if notes := search_notes(result["output"]):
-        message["search_notes"] = notes
+    (trace or Trace()).finish(result["output"], message)
     if phase_fields is not None:
         _phase_fields(phase_fields, "response", result)
         for item in result["output"]:
@@ -333,7 +333,7 @@ def stream(client, response, callbacks, progress, phase_fields):
     custom_inputs = {}
     summary_parts = {}
     reasoning_parts = {}
-    searches = {}
+    searches = Trace()
     text_key = None
     preview_enabled = on_text is not None
     terminal = ("response.completed", "response.incomplete", "response.failed", "error")
@@ -376,9 +376,9 @@ def stream(client, response, callbacks, progress, phase_fields):
         result = chunk.get("response")
         if kind != "response.completed" and (not isinstance(result, dict) or result.get("status") == "completed"):
             raise APIError("Responses API did not finish successfully; no tool calls were accepted")
-        result = completion(result, phase_fields, "responses/sse")
+        result = completion(result, phase_fields, "responses/sse", searches)
         message = result["choices"][0]["message"]
-        finish_parts(message, chunk["response"]["output"])
+        finish_parts(message)
         if on_tool:
             calls = result["choices"][0]["message"].get("tool_calls", [])
             for index, call in enumerate(calls):
@@ -387,22 +387,20 @@ def stream(client, response, callbacks, progress, phase_fields):
                     on_tool({"index": len(previews) + index, "id": call["id"], **call["function"]})
         return result
 
-    def finish_parts(message, output):
+    def finish_parts(message):
         if summary_parts and not message.get("reasoning_summary"):
             message["reasoning_summary"] = "\n".join(summary_parts[k] for k in sorted(summary_parts))
         if reasoning_parts and not message.get("reasoning_content"):
             message["reasoning_content"] = "".join(reasoning_parts[k] for k in sorted(reasoning_parts))
-        if searches and not any(item["type"] == "web_search_call" for item in output):
-            message["search_notes"] = search_notes(searches.values()) + message.get("search_notes", [])
 
     def update_item(kind, chunk):
         item = chunk.get("item")
         if not isinstance(item, dict):
             return
         if item.get("type") == "web_search_call":
-            if not searches:
+            if not any(r.get("seen") for r in searches.rows) and not searches.unlinked:
                 client.notice(SEARCH_PROGRESS + "…")
-            searches[str(chunk.get("output_index", 0))] = item
+            searches.observe(item, chunk.get("output_index"))
         if kind == "response.output_item.done" and item.get("type") == "reasoning":
             for field, target, expected in (("summary", summary_parts, "summary_text"),
                                             ("content", reasoning_parts, "reasoning_text")):
@@ -479,6 +477,7 @@ def stream(client, response, callbacks, progress, phase_fields):
     activity = progress.get("activity")
     for event in _events(response, "a Responses terminal event", terminal_events=terminal, activity=activity):
         kind, chunk = parse_event(event)
+        searches.event(kind, chunk)
         if activity and kind.endswith(".delta"):
             activity.delta(kind, chunk.get("delta"))
         update_thinking(kind, chunk)
