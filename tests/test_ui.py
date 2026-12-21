@@ -278,7 +278,7 @@ class UITests(unittest.TestCase):
         terminal.stream('**重')
         self.assertEqual(terminal.fragments(), [('', '**重')])
         terminal.stream('点**\n`**code**`')
-        self.assertIn(('class:heading', '重点'), terminal.fragments())
+        self.assertIn(('class:md.strong', '重点'), terminal.fragments())
         self.assertIn(('', '`**code**`'), terminal.fragments())
         terminal.end_stream()
         self.assertIn(('class:md.code', '**code**'), terminal.fragments())

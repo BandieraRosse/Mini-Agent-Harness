@@ -9,17 +9,18 @@ from .tables import table
 
 
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
-_HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
+_HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.+)")
 _BULLET = re.compile(r"( *)([-+*]|\d{1,9}[.)])([ \t]+)(.*)")
 _INLINE = re.compile(
     r"\\(?P<escaped>[!-/:-@\[-`{-~])"
     r"|(?<!`)(?P<code>`+)(?!`)(?P<literal>.+?)(?<!`)(?P=code)(?!`)"
     r"|(?<!\*)\*\*(?P<strong>[^\s*](?:[^*]*?[^\s*])?)\*\*(?!\*)"
+    r"|(?<![\w*])\*(?P<emphasis>[^\s*`](?:[^*`]*?[^\s*`])?)\*(?![\w*])"
     r"|\[(?P<label>[^\[\]]+)\]\((?P<url>https?://[^\s()]+)\)"
 )
 
 
-def _inline(line, base=""):
+def _inline(line, base="", *, list_item=False):
     last = 0
     for match in _INLINE.finditer(line):
         if match.start() > last:
@@ -29,7 +30,10 @@ def _inline(line, base=""):
         elif match["code"]:
             yield "class:md.code", match["literal"]
         elif match["strong"]:
-            yield "class:heading", match["strong"]
+            strong = "class:md.lead" if list_item and match.start() == 0 else "class:md.strong"
+            yield base or strong, match["strong"]
+        elif match["emphasis"]:
+            yield "class:md.emphasis", match["emphasis"]
         else:
             # Keep the destination visible and copyable; this is not an OSC hyperlink.
             yield "class:md.link", match["label"]
@@ -59,7 +63,7 @@ def _table(lines, index, width):
     if len(header) != len(rules) or not all(re.fullmatch(':?-{3,}:?', rule) for rule in rules):
         return
     alignment = [_alignment(rule) for rule in rules]
-    rows = [[list(_inline(value, 'class:heading')) for value in header]]
+    rows = [[list(_inline(value, 'class:md.header')) for value in header]]
     end = index + 2
     while end < len(lines) and '|' in lines[end]:
         parts = _cells(lines[end])
@@ -99,13 +103,14 @@ def _line(line, newline):
     heading = _HEADING.fullmatch(line)
     bullet = _BULLET.fullmatch(line)
     if heading:
-        yield from _inline(re.sub(r"[ \t]+#+[ \t]*$", "", heading[1]), "class:heading")
+        level = min(len(heading[1]), 3)
+        yield from _inline(re.sub(r"[ \t]+#+[ \t]*$", "", heading[2]), f"class:md.h{level}")
     elif line.startswith(("    ", "\t")) and not bullet:
         yield "class:md.code", line
     elif bullet:
         marker = "•" if bullet[2] in "-+*" else bullet[2]
-        yield "class:tool.muted", bullet[1] + marker + bullet[3]
-        yield from _inline(bullet[4])
+        yield "class:md.list", bullet[1] + marker + bullet[3]
+        yield from _inline(bullet[4], list_item=True)
     else:
         yield from _inline(line)
     if newline:

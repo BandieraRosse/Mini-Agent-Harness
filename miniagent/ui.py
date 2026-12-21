@@ -26,7 +26,10 @@ STYLES = {
     'tool.command': 'bold', 'diff.add': 'ansigreen', 'diff.remove': 'ansired',
     'diff.header': 'ansicyan', 'user': 'bg:#34373d #e5e7eb', 'divider': 'ansibrightblack', 'notice': 'ansibrightblack',
     'error': 'ansired', 'heading': 'bold', 'toolbar': 'reverse',
-    'path': 'ansicyan', 'md.code': 'ansicyan', 'md.link': 'ansiblue underline',
+    'path': '#89b4fa', 'md.code': '#7dcfff', 'md.link': '#70a5fd underline',
+    'md.h1': '#ffb86c bold', 'md.h2': '#e5a567 bold', 'md.h3': '#e5c07b bold',
+    'md.strong': '#ff8080 bold', 'md.lead': '#ffb86c bold', 'md.emphasis': '#c4a7e7 italic',
+    'md.list': '#e5c07b', 'md.header': 'bold',
     'input': 'bg:#34373d #e5e7eb', 'input.paste': 'bg:#34373d ansicyan', 'input.prompt': 'ansicyan bold',
     'pending.title': 'ansiyellow', 'pending': '#a1a8b3',
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
@@ -41,7 +44,9 @@ ANSI = {'tool.running': '33', 'tool.success': '32', 'tool.error': '31',
         'tool.muted': '2', 'tool.command': '1', 'diff.add': '32',
         'diff.remove': '31', 'diff.header': '36', 'user': '36',
         'notice': '2', 'error': '31', 'heading': '1', 'path': '36',
-        'md.code': '36', 'md.link': '4;34'}
+        'md.code': '36', 'md.link': '4;34', 'md.header': '1',
+        'md.h1': '1;33', 'md.h2': '1;33', 'md.h3': '1;33',
+        'md.strong': '1;91', 'md.lead': '1;33', 'md.emphasis': '3;35', 'md.list': '33'}
 
 
 class Terminal(Transcript):
