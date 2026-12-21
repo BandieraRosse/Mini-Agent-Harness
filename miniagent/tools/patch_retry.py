@@ -43,7 +43,7 @@ def cacheable(sections):
     return size <= 512_000 and count <= 12_000
 
 
-def mismatch(sections, fingerprints, failures, missed, redact):
+def mismatch(sections, fingerprints, failures, missed, redact, attempt):
     for item in failures:
         for field in ("expected", "actual"):
             if field in item:
@@ -52,14 +52,18 @@ def mismatch(sections, fingerprints, failures, missed, redact):
     first = failures[0]
     message = (f"{first['path'][:120]} hunk {first['hunk']}: {first['reason']}. "
                f"{missed}/{total} failed. No files modified.")
-    result = tool_failure("PATCH_CONTEXT_MISMATCH", message, files_modified=False,
+    code = ("PATCH_CONTEXT_MISMATCH", "PATCH_REREAD_REQUIRED", "PATCH_RETRY_LIMIT")[attempt - 1]
+    result = tool_failure(code, message, files_modified=False,
                           failed_hunks=failures, failed_count=missed, total_hunks=total,
                           diagnostics_truncated=missed > len(failures))
     pending = None
-    if missed == len(failures) and cacheable(sections):
+    if attempt == 1 and missed == len(failures) and cacheable(sections):
         pending = PendingPatch(secrets.token_hex(8), time.monotonic() + 600, sections, fingerprints, failures)
         result.update(patch_id=pending.id, next_action=(
             "Nearby text is a hint, not a match. Check every failed hunk. "
             "Use repair_patch with patch_id and a context patch containing only the corrected failed hunks "
             "in original order per file. All files will be rechecked."))
+    if any(e["reason"] == "no_match" and e.get("expected", "").strip() in
+           ("*** End Patch", "*** End of File") for e in failures):
+        result["next_action"] += " An indented end marker counts as existing text; control markers start in column one."
     return pending, result

@@ -594,6 +594,8 @@ class Agent:
         if prompt is not None or getattr(self, "_edit_turn", None) != key:
             self._edit_turn = key
             self._edit_recovery = EditRecovery()
+            if hasattr(self.tools, "reset_patch_state"):
+                self.tools.reset_patch_state()
             if hasattr(self.tools, "changes"):
                 self.tools.changes = ChangeTracker()
         self._turn_base_elapsed = float(turn.get("elapsed_seconds") or 0.0)

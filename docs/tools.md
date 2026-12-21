@@ -28,6 +28,8 @@
 | `NOT_FOUND` / `FILE_EXISTS` / `UNSUPPORTED_FILE` | 检查路径、现有内容和文件格式。 |
 | `EDIT_CONFLICT` | 重新读取受影响文件，再生成修改。 |
 | `PATCH_CONTEXT_MISMATCH` | 按诊断修正失败块。有 ID 时使用 `repair_patch`，否则重新构造完整补丁。 |
+| `PATCH_REREAD_REQUIRED` / `PATCH_RETRY_LIMIT` | 同任务、路径、内容版本、块号和原因的第二次失配先重读再重建，第三次停止自动修复。换 ID、重读或重新提交不重置。 |
+| `PATCH_EMPTY_FILE` | 零字节文件无上下文。核实路径后用 `replace_text`，显式指定 `initialize_empty=true`、空 `old_text` 和非空 `new_text`，仍需审批并复核文件身份。新文件直接用 `create_file`，不要预建占位文件。 |
 | `PATCH_SYNTAX_ERROR` | 按行号纠正语法并维持原编辑意图，遵循 `recovery.tool`。 |
 | `APPROVAL_DENIED` / `APPROVAL_FAILED` | 尊重拒绝，或先解决审批故障。 |
 | `PERMISSION_DENIED` | 当前为只读模式；需要用户切换权限，不能绕过。 |

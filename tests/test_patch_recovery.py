@@ -25,6 +25,55 @@ class PatchRecovery(StorageCase):
         text = "\n*** Begin Patch\n*** Update File: ui.py\n" + body + "\n*** End Patch\n\n"
         return self.tools.execute("apply_patch", dict(patch=text, **kwargs))
 
+    def test_empty_and_markers(self):
+        self.target.touch()
+        body = "@@\n+# Example\n  *** End Patch"
+        result = self.edit(body)
+        self.assertEqual(result["error_code"], "PATCH_EMPTY_FILE")
+        self.assertNotIn("patch_id", result)
+        self.assertIn("initialize_empty", self.edit("@@\n+only")["error"])
+        self.assertEqual(self.target.read_bytes(), b"")
+        self.target.write_bytes(b" *** End Patch\r\n")
+        self.assertTrue(self.edit(body)["ok"])
+        self.target.write_bytes(b"\r\n")
+        self.assertTrue(self.edit("@@\n+added\n ")["ok"])
+        self.assertEqual(self.target.read_bytes(), b"added\r\n\r\n")
+
+    def test_retry_budget(self):
+        self.target.write_bytes(b"old\n")
+        body = "@@\n+x\n  *** End Patch"
+        first = self.edit(body)
+        self.assertIn("indent", first["next_action"])
+        second = self.edit("@@\n+y\n  *** End of File", patch_id=first["patch_id"])
+        self.assertNotIn("patch_id", second)
+        self.assertTrue(second["recovery"]["requires_reread"])
+        self.tools.execute("read_file", {"path": "ui.py"})
+        self.assertEqual(self.edit(body)["recovery"]["action"], "stop_write")
+        self.assertEqual(self.target.read_bytes(), b"old\n")
+        self.target.write_bytes(b"changed\n")
+        self.assertIn("patch_id", self.edit(body))
+
+    def test_initialize(self):
+        self.target.touch()
+        def init():
+            return self.tools.execute("replace_text", dict(path="ui.py", old_text="", new_text="ok", initialize_empty=True))
+        self.approve.return_value = False
+        self.assertTrue(init()["declined"])
+        def swap(*args):
+            self.target.rename(self.root / "saved")
+            self.target.touch()
+            return True
+        self.approve.side_effect = swap
+        self.assertEqual(init()["error_code"], "EDIT_CONFLICT")
+        self.approve.side_effect = None
+        self.approve.return_value = True
+        self.assertTrue(init()["ok"])
+        self.assertFalse(init()["ok"])
+        self.target.unlink()
+        self.target.symlink_to(self.root / "saved")
+        self.assertFalse(init()["ok"])
+        self.assertEqual(self.target.read_bytes(), b"")
+
     def test_two_real_mismatches_and_partial_retry(self):
         original = ("from .transcript import TextRecord, Transcript, search_records\n" + "\n" * 550
                     + "unchanged\n    def usage(self, usage, *, compact=False):\n")
@@ -103,6 +152,7 @@ class PatchRecovery(StorageCase):
         other.write_bytes(b"user edit\n")
         self.assertEqual(self.edit(fix, patch_id=token)["error_code"], "EDIT_CONFLICT")
         other.write_bytes(b"a\n")
+        self.tools.reset_patch_state()  # Independent expiry scenario.
         token = self.edit(body)["patch_id"]
         with patch("miniagent.tools.patch_retry.time.monotonic", return_value=float("inf")):
             self.assertEqual(self.edit(fix, patch_id=token)["error_code"], "PATCH_EXPIRED")
@@ -192,6 +242,7 @@ class PatchRecovery(StorageCase):
         self.edit("bad")
         self.assertEqual(repair(token)["error_code"], "PATCH_NOT_PENDING")
         self.approve.return_value = False
+        self.tools.reset_patch_state()  # Independent approval scenario.
         token = self.edit("@@\n-wrong\n+other")["patch_id"]
         denied = repair(token, text.replace("-old", "-new").replace("+new", "+other"))
         self.assertEqual(denied["recovery"]["action"], "stop_write")

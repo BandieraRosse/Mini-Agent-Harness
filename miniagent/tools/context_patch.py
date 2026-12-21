@@ -50,7 +50,8 @@ def _body(lines, index, path, number):
                               index + 1, path, number, line)
         index += 1
     if not any(op in " -" for op, _, _ in hunk.body):
-        raise PatchSyntax("Include existing lines for unique matching.", hunk.line, path, number)
+        raise PatchSyntax("Include existing lines for unique matching. Use create_file for new paths or "
+                          "replace_text with initialize_empty=true for zero-byte files.", hunk.line, path, number)
     return hunk, index
 
 

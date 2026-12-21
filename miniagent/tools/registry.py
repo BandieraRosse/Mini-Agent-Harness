@@ -136,7 +136,8 @@ SCHEMAS = [
             {"path": _string("New path, relative to workspace unless absolute or ~/"), "content": _string("Complete content")}, ["path", "content"]),
     _schema("replace_text", "Replace one unique exact text match. Shows diff before approval.",
             {"path": _string("Workspace-relative file"), "old_text": _string("Nonempty unique existing text"),
-             "new_text": _string("Replacement text")},
+             "new_text": _string("Replacement text"),
+             "initialize_empty": {"type": "boolean", "description": "Only initialize an existing zero-byte regular file; requires empty old_text."}},
             ["path", "old_text", "new_text"]),
     _schema("apply_patch", "Edit existing files: *** Begin Patch, *** Update File: path, @@ or @@ exact anchor line, "
             "space/minus/plus lines, optional *** End of File, *** End Patch. All files preflighted. "
@@ -187,6 +188,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         self._specs["apply_patch"] = {**spec, "properties": {
             **spec["properties"], "patch_id": _string("Legacy retry ID")}}
         self.session = None
+        self.reset_patch_state()
         self.changes = ChangeTracker()
 
     def _allowed(self, name):
@@ -250,7 +252,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
 
     def bind_session(self, session):
         if self.session is not session:
-            self._pending_patch = None
+            self.reset_patch_state()
             self.changes = ChangeTracker()
         self.session = session
 

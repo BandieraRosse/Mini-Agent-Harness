@@ -277,8 +277,20 @@ class FileTools:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def _replace_text(self, path: str, old_text: str, new_text: str) -> dict:
+    def _replace_text(self, path: str, old_text: str, new_text: str, initialize_empty=False) -> dict:
         target = self._path(path)
+        if initialize_empty:
+            if old_text or not new_text:
+                raise ToolError("Initialization requires empty old_text and nonempty new_text.")
+            if self.workspace / path != target:
+                raise ToolError("Initialization cannot follow links.", "PATH_DENIED")
+            identity = target.lstat()
+            original, _ = self._read(target)
+            if original or not stat.S_ISREG(identity.st_mode) or identity.st_nlink != 1:
+                raise ToolError("Expected an empty, unlinked regular file.", "EDIT_CONFLICT")
+            updated = new_text.encode("utf-8")
+            self.changes.prepare(self._relative(target), original, updated)
+            return self._commit([(target, original, updated)], identity)
         original, before = self._read(target)
         if not old_text:
             raise ToolError("old_text must not be empty.")
@@ -297,7 +309,12 @@ class FileTools:
         self.changes.prepare(self._relative(target), original, updated)
         return self._commit([(target, original, updated)])
 
-    def _commit(self, changes: list[tuple[Path, bytes, bytes]]) -> dict:
+    def _stage_edit(self, target, original, updated):
+        if self._path(str(target)) != target or self._read(target)[0] != original:
+            raise ToolError(f"File changed since edit preparation: {self._relative(target)}", "EDIT_CONFLICT")
+        return self._stage(target, updated, stat.S_IMODE(target.stat().st_mode))
+
+    def _commit(self, changes: list[tuple[Path, bytes, bytes]], empty_identity=None) -> dict:
         for _, _, data in changes:
             if len(data) > MAX_FILE_BYTES:
                 raise ToolError("Result exceeds the file size limit.")
@@ -313,11 +330,12 @@ class FileTools:
         try:
             with self._write_lock():
                 for target, original, updated in changes:
-                    if self._path(str(target)) != target or self._read(target)[0] != original:
-                        raise ToolError(f"File changed since edit preparation: {self._relative(target)}", "EDIT_CONFLICT")
-                    staged.append((target, self._stage(target, updated, stat.S_IMODE(target.stat().st_mode))))
+                    staged.append((target, self._stage_edit(target, original, updated)))
                 for target, temporary in staged:
+                    if empty_identity is not None:
+                        self._check_empty(target, empty_identity)
                     os.replace(temporary, target)
+                    self._patch_attempts.pop(target, None)
                     applied.append(self._relative(target))
                     self.changes.applied(applied[-1])
         except OSError as exc:
@@ -331,7 +349,15 @@ class FileTools:
                 "files": [{"path": self._relative(path)} for path, _, _ in changes],
                 "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
 
-    _pending_patch = None
+    def _check_empty(self, target, identity):
+        current = target.lstat()
+        if (not os.path.samestat(identity, current) or current.st_ctime_ns != identity.st_ctime_ns
+                or current.st_size or current.st_nlink != 1 or self._path(str(target)) != target):
+            raise ToolError("Empty file changed before initialization.", "EDIT_CONFLICT")
+
+    def reset_patch_state(self):
+        self._pending_patch = None
+        self._patch_attempts = {}
 
     def _repair_patch(self, patch_id: str, patch: str):
         if not patch_id.strip():
@@ -379,6 +405,8 @@ class FileTools:
                 self._pending_patch = None
                 raise ToolError(f"{name} changed since preflight. Send a fresh full patch.", "EDIT_CONFLICT")
             if context:
+                if not original:
+                    return tool_failure("PATCH_EMPTY_FILE", f"{name}: no existing lines.", path=name, files_modified=False)
                 found = locate(content, name, hunks, failures)
                 missed += len(hunks) - len(found)
                 if len(found) != len(hunks):
@@ -389,7 +417,14 @@ class FileTools:
             self.changes.prepare(self._relative(target), original, data)
             changes.append((target, original, data))
         if missed:
-            self._pending_patch, result = mismatch(dict(sections), fingerprints, failures, missed, self.redact)
+            attempts = []
+            for failure in failures:
+                path = self._path(failure["path"])
+                counts = self._patch_attempts.setdefault(path, {})
+                key = fingerprints[path], failure["hunk"], failure["reason"]
+                counts[key] = min(3, counts.get(key, 0) + 1)
+                attempts.append(counts[key])
+            self._pending_patch, result = mismatch(dict(sections), fingerprints, failures, missed, self.redact, max(attempts))
             return result
         self._pending_patch = None
         return self._commit(changes)

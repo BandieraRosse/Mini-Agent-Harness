@@ -2,6 +2,9 @@
 
 
 NEXT_ACTIONS = {
+    "PATCH_EMPTY_FILE": "Check the path. For an intended empty file use replace_text with initialize_empty=true and empty old_text; otherwise report the blocker.",
+    "PATCH_REREAD_REQUIRED": "Repeated mismatch. Reread the affected region and rebuild the full patch.",
+    "PATCH_RETRY_LIMIT": "Stop this patch chain. Report the repeated mismatch and ask to confirm the target or intended change.",
     "WEB_DENIED": "Respect web restrictions. Do not bypass them with another tool.",
     "WEB_ERROR": "Check the source, service status or search configuration.",
     "PERMISSION_DENIED": "Respect read-only mode; ask the user to change permissions if the task requires writes or commands.",

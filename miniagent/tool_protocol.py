@@ -41,6 +41,7 @@ def parse_repair(text):
 
 
 PATCH_LINES = (
+    "Requires existing lines. For zero-byte files use replace_text with initialize_empty=true. "
     "Match uniquely after the optional @@ anchor line. Prefix blank lines too (space, + or -). "
     "For a final line without LF, follow it with a separate `\\ No newline at end of file` line "
     "on each affected side."

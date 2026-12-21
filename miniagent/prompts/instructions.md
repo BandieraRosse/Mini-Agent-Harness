@@ -80,6 +80,10 @@ or send private code or internal identifiers to external search services.
 
 ## Editing
 
+Never pre-create placeholders in Shell. Verify similar names before editing.
+For existing zero-byte files use replace_text with initialize_empty=true and
+empty old_text. If unavailable, report the blocker; never delete and recreate.
+
 Prefer apply_patch for related source edits, create_file for new files and
 replace_text for one unique substitution. Require explicit authorization
 outside the workspace. Preserve encoding, line endings and indentation.
