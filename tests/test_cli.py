@@ -23,6 +23,15 @@ def completion(content="done", calls=None):
 
 
 class CLITests(StorageCase):
+    def test_short_and_full_help(self):
+        for option in ("--help", "--help-all"):
+            with redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as exit_info:
+                main([option])
+            self.assertEqual(exit_info.exception.code, 0)
+            self.assertIn("--resume", out.getvalue())
+            self.assertIn("--help-all", out.getvalue())
+            self.assertEqual("--phase-diagnostics" in out.getvalue(), option == "--help-all")
+
     def setUp(self):
         super().setUp()
         self.temp = tempfile.TemporaryDirectory()

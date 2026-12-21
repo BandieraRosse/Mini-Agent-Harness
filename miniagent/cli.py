@@ -60,10 +60,31 @@ def _terminal_options(result):
     result.add_argument("--verbose", action="store_true", help="Show complete tool arguments and results")
 
 
+class CommonHelp(argparse.HelpFormatter):
+    """Keep expert switches parseable without listing them in the short help."""
+    visible = frozenset("help help_all task prompt image workspace model resume trust ask read_only "
+                        "clarify no_save plain verbose version".split())
+
+    def add_usage(self, usage, actions, groups, prefix=None):
+        super().add_usage(usage, [a for a in actions if a.dest in self.visible], groups, prefix)
+
+    def add_arguments(self, actions):
+        super().add_arguments(a for a in actions if a.dest in self.visible)
+
+
+class FullHelp(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.formatter_class = argparse.HelpFormatter
+        parser.print_help()
+        parser.exit()
+
+
 def parser(*, web=False):
     result = argparse.ArgumentParser(description="MiniAgent: lightweight terminal coding assistant",
                                      epilog="Local browser: miniagent web --help | Skills: miniagent skill --help")
     if not web:
+        result.formatter_class = CommonHelp
+        result.add_argument("--help-all", action=FullHelp, nargs=0, help="Show all options, including advanced settings")
         _terminal_options(result)
     else:
         result.set_defaults(task=None, prompt=None)
@@ -71,7 +92,7 @@ def parser(*, web=False):
     result.add_argument("--update-plan", action="store_true", help="Enable the update_plan tool for this run")
     result.add_argument("--search", action=argparse.BooleanOptionalAction,
                         help="Override saved web access for this run (default auto, native or Bing)")
-    result.add_argument("-C", "--workspace", type=Path, default=Path.cwd())
+    result.add_argument("-C", "--workspace", type=Path, default=Path.cwd(), help="Work in this directory")
     result.add_argument("--provider", choices=["deepseek", "openai"])
     result.add_argument("--api-mode", choices=API_MODES)
     result.add_argument("--grammar", dest="grammar_mode", choices=GRAMMAR_MODES,
@@ -95,7 +116,7 @@ def parser(*, web=False):
     result.add_argument("--no-auto-skills", action="store_true", help="Only offer Skills explicitly named with $")
     result.add_argument("--no-save", action="store_true", help="Keep this session only in memory")
     access = result.add_mutually_exclusive_group()
-    access.add_argument("--resume", nargs="?", const="latest", metavar="ID")
+    access.add_argument("--resume", nargs="?", const="latest", metavar="ID", help="Resume a session (default latest)")
     access.add_argument("--view", metavar="ID", help="Watch a saved session without taking its writer lock")
     result.add_argument("--phase-diagnostics", action="store_true", help="Show diagnostics for replies without phase signals")
     result.add_argument("--version", action="version", version=f"MiniAgent {__version__}")
@@ -373,9 +394,10 @@ class Application:
         self.redact.add(self.key)
         self.known_models = model_menu(self.config)
         if ui.completer is not None:
+            ui.completer.menu = lambda: commands.menu_names(self)
             ui.completer.skill_choices = self.skills.list
             ui.completer.choices["model"] = lambda: self.known_models
-            ui.completer.choices["resume"] = lambda: ["latest", *[item["id"] for item in self.session.list_saved()[:30]]]
+            ui.completer.choices["resume"] = lambda: ["latest", "manage", *[item["id"] for item in self.session.list_saved()[:30]]]
         self.bind_agent()
         if args.resume:
             self._show_restored(initial=True)

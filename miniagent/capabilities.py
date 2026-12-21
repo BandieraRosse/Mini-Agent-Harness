@@ -35,7 +35,7 @@ def grammar_status(config, disabled, available=None):
     return f"{config.grammar_mode} → {mode}"
 
 
-def capability_status(agent, vision):
+def capability_status(agent, vision, *, compact=False, search_visible=False):
     from .images import supported, allows_audio_video
     config = agent.client.config
     disabled = getattr(agent.client, 'disabled', ())
@@ -46,6 +46,12 @@ def capability_status(agent, vision):
         search = config.search_mode
         if config.native_search:
             search = '受审批限制' if agent.client.ask_mode() else '厂商优先'
+    if compact:
+        media = '音视频' if allows_audio_video(config, vision) else ''
+        if supported(config, vision):
+            media = '图片和音视频' if media else '图片'
+        network = '' if search_visible else f' · 搜索 {search}'
+        return f'编辑 {grammar_status(config, disabled, names)}{network} · 媒体 {media or "关闭"}'
     return (f'编辑格式 {grammar_status(config, disabled, names)} · Responses Grammar 路由'
             f'{"已验证" if verified else "未验证"} · 搜索 {search} · '
             f'图片 {"启用" if supported(config, vision) else "关闭"} · '

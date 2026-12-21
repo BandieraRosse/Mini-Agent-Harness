@@ -45,6 +45,12 @@ ANSI = {'tool.running': '33', 'tool.success': '32', 'tool.error': '31',
 
 
 class Terminal(Transcript):
+    browser = False
+
+    @property
+    def has_status_bar(self):
+        return self.browser or self.editor is not None
+
     detached = exit_requested = False
     release = None
     policy = sync_viewer = None

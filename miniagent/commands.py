@@ -2,8 +2,8 @@
 from . import images, management, profiles
 from .capture import capture
 from .capabilities import capability_status
-from .config import key_path, user_directory, write_private
-from .input import MenuBack
+from .config import API_MODES, DISPLAYS, key_path, user_directory, write_private
+from .input import COMMON, MenuBack
 from .panels import Panel, TITLES
 from .session_picker import SessionPicker
 from .settings import edit_key, select_source
@@ -111,6 +111,8 @@ def settings(app, command, argument):
         ("model", "切换模型"), ("credentials", "设置 API key（临时使用 / 长期保存）"),
         ("location", "查看配置和密钥文件位置"),
         ("exa", "设置 Exa 搜索密钥"), ("terminal", "心跳、断连超时与挂断策略"),
+        ("api", f"API 协议 · {config.api_mode}"),
+        ("thinking", f"思考内容显示 · {config.thinking_display}"),
     ]
     action = None
     while True:
@@ -147,6 +149,13 @@ def _setting(app, action):
         search(app, "")
     elif action == "terminal":
         terminal_settings(app)
+    elif action in ("api", "thinking"):
+        protocol = action == "api"
+        choices = API_MODES if protocol else DISPLAYS
+        value = ui.choose("API 协议" if protocol else "思考内容显示", [(v, v) for v in choices],
+                          default=config.api_mode if protocol else config.thinking_display, back=True)
+        if value:
+            mode_command(app, "/" + action, value)
     elif action == "location":
         ui.print(f"用户配置: {preferences.path}\n当前 API key: {key_path(config)}")
 
@@ -155,18 +164,23 @@ def status_rows(app):
     ui, workspace, config, args = app.ui, app.workspace, app.config, app.args
     session, agent = app.session, app.agent
     protocol = "Responses" if agent.client.config.uses_responses else "Chat Completions"
-    detail = f"{protocol} · 思考 {config.reasoning_effort} · 显示 {config.thinking_display}"
+    detail = f"{protocol} · 思考显示 {config.thinking_display}"
     unit = "字符" if args.context_chars is not None else "tokens"
-    rows = [("模型", f"{config.provider}/{config.model}"), ("接口", detail),
-            ("目录", str(workspace)), ("权限", ui.approval)]
-    if profile := session.data.get("agent_profile"):
-        rows.append(("Agent", profile))
-    rows.extend([("能力", capability_status(agent, args.vision)), ("", ""),
-                 ("会话", session.data["id"]),
-                 ("状态", f"{session.data['status']} · {len(session.messages)} 条消息 · 保存{'开启' if session.enabled else '关闭'}"),
-                 ("窗口", f"{args.context_tokens:,} tokens · 输入预算 {agent.input_budget:,} {unit}"),
-                 ("输出上限", f"{config.max_tokens:,} tokens"), ("", "")])
-    rows.extend(zip(("估算", "用量", "压缩"), ui.statistics(include_compression=True).splitlines()))
+    rows = []
+    if not ui.has_status_bar:
+        rows.extend([("模型", f"{config.provider}/{config.model} · 思考 {config.reasoning_effort}"),
+                     ("权限", f"{ui.approval} · 保存{'开启' if session.enabled else '关闭'}")])
+    rows.extend([("目录", str(workspace)),
+                 ("会话", f"{session.data['id']} · {session.data['status']} · {len(session.messages)} 条消息")])
+    if session.data.get("agent_profile") and not ui.browser:
+        rows.append(("配置预设", session.data["agent_profile"]))
+    rows.extend([("接口", detail), ("能力", capability_status(agent, args.vision, compact=True, search_visible=ui.browser)),
+                 ("限制", f"输入预算 {agent.input_budget:,} {unit} · 输出上限 {config.max_tokens:,} tokens")])
+    if not ui.has_status_bar or ui.browser:
+        stats = ui.statistics(include_compression=True).splitlines()
+        if not ui.has_status_bar:
+            rows.append(("估算", stats[0]))
+        rows.extend(zip(("用量", "压缩"), stats[1:]))
     return [(key, ui._safe(value)) for key, value in rows]
 
 
@@ -181,7 +195,7 @@ def info_panel(app, command, argument):
     elif command == "/jobs":
         show_jobs(panel, app.processes.list_jobs())
     elif command == "/logs":
-        panel.print("\n".join(app.session.recent_logs()) or "当前工作目录暂无压缩诊断记录。")
+        show_usage(app, "logs", panel)
     else:
         app.skills.refresh()
         skill_errors(panel, app.skills)
@@ -214,6 +228,20 @@ def work(app, command, argument):
         if not ui.run_action(lambda: agent.compact(force=True, **options), client=agent.client,
                              processes=app.processes, allow_input=True):
             ui.notice("当前没有需要压缩的较早上下文。")
+
+
+def manage_jobs(app):
+    jobs = app.processes.list_jobs()
+    if not any(not job["complete"] for job in jobs):
+        return app.ui.show_panel(info_panel(app, "/jobs", ""))
+    options = [("details", "查看全部进程详情")]
+    options.extend((job["job_id"], f"停止 · {job['elapsed']:.1f}s · {app.redact(job['command'])}")
+                   for job in jobs if not job["complete"])
+    selected = app.ui.choose("后台任务", options)
+    if selected == "details":
+        app.ui.show_panel(info_panel(app, "/jobs", ""))
+    elif selected and app.ui.choose(f"停止 {selected} 及其子进程？", [("no", "返回"), ("yes", "停止")]) == "yes":
+        work(app, "/cancel", selected)
 
 
 def show_jobs(ui, jobs):
@@ -275,9 +303,22 @@ VIEW_COMMANDS = {"/exit", "/quit", "/view", "/takeover", "/resume", "/session", 
                  "/status", "/logs", "/usage", "/stats", "/help", "/new", "/clear", "/manager"}
 
 
+def menu_names(app):
+    if app.session.viewer:
+        return {name for name in COMMON | {"takeover"} if "/" + name in VIEW_COMMANDS}
+    names = set(COMMON)
+    if app.agent.can_continue:
+        names.add("continue")
+    if app.processes.has_jobs:
+        names.add("jobs")
+    return names
+
+
 def session_command(app, command, argument):
     manager = app.manager
-    if command == "/resume" and argument:
+    if command == "/resume" and argument == "manage":
+        manager.menu()
+    elif command == "/resume" and argument:
         app.load(argument)
     elif command in ("/session", "/sessions", "/resume"):
         SessionPicker(manager, argument).run()
@@ -314,6 +355,19 @@ def dispatch(app, prompt):
     return False
 
 
+def show_panel(app, command, argument):
+    ui = app.ui
+    if command == "/jobs" and ui.editor is not None:
+        return manage_jobs(app)
+    panel = info_panel(app, command, argument)
+    if ui.editor is not None:
+        ui.show_panel(panel)
+    elif command == "/status":
+        ui._write([('', panel.text() + '\n\n')])
+    else:
+        ui.print(panel.text())
+
+
 def local(app, command, argument):
     ui = app.ui
     if command in {"/new", "/clear"}:
@@ -325,13 +379,7 @@ def local(app, command, argument):
     elif command in {"/continue", "/cancel", "/compact", "/clarify"}:
         work(app, command, argument)
     elif command in TITLES:
-        panel = info_panel(app, command, argument)
-        if ui.editor is not None:
-            ui.show_panel(panel)
-        elif command == "/status":
-            ui._write([('', panel.text() + '\n\n')])
-        else:
-            ui.print(panel.text())
+        show_panel(app, command, argument)
     elif command in {"/save", "/search", "/api", "/thinking"}:
         inspect_session(app, command, argument)
     elif command in {"/permissions", "/approval"}:
@@ -349,7 +397,12 @@ def local(app, command, argument):
 def show_usage(app, argument, ui=None):
     from . import usage
     ui = ui or app.ui
-    if argument == "turns":
+    if argument == "summary":
+        ui.print(app.ui.statistics(include_compression=True))
+        ui.print(capability_status(app.agent, app.args.vision))
+    elif argument == "logs":
+        ui.print("\n".join(app.session.recent_logs()) or "当前工作目录暂无压缩诊断记录。")
+    elif argument == "turns":
         show_turn_statistics(ui, app.session)
     elif argument == "audit":
         ui.print("\n".join(usage.report(usage.summarize(app.session.data))))

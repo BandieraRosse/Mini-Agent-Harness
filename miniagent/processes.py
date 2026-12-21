@@ -629,6 +629,10 @@ class ProcessManager:
             raise KeyboardInterrupt()
         return job.done.is_set()
 
+    @property
+    def has_jobs(self) -> bool:
+        return bool(self._jobs)
+
     def list_jobs(self) -> list[dict]:
         """Snapshot retained jobs without advancing output or observing exits."""
         return [dict(self.display_status(job.job_id), purpose=job.purpose, command=job.command)

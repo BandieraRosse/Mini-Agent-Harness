@@ -201,6 +201,10 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 
 ## 交互命令
 
+增强终端输入 `/` 默认列出 `/clear`、`/resume`、`/status`、`/model`、`/permissions`、`/skills`、`/search`、`/settings`、`/compact`、`/clarify`、`/help`、`/quit`。有待续任务时增加 `/continue`，有进程记录时增加 `/jobs`。只读查看会话时仅推荐允许的操作，并提供 `/takeover`。可输入命令前缀查找高级和兼容操作。启动参数分为 `miniagent --help`（常用）和 `miniagent --help-all`（全部）。
+
+Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端命令参考，并非所有条目都会出现在默认菜单。
+
 | 命令 | 行为 |
 | --- | --- |
 | `/help` | 帮助和快捷键 |
@@ -211,20 +215,22 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 | `/view [ID]` | 只读查看，默认 latest |
 | `/detach`、`/takeover` | 释放写锁留在查看端，或尝试接管 |
 | `/rename 标题`、`/archive [ID]` | 重命名当前会话、归档指定或当前会话 |
-| `/resume` | 打开会话选择；也支持 `/resume ID` 和 `/resume latest` |
+| `/resume` | 搜索和恢复会话，→ 查看更多操作；列表底部或 `/resume manage` 进入归档、工作区和存储管理。支持 `/resume ID` 和 `/resume latest` |
 | `/continue` | 继续未完成的任务，或重试失败的模型请求；不接受参数 |
-| `/jobs` | 查看当前会话保留的命令、用途、耗时、状态和退出码 |
+| `/jobs` | 查看进程详情；增强终端有运行中的进程时可选择并确认停止 |
 | `/cancel JOB_ID` | 停止指定的后台任务及其子进程 |
 | `/save` | 保存；`--no-save` 下提示当前不保存 |
 | `/compact [本次压缩要求]` | 立即压缩较早上下文，例如 `/compact 保留设计决策和未通过的测试`。要求只指导本次摘要和保留策略，不会自动启动任务。 |
 | `/model` | 先选模型再选思考档位，直接切换用 `/model 名称 [档位]` |
 | `/api` | 查看或切换 auto、responses、chat |
 | `/thinking` | 查看或切换 auto、full、summary、off |
-| `/settings` | API 来源、URL、模型、密钥保存和存储位置 |
+| `/settings` | API 来源、URL、协议、模型、思考内容显示、密钥保存和存储位置 |
 | `/provider` | 选择来源；也支持 `/provider deepseek|openai`，保存选择并开始新会话 |
 | `/permissions` | 选择 ask/trust/read-only；`rules` 查看本会话记住的命令，`reset` 清除 |
 | `/search` | 查看或选择 auto、native、bing、exa、off |
-| `/status` | 临时查看模型、目录、权限、接口和编辑格式、搜索与媒体开关、会话和用量。增强终端与 Web 不写入对话区，普通模式输出文本。Grammar 路由的验证记录与本次实际启用的工具分开展示，不主动探测服务端。 |
+| `/status` | 查看完整目录、会话 ID 与消息数、接口、能力和输入输出限制。增强终端和 Web 省去底栏已有信息，不写入对话区；普通模式保留模型、权限、保存状态和统计。 |
+| `/usage summary`、`/usage logs` | 精确用量、流量和 Grammar 路由诊断；最近 10 条压缩诊断（兼容 `/logs`） |
+| `/media` | 添加附件、粘贴或截图，兼容 `/image` |
 | `/usage audit` | 当前会话的成功率、失败分类、编辑协议、同批与并行、重复和截断等本地诊断。旧 `/stats` 仍可输入，不参与补全。 |
 | `/usage history [天数]` | 汇总当前工作区磁盘上的会话（含归档）。如 `/usage history 7` 统计最近 7 天更新过的整份会话，不是只计 7 天内的调用。未保存内容用 `audit` 查看。 |
 | `/usage budget` | 按当前协议和工具集估算逐工具定义及其余固定请求 token，不带会话历史、不发模型请求。 |

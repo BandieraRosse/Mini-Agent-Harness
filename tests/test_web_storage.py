@@ -120,7 +120,7 @@ class WorkspaceTests(StorageCase):
         self.assertEqual(state["permission"], "ask")
         self.assertIn(state["search"], ("auto", "native", "bing", "exa", None))
         self.assertEqual(web.state(state["revision"]), {})
-        for text in ["/permissions trust", "/provider", "/settings", "/resume", "send"]:
+        for text in ["/permissions trust", "/provider", "/settings", "/resume", "/resume manage", "send"]:
             with self.assertRaises(ValueError):
                 web.request("/run", dict(session=state["session"], text=text))
         with self.assertRaises(ValueError):
@@ -129,6 +129,10 @@ class WorkspaceTests(StorageCase):
         self.assertFalse(web.busy)
         self.assertIn(str(self.root), card)
         self.assertIn("其中压缩请求", card)
+        self.assertNotIn("模型:", card)
+        self.assertNotIn("权限:", card)
+        self.assertNotIn("上下文 ≈", card)
+        self.assertEqual(set(state["shortcuts"]), {"/status", "/usage", "/compact", "/skills"})
         self.assertEqual(web.state(None)["events"], state["events"])
         card = web.request("/run", dict(session=state["session"], text="/usage budget"))
         self.assertIn("其余固定请求", card["statusCard"])
