@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -50,10 +51,23 @@ class InstallerTests(unittest.TestCase):
 
     def path_setup(self, home, bin_dir, shell):
         environment = {"SHELL": shell} if shell else {}
-        with patch.object(self.installer.Path, "home", return_value=home), \
-                patch.object(self.installer, "WINDOWS", False), \
-                patch.dict(os.environ, environment, clear=True):
-            return self.installer.add_to_path(bin_dir)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(self.installer.Path, "home", return_value=home))
+            stack.enter_context(patch.object(self.installer, "WINDOWS", False))
+            stack.enter_context(patch.dict(os.environ, environment, clear=True))
+            if os.name == "nt":
+                # Only this POSIX simulation needs a stand-in. Linux exercises real flock.
+                lock = MagicMock(spec=["flock", "LOCK_EX"])
+                stack.enter_context(patch.dict(sys.modules, {"fcntl": lock}))
+            result = self.installer.add_to_path(bin_dir)
+            if os.name == "nt":
+                self.assertEqual(lock.flock.call_count, 2 if shell in ("/bin/bash", "/bin/zsh") else 1)
+            return result
+
+    @staticmethod
+    def shell_home(home):
+        # A drive colon would split a POSIX PATH entry. Expand HOME after tokenization.
+        return "$HOME/." if os.name == "nt" else str(home)
 
     def test_path_setup_adds_one_block_per_shell_file(self):
         home = self.root / "home"
@@ -75,7 +89,7 @@ class InstallerTests(unittest.TestCase):
                 home = self.root / ("home" + str(abs(hash(form))))
                 home.mkdir()
                 rc = home / ".bashrc"
-                original = form.replace("/written/by/hand", str(home)) + "\n"
+                original = form.replace("/written/by/hand", self.shell_home(home)) + "\n"
                 rc.write_text(original, encoding="utf-8")
                 self.path_setup(home, home / "bin", "/bin/bash")
                 self.assertEqual(rc.read_text(encoding="utf-8"), original)
@@ -84,13 +98,17 @@ class InstallerTests(unittest.TestCase):
     def test_path_setup_reuses_directory_already_added_by_legacy_line(self):
         home = self.root / "home"
         home.mkdir()
+        directory = home / "local bin"
+        entry = self.shell_home(home) + "/local bin"
         rc = home / ".bashrc"
-        rc.write_text("# rc\n\n# MiniAgent command\nexport PATH=" + str(self.bin_dir) + ':"$PATH"\n', encoding="utf-8")
+        legacy = '# rc\n\n# MiniAgent command\nexport PATH=' + entry + ':"$PATH"\n'
+        rc.write_text(legacy, encoding="utf-8")
         profile = home / ".profile"
-        profile.write_text('# profile\n\nexport PATH="' + str(self.bin_dir) + ':$PATH"\n', encoding="utf-8")
-        self.path_setup(home, self.bin_dir, "/bin/bash")
-        self.assertEqual(rc.read_text(encoding="utf-8").count("# MiniAgent command"), 1)
-        self.assertEqual(profile.read_text(encoding="utf-8"), '# profile\n\nexport PATH="' + str(self.bin_dir) + ':$PATH"\n')
+        original = '# profile\n\nexport PATH="' + entry + ':$PATH"\n'
+        profile.write_text(original, encoding="utf-8")
+        self.path_setup(home, directory, "/bin/bash")
+        self.assertEqual(rc.read_text(encoding="utf-8"), legacy)
+        self.assertEqual(profile.read_text(encoding="utf-8"), original)
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "Requires POSIX shell")
     def test_sourcing_startup_files_never_repeats_the_directory(self):
