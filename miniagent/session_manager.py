@@ -5,6 +5,8 @@ from time import monotonic, sleep
 
 from .background import request_handoff
 from .locks import LockBusyError, acquire_lock
+from .mailbox import folder
+from .collaboration import activity_path
 from .lifecycle import log_event
 from .input import MenuBack
 from .session_title import TitleRequest
@@ -198,7 +200,12 @@ class SessionManager:
                 raise ValueError("会话已变更，已取消删除。")
             media = checked(path.with_suffix(".media"))
             journal = journal_path(path)
-            path.unlink()
+            with acquire_lock(self.session.workspace, "mailbox.lock", check_cancelled=lambda: None):
+                inbox = folder(self.session, identifier)
+                activity_path(self.session, identifier).unlink(missing_ok=True)
+                if inbox.is_dir():
+                    shutil.rmtree(inbox)
+                path.unlink()
             journal.unlink(missing_ok=True)
             if media.is_dir():
                 shutil.rmtree(media)
@@ -268,11 +275,19 @@ class SessionManager:
                 continue
         ui.notice(f"已删除 {count} 个空会话。")
 
+    def send(self, identifier, message):
+        result = self.app.agent.tools.execute("send_message", {"target": identifier, "message": message})
+        if not result["ok"]:
+            raise ValueError(result["error"])
+        self.app.ui.notice(f"✉ 已投递至 {result['target']}（不表示已读）")
+
     def actions(self, row, *, back=False):
         options = [("resume", "恢复"), ("view", "只读查看"), ("name", "重命名"),
                    ("archive", "取消归档" if row["archived"] else "归档"), ("delete", "删除")]
         if row["id"] == self.session.data["id"] and not self.session.viewer:
             options[1] = ("detach", "释放控制权并只读查看")
+        elif getattr(self.app, "agent", None) and self.app.agent.tools._allowed("send_message"):
+            options.append(("send", "发送消息"))
         while True:
             action = self.app.ui.choose(
                 f"{row['model']} · {row['count']} 条 · {row['tokens']} tokens · {row['id']} · {row['title']}",
@@ -288,6 +303,8 @@ class SessionManager:
             self.app.load(identifier, view=action == "view")
         elif action == "detach":
             self.handoff(True)
+        elif action == "send":
+            self.send(identifier, ui.ask("发送消息", back=True))
         elif action == "name":
             self.change(identifier, title=ui.ask("新标题", back=True))
         elif action == "archive":

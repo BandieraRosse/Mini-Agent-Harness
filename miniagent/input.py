@@ -37,6 +37,7 @@ COMMANDS = (
     Command("model", "选择模型与思考档位", "[名称 [档位]]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
     Command("session", "搜索并切换当前项目会话", "[关键词]"),
+    Command("send", "向同项目的会话发送消息", "会话ID 消息"),
     Command("manager", "搜索、查看、归档或清理会话", "[关键词]"),
     Command("view", "只读查看会话", "[ID|latest]"),
     Command("takeover", "停止已转入后台的任务并接管，不抢占前台任务"),
@@ -76,7 +77,7 @@ COMMANDS = (
 def help_text():
     lines = ["常用命令"]
     for section, names in (("", COMMON), ("按需显示", {"continue", "jobs", "takeover"}),
-                           ("高级命令（输入前缀补全）", {"media", "usage", "corpus"})):
+                           ("高级命令（输入前缀补全）", {"media", "usage", "corpus", "send"})):
         if section:
             lines.extend(["", section])
         for command in COMMANDS:

@@ -405,6 +405,7 @@ class Application:
             ui.completer.skill_choices = self.skills.list
             ui.completer.choices["model"] = lambda: self.known_models
             ui.completer.choices["resume"] = lambda: resume_choices(self.session)
+            ui.completer.choices["send"] = lambda: resume_choices(self.session, sending=True)
         self.bind_agent()
         if args.resume:
             self._show_restored(initial=True)

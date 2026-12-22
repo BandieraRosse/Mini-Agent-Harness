@@ -1298,7 +1298,8 @@ class LiveTerminalTests(unittest.TestCase):
                 dict(id=name, title=name, search=body, updated_at="", model="model",
                      count=1, tokens=4, archived=False)
                 for name, body in [("a", "alpha"), ("b", "命中")]]
-            app = SimpleNamespace(ui=env.ui, session=session, load=Mock())
+            app = SimpleNamespace(ui=env.ui, session=session, load=Mock(), agent=Mock())
+            app.agent.tools._allowed.return_value = False
             manager = SessionManager(app)
             manager.state = lambda row: "已保存"
             picker = SessionPicker(manager, "")

@@ -9,6 +9,7 @@ def instruction(name):
 
 
 _OPTIONAL_SECTIONS = {
+    "Session collaboration": {"send_message", "list_sessions"},
     "Planning": {"update_plan"},
     "Skills": {"read_skill"},
     "Editing": {"apply_patch", "repair_patch", "replace_text", "create_file"},

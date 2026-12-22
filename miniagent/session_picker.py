@@ -30,11 +30,14 @@ def session_label(row, now, width, state=""):
     return group, prefix + _clip(title, max(6, width - get_cwidth(prefix + suffix))) + suffix
 
 
-def resume_choices(session):
+def resume_choices(session, *, sending=False):
     rows = session.list_saved()[:30]
     now = datetime.now().astimezone()
     for row in rows:
-        yield row["id"], session_label(row, now, 72)[1]
+        if not sending or row["id"] != session.data["id"]:
+            yield row["id"], session_label(row, now, 72)[1]
+    if sending:
+        return
     yield "latest", "恢复最近的会话"
     yield "manage", "会话管理"
 

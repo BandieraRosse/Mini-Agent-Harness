@@ -22,6 +22,7 @@ from .shell import ShellTools
 from .web import WebTools
 from .corpus import CorpusTools, READ
 from .vision import VisionTools
+from .messaging import MessagingTools
 
 
 def _schema(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -75,6 +76,10 @@ PLAN_ITEM = {"type": "object", "additionalProperties": False, "required": ["step
                             "status": {"type": "string", "enum": PLAN_STATUSES}}}
 LIBRARY = {"corpus": _string("Exact library name from list_corpora")}
 SCHEMAS = [
+    _schema("list_sessions", "Other active sessions in this workspace and their recent edits.", {}, []),
+    _schema("send_message", "Queue a peer note for automatic delivery. Queued does not mean read. No secrets.",
+            {"target": _string("Exact session ID or unique short ID"),
+             "message": {"type": "string", "minLength": 1, "maxLength": 2000}}, ["target", "message"]),
     _schema("update_plan", "Show the full current plan to the user. At most one step may be in_progress. "
             "Use for requested progress tracking or substantial multi-stage work. Skip routine tasks.",
             {"plan": {"type": "array", "items": PLAN_ITEM, "minItems": 1, "maxItems": 12},
@@ -181,7 +186,7 @@ SCHEMAS = [
 ]
 
 
-class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, VisionTools):
+class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, VisionTools, MessagingTools):
     update_plan_enabled = False
     parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "list_symbols", "read_tool_result", "read_history", "read_skill"} | READ)
     def __init__(self, workspace: Path, process_manager: Any,
@@ -214,6 +219,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
     def _allowed(self, name):
         if not self.permitted(name):
             return False
+        if name in ("list_sessions", "send_message"):
+            return self.messaging_allowed(name)
         if name == "search_corpus":
             return True
         if name == "view_image":
@@ -301,7 +308,11 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
 
     def execute(self, name: str, arguments: dict) -> dict:
         if name not in ("apply_patch", "repair_patch", "replace_text", "create_file"):
-            return self._execute(name, arguments)
+            result = self._execute(name, arguments)
+            if self.collaboration and name in ("read_file", "list_symbols"):
+                self.collaboration.observe(name, result, ())
+            return result
+        start = len(self.changes.records)
         self.changes.begin(name)
         try:
             result = self._execute(name, arguments)
@@ -309,6 +320,9 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
             self.changes.finish({"error_code": "OUTCOME_UNKNOWN"})
             raise
         self.changes.finish(result)
+        if self.collaboration:
+            target = arguments.get("path") if isinstance(arguments, dict) else None
+            self.collaboration.observe(name, result, self.changes.records[start:], target)
         can_repair = "patch_id" in result and self._allowed("repair_patch")
         return edit_result(name, result, can_repair)
 
@@ -317,6 +331,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
             if not isinstance(name, str) or name not in self._specs:
                 raise ToolError("Unknown tool name.", "UNKNOWN_TOOL")
             if not self._allowed(name):
+                if name in ("list_sessions", "send_message") and not getattr(self.session, "enabled", False):
+                    raise ToolError("Session messaging requires saved sessions.", "PERMISSION_DENIED")
                 if name == "update_plan" or not self.permitted(name):
                     raise ToolError("Tool unavailable for this Agent or workspace.", "PERMISSION_DENIED")
                 if name in ("web_search", "web_fetch"):

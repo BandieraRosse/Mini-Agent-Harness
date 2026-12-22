@@ -323,6 +323,11 @@ def session_command(app, command, argument):
         app.load(argument)
     elif command in ("/session", "/sessions", "/resume"):
         SessionPicker(manager, argument).run()
+    elif command == "/send":
+        parts = argument.split(maxsplit=1)
+        if len(parts) != 2:
+            raise ValueError("用法：/send 会话ID 消息")
+        manager.send(*parts)
     elif command == "/manager":
         manager.menu(argument)
     elif command == "/view":

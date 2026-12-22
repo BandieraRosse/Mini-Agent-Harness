@@ -58,7 +58,7 @@ class Terminal(Transcript):
 
     detached = exit_requested = False
     release = None
-    policy = sync_viewer = None
+    policy = sync_viewer = inbox = None
     draft = ""
 
     def __init__(self, redact, *, approval='trust', plain=False):
@@ -164,6 +164,8 @@ class Terminal(Transcript):
             return []
         from .terminal_layout import session_line
         provider, model, workspace, title, saving = self._header
+        if self.inbox and self.inbox.status:
+            title = self.inbox.status + " · " + title
         directory = os.path.basename(os.path.normpath(workspace)) or str(workspace)
         fields = [self._safe(' '.join(value.split())) for value in
                   (f'{provider}/{model}', directory, title, self.approval)]

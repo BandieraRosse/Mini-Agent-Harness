@@ -635,6 +635,8 @@ def build_app(terminal, styles):
         if policy:
             policy.tick(terminal, app, buffer, finish)
         terminal.refresh_jobs()
+        if terminal.inbox:
+            terminal.inbox.preview()
         counting = terminal._pending_queue.remaining() > 0
         label = activity_label(terminal)
         if counting or countdown_active or label != last_label:

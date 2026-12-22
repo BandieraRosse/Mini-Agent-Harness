@@ -19,11 +19,12 @@ from .user_history import UserHistory
 from .api import APIError
 from .transport import OutputLimitError
 from .config import DEFAULT_OUTPUT_TOKENS
-from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute
+from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute, observation
 from .messages import unapplied_marker
 from .reply import ReplyDisplay, discard_reply, validate_reply
 from .budget import CONTEXT_TOKENS, PromptCalibration, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
 from .prompts import active_instructions, instruction
+from .tools.messaging import SessionChannel
 
 
 # A well-behaved turn continues with tool calls or a final answer; stop instead of
@@ -44,6 +45,9 @@ class Agent:
         self.context_tokens = context_tokens
         self.phase_diagnostics = phase_diagnostics
         self.vision = "auto"
+        self.inbox = SessionChannel(session, ui, tools)
+        if hasattr(ui, "inbox"):
+            ui.inbox = self.inbox
         if hasattr(tools, "bind_session"):
             tools.bind_session(session)
         self._sync_vision()
@@ -343,7 +347,7 @@ class Agent:
 
     def _has_followup(self):
         # Enter reserves the next request; only consumption waits for withdrawal.
-        return self.ui.has_pending_inputs()
+        return self.ui.has_pending_inputs() or self.inbox.waiting()
 
     def _wait_for_jobs(self, jobs):
         with phase(self.ui, '正在等待后台任务'):
@@ -399,10 +403,11 @@ class Agent:
         manager = self.tools.process_manager if interactive is not None else None
         if manager is not None:
             manager.turn_wait_ms = INTERACTIVE_WAIT_MS if interactive else None
-            manager.followup_pending = self._has_followup if interactive or self.ui.editor else None
+            manager.followup_pending = self._has_followup if interactive or self.ui.editor else self.inbox.waiting
         try:
             return self._run(prompt, managed_wait=manager is not None, refs=refs)
         finally:
+            self.inbox.finish()
             if manager is not None:
                 manager.turn_wait_ms = None
                 manager.followup_pending = None
@@ -455,7 +460,8 @@ class Agent:
 
     def _append_pending_inputs(self):
         jobs = self.session.data.get('active_turn', {}).get('jobs')
-        return append_followups(self.ui, self._append_user, jobs, getattr(self.tools, 'process_manager', None))
+        followup = append_followups(self.ui, self._append_user, jobs, getattr(self.tools, 'process_manager', None))
+        return self.inbox.drain() or followup
 
     def _prepare_request(self, managed_wait, wait_before_request, resuming):
         self.ui.check_cancelled()
@@ -491,6 +497,7 @@ class Agent:
         if self.phase_diagnostics:
             callbacks["phase_diagnostics"] = True
         messages = self.request_messages()
+        self.inbox.inject(messages, lambda batch: self._request_size(batch) <= self.input_budget)
         if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
@@ -610,6 +617,7 @@ class Agent:
 
     def _run(self, prompt, *, managed_wait=False, refs=None):
         self._begin_turn(prompt, refs)
+        self.inbox.start()
         commentary_rounds, stage, retried_output, wait_before_request = 0, 'waiting_jobs', False, prompt is None
         try:
             for number in self._round_range():
@@ -667,13 +675,7 @@ class Agent:
             if name in {'run_command', 'poll_command', 'cancel_command'}:
                 self._track_job(name, result)
             self._edit_recovery.observe(name, result)
-            tool_image = result.pop("tool_image", None) if isinstance(result, dict) else None
-            entry = {"role": "tool", "tool_call_id": call["id"],
-                     "started_ms": round((started - self._turn_started) * 1000),
-                     "tool_ms": round(elapsed * 1000), "parallel": future is not None,
-                     "content": json.dumps(result, ensure_ascii=False)}
-            if isinstance(tool_image, dict):
-                entry["tool_image"] = tool_image
+            entry = observation(call["id"], result, elapsed, started - self._turn_started, future is not None)
             self.session.append(entry)
             self.ui.result(result, elapsed=elapsed, timing=entry)
 

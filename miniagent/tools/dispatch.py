@@ -24,6 +24,16 @@ def execute_tool_call(tools, call):
         return edit_result(name, result, False) if isinstance(name, str) and name in EDIT_TOOLS else result
 
 
+def observation(call_id, result, elapsed, start_offset, parallel):
+    image = result.pop("tool_image", None) if isinstance(result, dict) else None
+    entry = {"role": "tool", "tool_call_id": call_id, "started_ms": round(start_offset * 1000),
+             "tool_ms": round(elapsed * 1000), "parallel": parallel,
+             "content": json.dumps(result, ensure_ascii=False)}
+    if isinstance(image, dict):
+        entry["tool_image"] = image
+    return entry
+
+
 def timed_execute(tools, call):
     started = time.monotonic()
     result = execute_tool_call(tools, call)

@@ -11,6 +11,7 @@ from .compact_display import CompactMessage, CompactRecord, CompactSection, coun
 from .markdown_display import markdown_fragments
 from .presentation import SEARCH_PROGRESS, ToolRecord, poll_summary, search_note_record, tool_arguments, tool_fragments, _clip
 from .prompts import runtime_notice
+from .mailbox import restored
 from .tables import plain_table
 
 
@@ -193,6 +194,9 @@ class Transcript:
         return SummaryRecord(text, full=full, expanded=self.thinking_display == "full")
 
     def _restore_user(self, message, row):
+        if 'peer_id' in message:
+            self.events.append(TextRecord(self._safe(restored(message['content'])) + "\n\n", 'notice'))
+            return
         if 'runtime_notice' in message:
             self.events.append(TextRecord(f"· {self._safe(runtime_notice(message))}\n\n", 'notice'))
             return

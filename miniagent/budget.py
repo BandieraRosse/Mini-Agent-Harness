@@ -166,7 +166,7 @@ def preview_result(message, limit):
         value = json.loads(content)
     except ValueError:
         value = {}
-    keep = ("ok", "error_code", "error", "retryable", "next_action", "guidance",
+    keep = ("ok", "error_code", "error", "retryable", "next_action", "guidance", "recent_editors",
             "exit_code", "status", "complete", "job_id", "purpose",
             "elapsed", "timeout", "remaining",
             "partial_write", "applied_files", "uncertain", "interrupted", "denied", "declined", "next_offset",
@@ -270,7 +270,7 @@ def model_history(messages, preview_count=0, limit=None):
         if item["role"] != "tool":
             names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
             private = {"reasoning_summary", "summary_seconds", "reply_seconds", "deepseek_thinking",
-                       "images", "input_images", "runtime_notice", "search_notes", "search_lead", "native_search"}
+                       "images", "input_images", "runtime_notice", "peer_id", "search_notes", "search_lead", "native_search"}
             yield {k: v for k, v in item.items() if k not in private}
         else:
             name = names.get(item["tool_call_id"])
