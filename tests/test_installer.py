@@ -101,7 +101,7 @@ class InstallerTests(unittest.TestCase):
         directory = home / "local bin"
         entry = self.shell_home(home) + "/local bin"
         rc = home / ".bashrc"
-        legacy = '# rc\n\n# MiniAgent command\nexport PATH=' + entry + ':"$PATH"\n'
+        legacy = '# rc\n\n# MiniAgent command\nexport PATH="' + entry + '":"$PATH"\n'
         rc.write_text(legacy, encoding="utf-8")
         profile = home / ".profile"
         original = '# profile\n\nexport PATH="' + entry + ':$PATH"\n'
@@ -109,6 +109,14 @@ class InstallerTests(unittest.TestCase):
         self.path_setup(home, directory, "/bin/bash")
         self.assertEqual(rc.read_text(encoding="utf-8"), legacy)
         self.assertEqual(profile.read_text(encoding="utf-8"), original)
+        if os.name == "posix" and shutil.which("sh"):
+            result = subprocess.run(
+                ["sh", "-c", '. "$HOME/.bashrc" && printf "%s" "$PATH"'],
+                env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, f"{directory}:/usr/bin:/bin")
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "Requires POSIX shell")
     def test_sourcing_startup_files_never_repeats_the_directory(self):
