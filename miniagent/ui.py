@@ -454,7 +454,7 @@ class Terminal(Transcript):
         followup = name in {'poll_command', 'cancel_command'}
         job_id = arguments.get('job_id')
         linked = followup and isinstance(job_id, str) and job_id in self._job_records
-        self.current_tool.compact_hidden = linked and name == 'cancel_command'
+        self.current_tool.compact_hidden = linked and (name == 'cancel_command' or self.current_tool.is_wait_only())
         if followup and self._processes is not None:
             self._track_job(job_id)
         self._changed()
@@ -485,7 +485,7 @@ class Terminal(Transcript):
         if original is None:
             return None
         record.linked_poll = record.name == 'poll_command'
-        record.compact_hidden = not record.linked_poll
+        record.compact_hidden = not record.linked_poll or record.is_wait_only()
         record.status_provider = None
         original.poll_tokens += record.result_tokens
         latest = record.result.copy()
@@ -518,34 +518,17 @@ class Terminal(Transcript):
                 self._write([*tool_fragments(original, interactive=False), ('', '\n')])
 
     def _track_job(self, job_id):
+        if not isinstance(job_id, str):
+            return
         with self._lock:
             if self._cancel_event is not None and self._cancel_event.job_ids is not None:
                 self._cancel_event.job_ids.add(job_id)
             if self.current_tool is not None and self._processes is not None:
                 manager = self._processes
-                self.current_tool.status_provider = lambda: manager.display_status(job_id)
-
-    def refresh_jobs(self):
-        """Refresh presentation only; tool observations remain immutable."""
-        with self._lock:
-            changed = False
-            notices = []
-            for record in self.events:
-                if not isinstance(record, ToolRecord) or record.status_provider is None:
-                    continue
-                status = record.status_provider()
-                if status and status != record.live_status:
-                    record.live_status = status
-                    changed = True
-                if not status or status.get('complete'):
-                    record.status_provider = None
-                    if status.get('job_id') and not self._busy and record.name == 'run_command':
-                        label = {'timed_out': '超时', 'cancelled': '已取消'}.get(
-                            status.get('status'), '已完成' if status.get('ok') else '失败')
-                        notices.append(TextRecord(f"后台任务 {status['job_id']} {label}\n", 'notice'))
-            self.events.extend(notices)
-            if changed:
-                self._changed()
+                if self.current_tool.name == 'run_command':
+                    self.current_tool.status_provider = lambda: self._command_status(manager, job_id)
+                else:
+                    self.current_tool.status_provider = lambda: manager.display_status(job_id)
 
     def compaction(self, report, **changes):
         with self._lock:

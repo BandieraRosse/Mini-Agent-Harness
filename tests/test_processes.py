@@ -100,7 +100,7 @@ class ProcessManagerTests(unittest.TestCase):
             "import sys,time;sys.stdout.buffer.write(b'HEADER\\n');sys.stdout.buffer.flush();time.sleep(.15);"
             "sys.stdout.buffer.write((('你好🙂'*120)+'\\nVERDICT\\n').encode());sys.exit(7)"), yield_time_ms=0)
         job_id = initial["job_id"]
-        final = self.manager.poll(job_id, output_mode="tail", wait_for_completion=True, max_output_bytes=256)
+        final = self.manager.poll(job_id, output_mode="tail", wait="completion", max_output_bytes=256)
         self.assertTrue(final["complete"])
         self.assertEqual(final["exit_code"], 7)
         self.assertEqual(final["error_code"], "COMMAND_FAILED")
@@ -243,7 +243,7 @@ class ProcessManagerTests(unittest.TestCase):
         timer.start()
         try:
             before = time.monotonic()
-            result = self.manager.poll(started["job_id"], ready["next_offset"], wait_ms=300_000)
+            result = self.manager.poll(started["job_id"], ready["next_offset"], wait="output")
             self.assertGreaterEqual(time.monotonic() - before, .1)
             self.assertLess(time.monotonic() - before, 3)
             self.assertIn("next", result["output"])
@@ -253,6 +253,27 @@ class ProcessManagerTests(unittest.TestCase):
             self.assertTrue(final["complete"])
         finally:
             timer.join()
+
+    def test_immediate_service_and_capped_legacy_poll(self):
+        with mock.patch.object(self.manager, "_wait_until") as waiting:
+            started = self.manager.run(python_command("import time;time.sleep(10)"), purpose="service")
+            job = self.manager._jobs[started["job_id"]]
+            self.assertEqual(job.timeout, 86400)
+            self.assertLess(waiting.call_args.args[1] - job.started, 1)
+            waiting.reset_mock()
+            self.assertFalse(self.manager.poll(job.job_id, wait="immediate")["complete"])
+            self.manager.poll(job.job_id, output_mode="tail")
+            self.manager.poll(job.job_id, offset=0)
+            waiting.assert_not_called()
+            self.manager.poll(job.job_id, wait="output")
+            self.assertAlmostEqual(waiting.call_args.args[1] - time.monotonic(), 30, delta=1)
+            self.manager.poll(job.job_id, offset=0, wait_ms=7000)
+            self.assertAlmostEqual(waiting.call_args.args[1] - time.monotonic(), 7, delta=1)
+            self.assertEqual(waiting.call_args.args[2], 0)
+            self.manager.poll(job.job_id)
+            self.assertAlmostEqual(waiting.call_args.args[1] - time.monotonic(), 5, delta=1)
+            self.manager.poll(job.job_id, wait_ms=900_000)
+            self.assertAlmostEqual(waiting.call_args.args[1] - time.monotonic(), 300, delta=1)
 
     def test_quiet_poll_waits_for_notification_without_periodic_checks(self):
         started = self.manager.run(python_command("import time;time.sleep(10)"), yield_time_ms=0)
@@ -310,7 +331,7 @@ class ProcessManagerTests(unittest.TestCase):
             self.assertEqual(result["error_code"], "INVALID_ARGUMENT")
         for wait_ms in [0, 60001, 300_000]:
             self.assertTrue(self.manager.poll(failed["job_id"], wait_ms=wait_ms)["complete"])
-        for kwargs in [{"wait_ms": 300001}, {"wait_ms": -1}, {"wait_ms": True},
+        for kwargs in [{"wait": "invalid"}, {"wait_ms": -1}, {"wait_ms": True},
                        {"max_output_bytes": True}]:
             self.assertEqual(self.manager.poll(failed["job_id"], **kwargs)["error_code"], "INVALID_ARGUMENT")
         timeout = self.manager.run(python_command("import time;time.sleep(10)"), timeout=.1)

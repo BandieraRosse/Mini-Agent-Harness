@@ -142,6 +142,36 @@ class Transcript:
     _task_base_seconds = None
     _task_started_at = None
 
+    def _command_status(self, manager, job_id):
+        status = manager.display_status(job_id, preview=True)
+        if 'preview' in status:
+            text = status.pop('preview').replace('\r\n', '\n').replace('\r', '\n')
+            lines = [line for line in self._safe(text).splitlines() if line.strip()]
+            status.update(output='\n'.join(lines[-3:]), output_tail='')
+        return status
+
+    def refresh_jobs(self):
+        """Refresh presentation only; tool observations remain immutable."""
+        with self._lock:
+            changed = False
+            notices = []
+            for record in self.events:
+                if not isinstance(record, ToolRecord) or record.status_provider is None:
+                    continue
+                status = record.status_provider()
+                if status and status != record.live_status:
+                    record.live_status = status
+                    changed = True
+                if not status or status.get('complete'):
+                    record.status_provider = None
+                    if status.get('job_id') and not self._busy and record.name == 'run_command':
+                        label = {'timed_out': '超时', 'cancelled': '已取消'}.get(
+                            status.get('status'), '已完成' if status.get('ok') else '失败')
+                        notices.append(TextRecord(f"后台任务 {status['job_id']} {label}\n", 'notice'))
+            self.events.extend(notices)
+            if changed:
+                self._changed()
+
     def set_task_timer(self, base_seconds, *, running):
         with self._lock:
             self._task_base_seconds = max(0.0, float(base_seconds))

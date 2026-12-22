@@ -76,7 +76,9 @@ class BrowserUI(Terminal):
         return dict(kind="info", text=self._safe("".join(t for _, t in self._event_parts(event, 116))).strip())
 
     def transcript(self, start=0):
-        rows = [self.record(e) for e in self.events[start:] if not getattr(e, "compact_hidden", False)]
+        # Detailed command rows show the original result, not merged poll output.
+        rows = [self.record(e) for e in self.events[start:]
+                if not getattr(e, "compact_hidden", False) or isinstance(e, ToolRecord) and e.linked_poll]
         approval = None
         if request := self._approval:
             approval = dict(id=request.setdefault("id", secrets.token_hex(12)), details=request["details"])

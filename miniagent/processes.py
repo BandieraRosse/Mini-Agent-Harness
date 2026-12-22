@@ -7,8 +7,6 @@ sandbox. An approved shell command has the operating-system user's privileges.
 from __future__ import annotations
 
 import codecs
-import ctypes
-import math
 import os
 from pathlib import Path
 import re
@@ -22,6 +20,7 @@ from typing import Callable
 import uuid
 
 from .tool_errors import tool_failure
+from .windows_job import _WindowsJob
 
 
 MAX_CAPTURE_BYTES = 1024 * 1024
@@ -29,6 +28,18 @@ RUNNING_OUTPUT_BYTES = 2 * 1024
 SUCCESS_OUTPUT_BYTES = 4 * 1024
 FAILURE_OUTPUT_BYTES = 8 * 1024
 MAX_JOBS = 32
+
+
+def command_timeout(purpose: str, timeout: float | None) -> float:
+    if timeout is not None:
+        return timeout
+    return 86400 if purpose in ("service", "launch") else 600
+
+
+def _default_wait(incremental: bool, wait_ms: int | None) -> str:
+    if incremental:
+        return "completion"
+    return "immediate" if wait_ms is None else "output"
 
 
 def shell_description() -> str:
@@ -54,103 +65,6 @@ def _shell_arguments(shell: str, command: str) -> list[str]:
     return [shell, "/d", "/s", "/c", command]
 
 
-class _WindowsJob:
-    """A kernel job keeps descendants attached, including after shell exit."""
-
-    def __init__(self) -> None:
-        from ctypes import wintypes
-
-        self.api = ctypes.WinDLL("kernel32", use_last_error=True)
-        self.api.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-        self.api.CreateJobObjectW.restype = wintypes.HANDLE
-        self.api.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-        self.api.AssignProcessToJobObject.restype = wintypes.BOOL
-        self.api.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-        self.api.TerminateJobObject.restype = wintypes.BOOL
-        self.api.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int,
-                                                     ctypes.c_void_p, wintypes.DWORD]
-        self.api.SetInformationJobObject.restype = wintypes.BOOL
-        self.api.CloseHandle.argtypes = [wintypes.HANDLE]
-        self.api.CloseHandle.restype = wintypes.BOOL
-        self.handle = self.api.CreateJobObjectW(None, None)
-        if not self.handle:
-            raise ctypes.WinError(ctypes.get_last_error())
-
-        class BasicLimits(ctypes.Structure):
-            _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64),
-                        ("flags", wintypes.DWORD), ("min_working_set", ctypes.c_size_t),
-                        ("max_working_set", ctypes.c_size_t), ("active_processes", wintypes.DWORD),
-                        ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD),
-                        ("scheduling", wintypes.DWORD)]
-
-        class ExtendedLimits(ctypes.Structure):
-            _fields_ = [("basic", BasicLimits), ("io_counters", ctypes.c_uint64 * 6),
-                        ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
-                        ("peak_process_memory", ctypes.c_size_t), ("peak_job_memory", ctypes.c_size_t)]
-
-        limits = ExtendedLimits()
-        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if not self.api.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
-            error = ctypes.WinError(ctypes.get_last_error())
-            self.api.CloseHandle(self.handle)
-            self.handle = None
-            raise error
-
-    def attach_and_resume(self, process: subprocess.Popen) -> None:
-        from ctypes import wintypes
-
-        if not self.api.AssignProcessToJobObject(self.handle, int(process._handle)):
-            raise ctypes.WinError(ctypes.get_last_error())
-
-        # Popen closes its primary thread handle. Find it while the new process
-        # is still suspended, attach the process to our job, and only then run it.
-        class ThreadEntry(ctypes.Structure):
-            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                        ("th32ThreadID", wintypes.DWORD), ("th32OwnerProcessID", wintypes.DWORD),
-                        ("tpBasePri", wintypes.LONG), ("tpDeltaPri", wintypes.LONG),
-                        ("dwFlags", wintypes.DWORD)]
-
-        api = self.api
-        api.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-        api.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-        api.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(ThreadEntry)]
-        api.Thread32First.restype = wintypes.BOOL
-        api.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(ThreadEntry)]
-        api.Thread32Next.restype = wintypes.BOOL
-        api.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        api.OpenThread.restype = wintypes.HANDLE
-        api.ResumeThread.argtypes = [wintypes.HANDLE]
-        api.ResumeThread.restype = wintypes.DWORD
-        snapshot = api.CreateToolhelp32Snapshot(4, 0)  # TH32CS_SNAPTHREAD
-        if snapshot == ctypes.c_void_p(-1).value:
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            entry = ThreadEntry()
-            entry.dwSize = ctypes.sizeof(entry)
-            more = api.Thread32First(snapshot, ctypes.byref(entry))
-            while more:
-                if entry.th32OwnerProcessID == process.pid:
-                    thread = api.OpenThread(2, False, entry.th32ThreadID)  # THREAD_SUSPEND_RESUME
-                    if not thread:
-                        raise ctypes.WinError(ctypes.get_last_error())
-                    try:
-                        if api.ResumeThread(thread) == 0xFFFFFFFF:
-                            raise ctypes.WinError(ctypes.get_last_error())
-                        return
-                    finally:
-                        api.CloseHandle(thread)
-                more = api.Thread32Next(snapshot, ctypes.byref(entry))
-            raise OSError("Could not find the suspended shell thread")
-        finally:
-            api.CloseHandle(snapshot)
-
-    def stop(self) -> None:
-        if self.handle:
-            self.api.TerminateJobObject(self.handle, 1)
-            self.api.CloseHandle(self.handle)
-            self.handle = None
-
-
 class _Job:
     def __init__(self, job_id: str, process: subprocess.Popen, cwd: Path,
                  timeout: float, windows_job: _WindowsJob | None) -> None:
@@ -160,6 +74,7 @@ class _Job:
         self.timeout = timeout
         self.windows_job = windows_job
         self.started = time.monotonic()
+        self.last_output = self.started
         self.ended: float | None = None
         self.output = bytearray()
         self.tail = bytearray()
@@ -197,7 +112,6 @@ class ProcessManager:
         self._jobs: dict[str, _Job] = {}
         self._closed = False
         self.turn_wait_ms: float | None = None
-        self.wait_for_tasks = False
         self.followup_pending: Callable[[], bool] | None = None
         self.followup_interrupted_wait = False
 
@@ -209,14 +123,21 @@ class ProcessManager:
     def _error(self, message: str, code: str = "INVALID_ARGUMENT", **extra: object) -> dict:
         return tool_failure(code, self._safe(message), **extra)
 
-    @staticmethod
-    def _output_options(wait_ms: int, max_output_bytes: int | None, max_wait_ms: int = 60_000) -> bool:
-        return (type(wait_ms) is int and 0 <= wait_ms <= max_wait_ms
-                and (max_output_bytes is None
-                     or type(max_output_bytes) is int and 256 <= max_output_bytes <= 65_536))
+    def _output_error(self, mode: str | None, limit: int | None, window: int | None = None) -> dict | None:
+        if window is not None and (type(window) is not int or not 0 <= window <= 60_000):
+            return self._error("yield_time_ms must be an integer in 0..60000.")
+        if mode not in (None, "page", "head", "tail", "head_tail"):
+            return self._error("output_mode must be page, head, tail or head_tail.")
+        if limit is not None and (type(limit) is not int or not 256 <= limit <= 65_536):
+            return self._error("max_output_bytes must be an integer in 256..65536.")
+        return None
 
-    def _wait(self, job: _Job, wait_ms: float, offset: int | None = None,
+    def _wait(self, job: _Job, wait_ms: float | None, offset: int | None = None,
               *, budgeted: bool = True) -> None:
+        if wait_ms is None:
+            # Original deadline plus bounded process-tree and reader cleanup.
+            self._wait_until(job, job.started + job.timeout + 5, None)
+            return
         started = time.monotonic()
         budget = self.turn_wait_ms if budgeted else None
         if budget is not None:
@@ -294,8 +215,8 @@ class ProcessManager:
                 break
         return False
 
-    def run(self, command: str, cwd: str = ".", timeout: float = 600,
-            background: bool = False, yield_time_ms: int = 10_000,
+    def run(self, command: str, cwd: str = ".", timeout: float | None = None,
+            background: bool = False, yield_time_ms: int | None = None,
             max_output_bytes: int | None = None, purpose: str = "task",
             output_mode: str | None = None) -> dict:
         cancel_event = getattr(self, "cancel_event", None)
@@ -305,13 +226,12 @@ class ProcessManager:
             return self._error("This process manager has been closed.", "EXECUTION_FAILED")
         if purpose not in ("task", "service", "launch"):
             return self._error("purpose must be task, service or launch.")
-        if output_mode not in (None, "page", "head", "tail", "head_tail"):
-            return self._error("output_mode must be page, head, tail or head_tail.")
-        if not self._output_options(yield_time_ms, max_output_bytes):
-            return self._error("yield_time_ms must be 0..60000 and max_output_bytes must be 256..65536 integers.")
+        if error := self._output_error(output_mode, max_output_bytes, yield_time_ms):
+            return error
         if not isinstance(command, str) or not command.strip():
             return self._error("command must be a nonempty string.")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or not 0 < timeout <= 86400:
+        timeout = command_timeout(purpose, timeout)
+        if type(timeout) not in (int, float) or not 0 < timeout <= 86400:
             return self._error("timeout must be a positive number of seconds, at most 86400 (one day).")
         if not isinstance(background, bool):
             return self._error("background must be a boolean.")
@@ -367,11 +287,9 @@ class ProcessManager:
             on_started = getattr(self, 'on_started', None)
             if on_started is not None:
                 on_started(job_id)
-            # Once the notice threshold is exhausted the agent already waits
-            # for required jobs before requesting the model. Keep the initial
-            # observation window so short commands need no synthetic poll.
-            self._wait(job, 0 if background or purpose == "launch" else yield_time_ms,
-                       budgeted=not (purpose == "task" and self.turn_wait_ms == 0))
+            if background or purpose == "launch" or (purpose == "service" and yield_time_ms is None):
+                yield_time_ms = 0
+            self._wait(job, yield_time_ms, budgeted=not (purpose == "task" and self.turn_wait_ms == 0))
             result = self._observe(job, 0, max_output_bytes, output_mode)
             job.poll_offset = result.get("output_tail_end_offset", result.get("next_offset", 0))
             return result
@@ -402,6 +320,7 @@ class ProcessManager:
         with job.lock:
             job.total_bytes += len(data)
             if data:
+                job.last_output = time.monotonic()
                 job.changed.notify_all()
             if not job.tail and not job.dropped_bytes and len(job.output) + len(data) <= MAX_CAPTURE_BYTES:
                 job.output.extend(data)
@@ -556,34 +475,35 @@ class ProcessManager:
                 result.update(self._error(f"Command exited with code {code}.", "COMMAND_FAILED"))
             return result
 
+    def _poll_wait(self, job: _Job, wait: str, wait_ms: int | None, offset: int) -> None:
+        if wait_ms is not None:
+            wait_ms = min(wait_ms, 300_000)
+        if wait == "completion":
+            self._wait(job, 5000 if wait_ms is None and job.purpose != "task" else wait_ms)
+        elif wait == "output":
+            self._wait(job, 30_000 if wait_ms is None else wait_ms, offset)
+
     def poll(self, job_id: str, offset: int | None = None, wait_ms: int | None = None,
-             max_output_bytes: int | None = None, output_mode: str | None = None,
-             wait_for_completion: bool | None = None) -> dict:
+             max_output_bytes: int | None = None, output_mode: str | None = None, wait: str | None = None) -> dict:
         if not isinstance(job_id, str) or job_id not in self._jobs:
             return self._error("Unknown job ID in this run. Its previous outcome is uncertain; the command has not been replayed.",
                                "UNKNOWN_JOB", uncertain=True, job_id=job_id if isinstance(job_id, str) else None)
         job = self._jobs[job_id]
         incremental = offset is None and output_mode is None
-        until_exit = (wait_ms is None and job.purpose == "task"
-                      and (wait_for_completion is True or self.wait_for_tasks and incremental
-                           and wait_for_completion is None))
-        # Explicit cursors and views keep their streaming behavior by default.
-        if wait_for_completion is None:
-            wait_for_completion = incremental
+        if wait not in (None, "completion", "output", "immediate"):
+            return self._error("wait must be completion, output or immediate.")
+        if wait is None:
+            wait = _default_wait(incremental, wait_ms)
         if output_mode is None:
             output_mode = "page"
         if offset is None:
             offset = job.poll_offset if incremental else 0
-        if wait_ms is None:
-            wait_ms = 5_000 if wait_for_completion else 1000
-            if wait_for_completion and self.turn_wait_ms is not None and job.purpose == "task":
-                wait_ms = math.ceil(self.turn_wait_ms)
+        if wait_ms is not None and (type(wait_ms) is not int or wait_ms < 0):
+            return self._error("wait_ms must be a nonnegative integer.")
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             return self._error("offset must be a nonnegative byte offset.", "INVALID_OFFSET")
-        if not self._output_options(wait_ms, max_output_bytes, max_wait_ms=300_000):
-            return self._error("wait_ms must be 0..300000 and max_output_bytes must be 256..65536 integers.")
-        if output_mode not in (None, "page", "head", "tail", "head_tail") or type(wait_for_completion) is not bool:
-            return self._error("Use output_mode page, head, tail or head_tail and a boolean wait_for_completion.")
+        if error := self._output_error(output_mode, max_output_bytes):
+            return error
         if output_mode != "page" and offset:
             return self._error("A nonzero offset requires output_mode=page.", "INVALID_OFFSET")
         if output_mode == "page":
@@ -595,11 +515,7 @@ class ProcessManager:
         else:
             with job.lock:
                 wait_offset = job.total_bytes
-        if until_exit:
-            # Allow bounded cleanup of the process tree and output reader
-            # after the process deadline.
-            wait_ms = max(0, (job.started + job.timeout - time.monotonic()) * 1000) + 5000
-        self._wait(job, wait_ms, None if wait_for_completion else wait_offset, budgeted=not until_exit)
+        self._poll_wait(job, wait, wait_ms, wait_offset)
         result = self._observe(job, offset, max_output_bytes, output_mode, incremental=incremental)
         if incremental:
             job.poll_offset = result.get("next_offset", job.poll_offset)
@@ -641,7 +557,7 @@ class ProcessManager:
         return [dict(self.display_status(job.job_id), purpose=job.purpose, command=job.command)
                 for job in reversed(self._jobs.values())]
 
-    def display_status(self, job_id: str) -> dict:
+    def display_status(self, job_id: str, *, preview: bool = False) -> dict:
         """UI-only snapshot: never consume output or acknowledge completion."""
         job = self._jobs.get(job_id)
         if job is None:
@@ -651,10 +567,14 @@ class ProcessManager:
             elapsed = (job.ended if job.ended is not None else time.monotonic()) - job.started
             status = (job.reason or 'completed') if complete else 'running'
             code = job.process.returncode if complete else None
-            return {'job_id': job_id, 'status': status, 'complete': complete,
+            snapshot = {'job_id': job_id, 'status': status, 'complete': complete,
                     'exit_code': code, 'elapsed': round(elapsed, 1), 'timeout': job.timeout,
                     'remaining': round(max(0, job.timeout - elapsed), 1) if not complete else 0,
                     'ok': job.capture_error is None and status not in {'timed_out', 'cancelled'} and code in (None, 0)}
+            if preview and not complete:
+                snapshot['quiet_seconds'] = int(job.started + elapsed - job.last_output)
+                snapshot['preview'] = (job.tail or job.output)[-4096:].decode('utf-8', errors='ignore')
+            return snapshot
 
     def _cancel(self, job: _Job) -> None:
         if job.done.is_set():

@@ -96,6 +96,38 @@ class UITests(unittest.TestCase):
             self.assertIsNone(record.status_provider)
             self.assertIn('完成', ''.join(text for _, text in terminal.fragments()))
 
+    def test_running_command_preview_rolls_without_consuming_logs(self):
+        from miniagent.processes import ProcessManager
+        from tests.test_processes import STARTUP_TIMEOUT, python_command
+        from pathlib import Path
+
+        terminal = Terminal(Redactor(), plain=True)
+        with ProcessManager(Path.cwd(), lambda *a: True, lambda x: x, secrets=('hidden-key',)) as manager:
+            terminal._processes = manager
+            manager.on_started = terminal._track_job
+            with contextlib.redirect_stdout(io.StringIO()):
+                terminal.tool('run_command', {'command': 'test'})
+            started = manager.run(python_command(
+                "import time; print('first\\nsecond\\nthird',flush=True);time.sleep(20)"), yield_time_ms=0)
+            job = manager._jobs[started['job_id']]
+            with job.changed:
+                self.assertTrue(job.changed.wait_for(lambda: job.total_bytes >= 18, STARTUP_TIMEOUT))
+            cursor = job.poll_offset
+            terminal.refresh_jobs()
+            self.assertIn('first', ''.join(text for _, text in terminal.fragments()))
+            manager._append(job, '\x1b[31mhidden-key\x1b[0m\r进度 50%\r进度 80%')
+            job.last_output -= 31
+            terminal.refresh_jobs()
+            shown = ''.join(text for _, text in terminal.fragments())
+            self.assertIn('进度 80%', shown)
+            self.assertIn('无新输出', shown)
+            self.assertIn('[REDACTED]', shown)
+            for old in ('first', 'third', 'hidden-key', '\x1b'):
+                self.assertNotIn(old, shown)
+            self.assertEqual(job.poll_offset, cursor)
+            self.assertIsNone(terminal.current_tool.result)
+            self.assertNotIn('preview', manager.list_jobs()[0])
+
     def test_live_job_refresh_preserves_tool_result_and_completion_gate(self):
         import tempfile
         from pathlib import Path
@@ -139,19 +171,32 @@ class UITests(unittest.TestCase):
             terminal.usage({'input_tokens': 5007, 'output_tokens': 33})
         compact = ''.join(text for _, text in terminal.fragments())
         for text in (output.getvalue(), compact):
-            self.assertEqual(text.count('已有任务 command'), 2)
+            self.assertNotIn('已有任务 command', text)
             self.assertNotIn('已有任务 job', text)
             self.assertEqual(text.count('last'), 1)
             self.assertEqual(text.count('本次请求用量'), 2)
-            self.assertLess(text.index('输入 4,651'), text.index('等待已有任务 command · 执行中'))
-            self.assertLess(text.index('检查已有任务 command · 完成 · exit 0'), text.index('输入 5,007'))
+            self.assertIn('输入 4,651', text)
+            self.assertIn('输入 5,007', text)
         self.assertIn('Run command · 完成 · exit 0', compact)
-        self.assertNotIn('last', compact.split('已有任务 command', 1)[1])
         self.assertEqual(terminal.events[0].result, initial)
         terminal.toggle_details()
         detailed = ''.join(text for _, text in terminal.fragments())
         self.assertEqual(detailed.count('已有任务 command'), 2)
         self.assertIn('first', detailed)
+
+    def test_compact_explicit_checks_and_log_reads_stay_visible(self):
+        terminal = Terminal(Redactor(), plain=True)
+        running = {'job_id': 'job', 'ok': True, 'complete': False, 'status': 'running'}
+        with contextlib.redirect_stdout(io.StringIO()):
+            terminal.tool('run_command', {'command': 'make'})
+            terminal.result(running)
+            for mode in ('output', 'immediate', 'completion'):
+                terminal.tool('poll_command', {'job_id': 'job', 'wait': mode})
+                terminal.result(running)
+        text = ''.join(text for _, text in terminal.fragments())
+        self.assertIn('查看任务输出 make', text)
+        self.assertIn('检查已有任务 make', text)
+        self.assertNotIn('等待已有任务 make', text)
 
     def test_restored_automatic_poll_uses_original_command_and_directory(self):
         terminal = Terminal(Redactor(), plain=True)
@@ -165,6 +210,9 @@ class UITests(unittest.TestCase):
             result = {'job_id': 'ab1234', 'ok': True, 'complete': done, 'exit_code': 0 if done else None}
             messages.append({'role': 'tool', 'tool_call_id': key, 'content': json.dumps(result)})
         terminal.restore(messages)
+        text = ''.join(text for _, text in terminal.fragments())
+        self.assertNotIn('自动收集任务结果', text)
+        terminal.toggle_details()
         text = ''.join(text for _, text in terminal.fragments())
         self.assertIn('自动收集任务结果 make test · src · 完成 · exit 0', text)
         self.assertNotIn('任务结果 ab1234', text)

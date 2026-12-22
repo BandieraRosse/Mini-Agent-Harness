@@ -40,7 +40,22 @@ def normalize_arguments(name, arguments, spec):
         if value is None or (name == "apply_patch" and key == "patch_id"
                              and isinstance(value, str) and not value.strip()):
             result.pop(key, None)
+    if name == "poll_command" and type(result.get("wait_for_completion")) is bool:
+        result.setdefault("wait", "completion" if result.pop("wait_for_completion") else "output")
+    if name == "run_command" and type(result.get("yield_time_ms")) is int:
+        result["yield_time_ms"] = min(result["yield_time_ms"], 60_000)
     return result
+
+
+def _validate_bounds(key, value, rule):
+    if type(value) is float and not math.isfinite(value):
+        raise ToolError(f"{key} must be finite.")
+    if "exclusiveMinimum" in rule and value <= rule["exclusiveMinimum"]:
+        raise ToolError(f"{key} must be greater than {rule['exclusiveMinimum']}.")
+    if "minimum" in rule and value < rule["minimum"]:
+        raise ToolError(f"{key} must be at least {rule['minimum']}.")
+    if "maximum" in rule and value > rule["maximum"]:
+        raise ToolError(f"{key} must be at most {rule['maximum']}.")
 
 
 def _string(description: str) -> dict:
@@ -147,18 +162,18 @@ SCHEMAS = [
     _schema("repair_patch", "Only after PATCH_CONTEXT_MISMATCH with patch_id. Send all failed hunks only, in original order per file, with normal context patch headers.",
             {"patch_id": _string("Exact repair ID"), "patch": _string("Corrected failed hunks")},
             ["patch_id", "patch"]),
-    _schema("run_command", "Run shell command. If incomplete, poll_command with job_id. Long completed logs show both ends.",
+    _schema("run_command", "Run shell command. Tasks wait until exit by default. If incomplete, poll_command with job_id.",
             {"command": _string("Shell command"), "cwd": _string("Workspace-relative directory, default '.'"),
-             "timeout": {"type": "number", "minimum": 0, "maximum": 86400, "description": "Lifetime in positive seconds (600); polling never extends it."},
+             "timeout": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400, "description": "Positive lifetime in seconds. Default task 600, service/launch 86400. Polling never extends it."},
              "purpose": {"type": "string", "enum": ["task", "service", "launch"], "description": "Default task: observe completion. service: persistent server. launch: explicit start-only request. All stop on exit."},
-             "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "Wait before returning, default 10000; separate from process timeout"},
+             "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "Only for independent work: return early after this window (0 immediately). Service and launch default to immediate."},
              "output_mode": OUTPUT_MODE,
              "max_output_bytes": OUTPUT_BUDGET}, ["command"]),
-    _schema("poll_command", "job_id alone waits for new output. Explicit views preserve cursor. omitted_range/skipped_range: unavailable bytes.",
+    _schema("poll_command", "job_id alone waits for task exit. offset or output_mode reads immediately without advancing the cursor.",
             {"job_id": _string("ID from run_command"),
              "offset": {"type": "integer", "minimum": 0, "description": "Absolute byte offset. Page from 0 using next_offset, or use output_tail_end_offset to skip a tail preview."},
-             "wait_ms": {"type": "integer", "minimum": 0, "maximum": 300000, "description": "Per-call wait cap, also subject to the turn budget. 0 returns immediately. Log reads default to 1000 ms."},
-             "wait_for_completion": {"type": "boolean", "description": "False wakes on new output. Set true without wait_ms only for an explicit user request to wait until the task exits; this uses the original process timeout."},
+             "wait": {"type": "string", "enum": ["completion", "output", "immediate"],
+                      "description": "completion: task exit or original timeout (other jobs up to 5s). output: unread output or exit, up to 30s. immediate: no wait."},
              "output_mode": OUTPUT_MODE,
              "max_output_bytes": OUTPUT_BUDGET}, ["job_id"]),
     _schema("cancel_command", "Cancel a known running job and its child processes.",
@@ -183,6 +198,11 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         spec = self._specs["run_command"]
         self._specs["run_command"] = {**spec, "properties": {
             **spec["properties"], "background": {"type": "boolean"}}}
+        # Accept previously issued poll arguments without asking models to pick a duration.
+        spec = self._specs["poll_command"]
+        self._specs["poll_command"] = {**spec, "properties": {
+            **spec["properties"], "wait_ms": {"type": "integer", "minimum": 0},
+            "wait_for_completion": {"type": "boolean"}}}
         # Accept legacy retries without advertising patch_id on new full edits.
         spec = self._specs["apply_patch"]
         self._specs["apply_patch"] = {**spec, "properties": {
@@ -358,11 +378,6 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
                 raise ToolError(f"{key} must be {kind}.")
             if "enum" in rule and value not in rule["enum"]:
                 raise ToolError(f"{key} must be one of {rule['enum']}.")
-            if kind == "number" and not math.isfinite(value):
-                raise ToolError(f"{key} must be finite.")
-            if "minimum" in rule and value < rule["minimum"]:
-                raise ToolError(f"{key} must be at least {rule['minimum']}.")
-            if "maximum" in rule and value > rule["maximum"]:
-                raise ToolError(f"{key} must be at most {rule['maximum']}.")
+            _validate_bounds(key, value, rule)
             if isinstance(value, str) and len(value) > MAX_FILE_BYTES:
                 raise ToolError(f"{key} exceeds the {MAX_FILE_BYTES}-character limit.")

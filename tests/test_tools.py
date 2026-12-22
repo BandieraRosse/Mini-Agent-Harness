@@ -577,19 +577,32 @@ class ToolTests(StorageCase):
                            ("read_file", {"path": "x", "limit": True}),
                            ("find_files", {"limit": 201}), ("find_files", {"typo": 3}),
                            ("run_command", {"command": "echo hello", "timeout": float("nan")}),
-                           ("run_command", {"command": "echo hello", "yield_time_ms": 60001}),
-                           ("poll_command", {"job_id": "job1", "wait_ms": 300001}),
+                           ("run_command", {"command": "echo hello", "yield_time_ms": -1}),
+                           ("run_command", {"command": "echo hello", "timeout": 0}),
+                           ("run_command", {"command": "echo hello", "timeout": 10**400}),
+                           ("poll_command", {"job_id": "job1", "wait": "invalid"}),
                            ("replace_text", {"path": "x", "old_text": "a", "new_text": "b"})]:
             with self.subTest(name=name, args=args):
                 self.assertFalse(self.registry.execute(name, args)["ok"])
         self.assertEqual(self.call("run_command", command="echo hello")["called"], "run")
         self.assertEqual(self.call("run_command", command="echo hello")["timeout"], 600)
+        for purpose in ("launch", "service"):
+            self.assertEqual(self.call("run_command", command="echo", purpose=purpose)["timeout"], 86400)
+            self.assertEqual(self.call("run_command", command="echo", purpose=purpose, timeout=2)["timeout"], 2)
+        self.assertEqual(self.call("run_command", command="echo", yield_time_ms=90000)["yield_time_ms"], 60000)
         schema = next(s['function'] for s in self.registry.schemas if s['function']['name'] == 'run_command')
         self.assertNotIn('background', schema['parameters']['properties'])
         self.assertTrue(self.call('run_command', command='echo hello', background=True)['background'])
         self.assertEqual(self.call("run_command", command="echo hello", timeout=120)["timeout"], 120)
         self.assertEqual(self.call("run_command", command="echo hello", yield_time_ms=60000)["yield_time_ms"], 60000)
-        for wait_ms in [0, 60001, 300000]:
+        poll = next(s['function'] for s in self.registry.schemas if s['function']['name'] == 'poll_command')
+        props = poll['parameters']['properties']
+        self.assertNotIn('wait_ms', props)
+        self.assertNotIn('wait_for_completion', props)
+        for mode in ['completion', 'output', 'immediate']:
+            self.assertIn(mode, props['wait']['enum'])
+            self.assertEqual(self.call("poll_command", job_id="job1", wait=mode)["wait"], mode)
+        for wait_ms in [0, 60001, 300000, 900000]:
             self.assertEqual(self.call("poll_command", job_id="job1", wait_ms=wait_ms)["wait_ms"], wait_ms)
         self.assertEqual(self.call("poll_command", job_id="job1", offset=20)["offset"], 20)
         self.assertEqual(self.call("cancel_command", job_id="job1")["called"], "cancel")

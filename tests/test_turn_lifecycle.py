@@ -345,7 +345,7 @@ class TurnLifecycleTests(StorageCase):
         command = python_command("from pathlib import Path; import time\n"
                                  "while not Path('finish').exists(): time.sleep(.01)")
         self.ui.result.side_effect = lambda result, **kwargs: (self.root / 'finish').touch()
-        launch = call('launch', json.dumps({'command': command}), 'run_command')
+        launch = call('launch', json.dumps({'command': command, 'yield_time_ms': 1000}), 'run_command')
         short = call('short', json.dumps({'command': python_command("print('done')")}), 'run_command')
         agent = self.agent(completion(None, [launch]), completion(None, [short]), completion('verified'))
         with patch('miniagent.core.INTERACTIVE_WAIT_MS', 10):
@@ -465,10 +465,21 @@ class TurnLifecycleTests(StorageCase):
         result = json.loads(agent.client.requests[-1]['messages'][-1]['content'])
         self.assertEqual(result['status'], 'timed_out')
 
-    def test_explicit_wait_can_outlast_the_interactive_budget(self):
+    def test_default_command_waits_without_model_or_runtime_poll(self):
+        command = python_command("import time; time.sleep(.15); print('finished')")
+        launch = call('launch', json.dumps({'command': command, 'timeout': 5}), 'run_command')
+        agent = self.agent(completion(None, [launch]), completion('verified'))
+        with patch('miniagent.core.INTERACTIVE_WAIT_MS', 10):
+            self.assertTrue(agent.run('verify', interactive=True))
+        self.assertEqual(len(agent.client.requests), 2)
+        results = [m for m in self.session.messages if m['role'] == 'tool']
+        self.assertEqual([m['tool_call_id'] for m in results], ['launch'])
+        self.assertTrue(json.loads(results[0]['content'])['complete'])
+
+    def test_default_wait_can_outlast_the_interactive_budget(self):
         started = self.manager.run(python_command('import time; time.sleep(.2); print("finished")'),
                                    background=True)
-        poll = call('poll', json.dumps({'job_id': started['job_id'], 'wait_for_completion': True}),
+        poll = call('poll', json.dumps({'job_id': started['job_id']}),
                     'poll_command')
         agent = self.agent(completion(None, [poll]), completion('verified'))
         with patch('miniagent.core.INTERACTIVE_WAIT_MS', 10):

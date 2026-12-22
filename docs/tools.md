@@ -164,28 +164,34 @@
 
 | 工具及参数 | 行为 |
 | --- | --- |
-| `run_command(command, cwd=".", timeout=600, yield_time_ms=10000, max_output_bytes?, purpose="task", output_mode?)` | 等待完成或达到 `yield_time_ms`，未完成时返回 `job_id`。旧参数 `background=true` 仍等价于本次等待为 0，但不再发送给模型。`timeout` 独立限制进程的总运行时间，范围为大于 0 且不超过 86,400 秒。 |
-| `poll_command(job_id, offset?, wait_ms?, max_output_bytes?, output_mode?, wait_for_completion?)` | 只传 `job_id` 时等待终态并返回增量日志。显式传 `offset` 或 `output_mode` 时默认查看保留日志，可用 `wait_for_completion` 覆盖等待行为。 |
+| `run_command(command, cwd=".", timeout?, yield_time_ms?, max_output_bytes?, purpose="task", output_mode?)` | 普通任务默认等到退出。能并行做其他工作时可指定 `yield_time_ms`，未完成时返回 `job_id`。`service` 默认立即返回，`launch` 和旧参数 `background=true` 总是立即返回。`timeout` 限制进程总运行时间，普通任务默认 600 秒，`service` 和 `launch` 默认 86,400 秒。显式值须大于 0 且不超过 86,400 秒。 |
+| `poll_command(job_id, wait?, offset?, max_output_bytes?, output_mode?)` | 只传 `job_id` 时默认 `completion` 并返回增量日志。显式传 `offset` 或 `output_mode` 时默认 `immediate`，不推进增量游标。 |
 | `cancel_command(job_id)` | 取消进程及其子进程。任务状态返回 `cancelled`，未完成的命令为 `ok: false`。 |
 
 模型结果包含 `output`、`ok`、`complete`，终态带上可用的 `exit_code`。任务仍在运行或日志可继续读取时，模型收到 `job_id` 和适用的游标。普通失败带 `error_code`，超时、取消或捕获故障带额外诊断。终端和归档还保留 `elapsed`、`timeout`、`remaining`、`cwd`、`status` 等字段。`elapsed` 为已运行秒数，`timeout` 为启动时设置的总运行时限，`remaining` 为距离该期限的剩余秒数（最少为 0，终态统一为 0）。轮询不会重置期限，终态耗时不再增长。非零退出码、超时和取消都会令 `ok` 为 `false`。
 
 Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profile 并设置 UTF-8）；两者均不可用时才回退 cmd。POSIX 从 PATH 查找 `sh`，找不到时回退 `/bin/sh`，不依赖登录 Shell；这也允许使用 Termux 自己的解释器。实际可执行文件路径会传入模型的运行环境上下文。
 
-`yield_time_ms` 为 0–60,000 的整数毫秒，默认 10,000。`wait_ms` 为 0–300,000 的整数毫秒，0 表示立即返回，查看日志默认 1,000。交互式必需任务的默认终态轮询使用本轮剩余等待预算。非交互式必需任务默认等到退出。其他默认终态轮询最多等 5 秒。用户明确要求等到退出时，可以传 `wait_for_completion=true` 并省略 `wait_ms`，由原进程 `timeout` 限制总时长。等待窗口用完时，进程继续运行。增强终端按 Esc 暂停等待，已启动的命令保留原 ID 和截止时间。增强终端运行中，空输入时按 Ctrl+C 并选择“取消任务”可停止本轮命令。选择“后台运行”保留原任务直至本轮结束，选择“退出”会清理全部受管进程。普通终端按 Ctrl+C 直接中断。
+通常只需传 `command`。有独立工作时才传 `yield_time_ms`（0–60,000 的整数毫秒，0 表示立即让出；工具入口将超长窗口截到 60,000）。负数、布尔值和非法进程时限会报错。轮询用 `wait` 选择行为：
+
+- `completion`：普通任务等到退出或原进程超时，服务和仅启动任务最多等 5 秒。
+- `output`：最多等 30 秒，进程退出时提前返回。增量或分页读取时，指定位置已有未读内容就立即返回；配合 `tail` 等快照视图时等待调用之后的新输出。交互式短等待仍受本轮剩余预算限制。
+- `immediate`：立即读取，不等待。
+
+旧调用仍接受 `wait_for_completion`（真对应 `completion`，假对应 `output`，显式 `wait` 优先）及 `wait_ms`（非负整数毫秒，超过 300,000 自动按 300,000 处理，0 不等）。显式日志视图带旧 `wait_ms` 时仍默认按 `output` 等待。这些旧参数不再展示给模型。窗口用完时，进程继续运行。增强终端按 Esc 暂停等待，已启动的命令保留原 ID 和截止时间。增强终端运行中，空输入时按 Ctrl+C 并选择“取消任务”可停止本轮命令。选择“后台运行”保留原任务直至本轮结束，选择“退出”会清理全部受管进程。普通终端按 Ctrl+C 直接中断。
 
 `/jobs` 按启动时间从新到旧列出当前进程管理器保留的命令，命令摘要脱敏后最多显示 120 个字符。查看列表不会推进输出游标，也不会代替模型收取终态。
 
 `max_output_bytes` 限制本次 `output` 和 `output_tail` 合计的 UTF-8 字节数，可显式设为 256–65,536。省略时运行中为 **2 KiB**，成功终态为 **4 KiB**，失败终态为 **8 KiB**。`run_command` 默认提供运行中尾部或结束时的首尾快照。默认 `poll_command` 从该次启动结果或上次默认轮询的末尾继续读取。没有新输出时 `output` 为空，状态和退出码仍会返回。可以随时指定 `output_mode=tail`、`output_mode=head_tail` 或按 `offset` 单独查看已保留的日志，各自不推进默认轮询的游标。
 
-交互回合累计等待达到 30 秒后，后续必需命令仍按 `yield_time_ms` 等待首次结果。窗口内结束时直接返回终态，超出窗口时由运行时继续等待并自动轮询。显式后台启动和零等待仍立即返回。自动轮询会写入会话，本身不请求模型。
+默认普通命令和普通任务的终态等待不消耗交互回合的 30 秒短等待预算。限时等待累计用完预算后，运行时在请求模型前接管未完成的必需任务，自动轮询会写入会话，本身不请求模型。
 
-编译或测试若返回 `complete: false`，用 `poll_command(job_id)` 等待终态，再检查 `ok` 和 `exit_code`。需要调整等待上限时传 `wait_ms`。常规 `unittest` 验证使用 `-q`，需要逐项测试名称时使用 `-v`。
+编译或测试若返回 `complete: false`，用 `poll_command(job_id)` 等待终态，再检查 `ok` 和 `exit_code`。常规 `unittest` 验证使用 `-q`，需要逐项测试名称时使用 `-v`。
 
 - `page` 按 `next_offset` 逐页读取保留的日志。只要显式传 `offset`，包括 `0`，且未指定其他视图，就选用页模式。收到终态后，按需读取剩余输出。
 - `head` 只返回开头。`head_tail` 超出单次预算时分别在 `output`、`output_tail` 给出首尾，`next_offset` 仍紧跟开头页。
 - `tail` 在 `output` 返回最新片段。若报告 `truncated`，可传 `offset=0` 从开头分页。
-- 快照模式的轮询在有新输出或任务结束时提前返回。立即读取当前快照可用 `wait_ms=0`，等待终态可用 `wait_for_completion=true`。
+- 快照模式的轮询在有新输出或任务结束时提前返回。立即读取当前快照可用 `wait="immediate"`，等待终态可用 `wait="completion"`。
 
 每个任务最多保留 1 MiB 脱敏输出。超出后保留约一半开头和一半滚动尾部，按完整 UTF-8 字符切分；不写额外日志文件。`total_bytes` 是累计产生的脱敏输出量，`captured_bytes` 是当前保留量，`dropped_bytes` 是已丢弃量。`head_end_offset` 和 `tail_start_offset` 描述保留边界，`omitted_range` 明确标记未保留的半开字节区间；它们不是连续拼接后的虚拟偏移。
 

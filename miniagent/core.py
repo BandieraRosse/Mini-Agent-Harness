@@ -399,14 +399,12 @@ class Agent:
         manager = self.tools.process_manager if interactive is not None else None
         if manager is not None:
             manager.turn_wait_ms = INTERACTIVE_WAIT_MS if interactive else None
-            manager.wait_for_tasks = not interactive
             manager.followup_pending = self._has_followup if interactive or self.ui.editor else None
         try:
             return self._run(prompt, managed_wait=manager is not None, refs=refs)
         finally:
             if manager is not None:
                 manager.turn_wait_ms = None
-                manager.wait_for_tasks = False
                 manager.followup_pending = None
                 manager.followup_interrupted_wait = False
             total_elapsed = self._flush_turn_elapsed()

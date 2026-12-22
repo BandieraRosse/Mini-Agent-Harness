@@ -11,6 +11,8 @@ import json
 import re
 import unicodedata
 
+from .activity import command_times
+
 
 def terminal_text(value):
     value = re.sub(r'\x1b\][^\x07]*(?:\x07|\x1b\\)', '', str(value))
@@ -50,6 +52,11 @@ class ToolRecord:
             job_id = self.args.get("job_id")
             original = jobs.get(job_id) if isinstance(job_id, str) else None
             self.poll_source = original.args if original else None
+
+    def is_wait_only(self):
+        return (self.name == "poll_command" and self.args.get("wait") in (None, "completion")
+                and self.args.get("offset") is None and self.args.get("output_mode") is None
+                and self.args.get("wait_ms") != 0 and self.args.get("wait_for_completion") is not False)
 
     def timing(self, message):
         if type(message.get('started_ms')) is int:
@@ -278,12 +285,10 @@ def _poll_heading(record, width):
     args = record.args
     if (record.call_id or "").startswith("runtime_"):
         label = "自动收集任务结果"
-    elif args.get("output_mode") is not None or args.get("offset") is not None or args.get("wait_for_completion") is False:
-        label = "查看任务输出"
-    elif args.get("wait_ms") == 0 or (record.result or {}).get("complete"):
-        label = "检查已有任务"
+    elif record.is_wait_only():
+        label = "检查已有任务" if (record.result or {}).get("complete") else "等待已有任务"
     else:
-        label = "等待已有任务"
+        label = "检查已有任务" if args.get("wait") == "immediate" or args.get("wait_ms") == 0 else "查看任务输出"
     cwd = source.get("cwd")
     directory = f" · {_short(cwd, 24)}" if cwd and cwd != "." else ""
     return label, "", " " + _short(target, max(12, width - 38 - len(directory))) + directory
@@ -474,10 +479,7 @@ def _execution_info(record, result, running, detailed, state):
         polls = 0 if detailed else record.poll_tokens
         label = "含后续工具结果" if polls else "结果"
         fragments.append(("class:tool.muted", f" · {label} ≈{record.result_tokens + polls:,} tokens"))
-    if result.get("timeout") is not None and (running or detailed):
-        fragments.append(("class:tool.muted", f" · 总时限 {result['timeout']:g}s"))
-    if result.get("status") == "running" and result.get("remaining") is not None:
-        fragments.append(("class:tool.muted", f" · 剩余 {result['remaining']:g}s"))
+    fragments.extend(("class:tool.muted", " · " + text) for text in command_times(result, running, detailed))
     return fragments
 
 

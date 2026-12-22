@@ -77,6 +77,15 @@ def phase(ui, label):
             ui._changed()
 
 
+def command_times(result, running, detailed):
+    if result.get("timeout") is not None and (running or detailed):
+        yield f"总时限 {result['timeout']:g}s"
+    if result.get("status") == "running" and result.get("remaining") is not None:
+        yield f"剩余 {result['remaining']:g}s"
+        if result.get("quiet_seconds", 0) >= 30:
+            yield f"{result['quiet_seconds']}s 无新输出"
+
+
 def activity_label(ui):
     if not ui._busy or ui._approval or ui._stopping:
         return ''

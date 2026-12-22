@@ -995,6 +995,39 @@ class LiveTerminalTests(unittest.TestCase):
             self.assertTrue(any("first-result-marker" not in frame and "List current" in frame for frame in frames))
             self.assertIn(argument, "\n".join(frames))
 
+    def test_foreground_command_rolls_output_before_returning(self):
+        from miniagent.processes import ProcessManager
+        from tests.test_processes import python_command
+
+        with self.terminal() as env, tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            frames = []
+            def rendered(app, text):
+                if 'phase-one' in text and not frames:
+                    frames.append(text)
+                    (root / 'next').touch()
+                elif 'phase-four' in text and len(frames) == 1:
+                    frames.append(text)
+                    (root / 'finish').touch()
+
+            self.observe(env.ui, rendered)
+            command = python_command(
+                "import time, pathlib\nprint('phase-one', flush=True)\n"
+                "while not pathlib.Path('next').exists(): time.sleep(.01)\n"
+                "print('phase-two\\nphase-three\\nphase-four', flush=True)\n"
+                "while not pathlib.Path('finish').exists(): time.sleep(.01)")
+            with ProcessManager(root, lambda *a: True, env.ui.redact) as manager:
+                def run():
+                    env.ui.tool('run_command', {'command': 'progress probe'})
+                    result = manager.run(command, timeout=4)
+                    env.ui.result(result)
+                    return result
+                result = env.ui.run_action(run, processes=manager)
+            self.assertTrue(result['ok'], result)
+            self.assertNotIn('phase-one', frames[1])
+            self.assertIn('phase-two', frames[1])
+            self.assertIn('phase-one', result['output'])
+
     def test_escape_keeps_foreground_command_and_continue_observes_it_once(self):
         import json
         from miniagent.core import Agent
