@@ -71,11 +71,21 @@ class TextRecord:
     _rendered_source: tuple | None = field(default=None, init=False, repr=False)
     _rendered: list = field(default_factory=list, init=False, repr=False)
 
+    def __post_init__(self):
+        if self.markdown:
+            self.expanded = self.long_input()
+
+    def update_reply(self, text):
+        was_long = self.long_input()
+        self.text = text
+        if not was_long:
+            self.expanded = self.long_input()
+
     def has_band(self):
         return self.style == 'user' and self.body_tokens is not None
 
     def long_input(self):
-        return self.has_band() and (self.text.count('\n') > 9 or len(self.text) > 400)
+        return (self.has_band() or self.markdown) and (len(self.text) > 400 or self.text.count('\n') > 9)
 
     def render(self, *, enhanced, live=False, width=100):
         if not self.markdown or not enhanced:
@@ -246,20 +256,22 @@ class Transcript:
         enhanced = self.editor is not None
         live = record is self.stream_record
         if enhanced and record.long_input():
-            body = record.text[:-2]
-            lines = body.splitlines()
             if not (record.expanded or self.detailed):
+                body = record.text.rstrip('\n')
+                lines = body.splitlines()
                 limit = max(40, width - 4)
                 preview = [_clip(line, limit) for line in lines[:3]]
-                yield 'class:user', '\n'.join(preview) + '\n\n'
+                yield 'class:user' if record.has_band() else '', '\n'.join(preview) + '\n\n'
                 if len(lines) > 3:
                     yield 'class:fold', f'  ▸ {len(lines)-3} 行已折叠\n'
                 else:
                     body_chars = len(body.removeprefix('› '))
                     yield 'class:fold', f'  ▸ 已折叠（共 {body_chars:,} 字符）\n'
             else:
-                yield 'class:user', record.text
+                yield from record.render(enhanced=True, live=live, width=width)
                 if not self.detailed:
+                    if live:
+                        yield '', '\n'
                     yield 'class:fold', '  ▴ 收起\n'
         elif enhanced and record.has_band() and not self.detailed:
             yield 'class:user', record.text[:-1] + f'  ≈{record.body_tokens:,} tokens\n'

@@ -3,7 +3,21 @@
 from dataclasses import replace
 
 from .input import MenuBack
-from .config import _clean_key, PROVIDERS, load_api_key, save_api_key, key_path
+from .config import _clean_key, PROVIDERS, load_api_key, load_saved_api_key, save_api_key, key_path
+
+
+def reuse_source(app):
+    """Only reuse credentials saved for this exact profile endpoint."""
+    if not app.preferences.data.get("provider"):
+        return False
+    try:
+        key = load_saved_api_key(app.config, app.workspace, import_legacy=False)
+    except (OSError, ValueError):
+        return False
+    if not key:
+        return False
+    app.key, app.connected = key, True
+    return True
 
 
 class DisconnectedClient:

@@ -36,15 +36,30 @@ async def _handoff(argv, workspace):
         return _run(argv, workspace)
 
 
-def open_shell(app, argument):
+def shell_request(app, argument):
     ui = app.ui
     if argument:
         raise ValueError("用法：/shell（进入后再输入命令）")
     if ui.approval == "read-only" or not ui.tty or not foreground_terminal():
         raise ValueError("/shell 需要可写的前台交互终端。")
     argv = shell_argv()
-    if not ui.approve("interactive_shell", f"启动交互 Shell：{argv[0]}\n目录：{app.workspace}\n"
-                      "以当前用户权限运行，内部命令不逐条审批。输入 exit 返回。"):
+    return argv, (f"启动交互 Shell：{argv[0]}\n目录：{app.workspace}\n"
+                  "以当前用户权限运行，内部命令不逐条审批。输入 exit 返回。")
+
+
+async def running_shell(app, argv):
+    try:
+        status = await _handoff(argv, app.workspace)
+    except (OSError, ValueError) as error:
+        app.ui.error(str(error))
+    else:
+        app.ui.notice(f"已返回会话 · Shell 退出码 {status}")
+
+
+def open_shell(app, argument):
+    ui = app.ui
+    argv, details = shell_request(app, argument)
+    if not ui.approve("interactive_shell", details):
         return
     if ui.editor is None:
         status = _run(argv, app.workspace)

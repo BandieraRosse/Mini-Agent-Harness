@@ -112,6 +112,19 @@ class SettingsTests(unittest.TestCase):
         preferences.save(selected)
         self.assertEqual(Preferences().config(provider='openai').base_url, selected.base_url)
 
+    def test_changed_endpoint_without_saved_key_still_prompts(self):
+        from miniagent.cli import Application, parse_options
+        original = Config(provider="openai")
+        save_api_key(original, "gateway-key")
+        Preferences().save(Config(provider="openai", base_url="https://other.example/v1"))
+        app = Application(parse_options(["-C", str(self.root)]), Terminal(Mock(), plain=True))
+        self.addCleanup(app.close)
+        app.configure()
+        with patch("miniagent.cli.select_source", return_value=None) as select:
+            app.initial_source()
+        select.assert_called_once()
+        self.assertIsNone(app.key)
+
     def test_openai_model_pickers_discover_gateway_models_with_saved_key(self):
         for startup in (True, False):
             with self.subTest(startup=startup):
@@ -127,7 +140,7 @@ class SettingsTests(unittest.TestCase):
                 arguments = [] if startup else ["--provider", "openai"]
                 prompts = ["/quit"] if startup else ["/model", "/quit"]
                 opus = "claude-opus-5-5-high"
-                selections = ["openai", opus] if startup else [opus]
+                selections = [] if startup else [opus]
                 output = io.StringIO()
                 with patch.object(Terminal, "__init__", terminal_init), \
                         patch.object(Terminal, "read", side_effect=prompts), \
@@ -140,8 +153,13 @@ class SettingsTests(unittest.TestCase):
                                             "gemini-3-flash", "gpt-5.6-sol"]
                     code = main(["--plain", "--no-save", "--no-update-check", "-C", str(self.root), *arguments])
                 self.assertEqual(code, 0, output.getvalue())
-                catalog.assert_called_once_with()
                 client.assert_any_call(config, "gateway-key")
+                if startup:
+                    catalog.assert_not_called()
+                    choose.assert_not_called()
+                    self.assertEqual(Preferences().config(), config)
+                    continue
+                catalog.assert_called_once_with()
                 self.assertEqual([value for value, _ in choose.call_args_list[-1].args[1]], [
                     "partner-model", "gpt-6.2-astra", "gpt-6.2-sol", "gemini-4-neon-xhigh",
                     opus, "gpt-5.6-sol", "gemini-3-flash", config.model,

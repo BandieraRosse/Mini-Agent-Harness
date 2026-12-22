@@ -103,6 +103,19 @@ def help_text():
     return "\n".join(lines)
 
 
+def register_paging(bindings, scroll):
+    from prompt_toolkit.keys import Keys
+    up = (Keys.PageUp, Keys.ShiftPageUp, Keys.ControlPageUp, Keys.ControlShiftPageUp)
+    down = (Keys.PageDown, Keys.ShiftPageDown, Keys.ControlPageDown, Keys.ControlShiftPageDown)
+    def move(event):
+        scroll(-1 if event.key_sequence[-1].key in (*up, 'u') else 1)
+    for key in (*up, *down):
+        bindings.add(key, eager=True)(move)
+        bindings.add('escape', key, eager=True)(move)
+    for key in ('u', 'd'):
+        bindings.add('c-g', key, eager=True)(move)
+
+
 def register_approval(bindings, terminal, approving, shown_approval):
     @bindings.add('y', filter=approving, eager=True)
     @bindings.add('Y', filter=approving, eager=True)
@@ -163,7 +176,23 @@ class TaskMenu:
         self.pending = None
 
     def active(self):
+        if self.pending and self.pending.get("local") and self.terminal._approval:
+            self.pending = None
         return self.pending is not None and self.pending["action"] is self.terminal._cancel_event
+
+    def local_command(self, text):
+        ui = self.terminal
+        with ui._lock:
+            if not ui.running_command or not self.accepting_followups():
+                return False
+            try:
+                request = ui.running_command(text)
+            except (ValueError, OSError, RuntimeError) as error:
+                ui.error(str(error))
+                return False
+            if request:
+                self.pending = dict(request, action=ui._cancel_event, index=0, local=True)
+            return True
 
     def request(self):
         request = self.pending if self.active() else self.terminal._request
@@ -211,7 +240,10 @@ class TaskMenu:
             if not request:
                 return
             if 'panel' in request:
-                finish()
+                if request.get('local'):
+                    self.pending = None
+                else:
+                    finish()
                 return
             value = request['options'][request['index']][0]
             if 'action' in request:
@@ -246,7 +278,10 @@ class TaskMenu:
             if not self.active() or self.pending is not request:
                 return
             self.pending = None
-            if value == "background":
+            if request.get("local"):
+                if value == "launch":
+                    request["launch"]()
+            elif value == "background":
                 if self.can_detach():
                     ui.detached = True
                     ui._app.exit()

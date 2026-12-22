@@ -11,7 +11,7 @@ from .api import APIError, ChatClient
 from .config import DEFAULT_OUTPUT_TOKENS, PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
 from .config import API_MODES, EFFORTS, DISPLAYS, GRAMMAR_MODES, SEARCH_MODES
 from .model_menu import model_menu, pick_model, resolve_model_argument
-from .settings import select_source, credentials, DisconnectedClient
+from .settings import select_source, credentials, DisconnectedClient, reuse_source
 from .context import fixed_messages
 from .core import Agent
 from .budget import CONTEXT_TOKENS
@@ -24,7 +24,7 @@ from .lifecycle import IdleTimeout, TerminalPolicy, log_event
 from .skills import SkillLibrary
 from .tools import ToolRegistry
 from .ui import Terminal, TurnPaused
-from . import commands, images
+from . import commands, images, reattach
 
 
 def positive_int(value):
@@ -155,17 +155,12 @@ def run_application(args, release):
     ui.detailed = args.verbose
     app = Application(args, ui)
     if release:
-        def release_task():
-            from .background import watch_handoff
-            log_event(app.session, "background_started")
-            try:
-                watch_handoff(app.session, ui)
-            except (ValueError, OSError, RuntimeError):
-                ui.notice("后台接管不可用，任务结束后可恢复。")
-            release(app.session.data["id"])
-        ui.release = release_task
+        from .background import release_task
+        ui.release = lambda: release_task(app, release)
     try:
         return app.start()
+    except reattach.Resumed:
+        return 0
     except IdleTimeout as error:
         return 0 if app.idle_exit(error.draft) else 1
     except KeyboardInterrupt:
@@ -362,6 +357,8 @@ class Application:
         if args.provider is not None or args.model is not None or args.base_url is not None or any(
                 (args.api_mode, args.reasoning_effort, args.thinking_display, args.search_mode)):
             return None
+        if reuse_source(self):
+            return None
         selected = select_source(self.ui, self.preferences, self.config)
         if selected:
             self.preferences.save(selected)
@@ -416,6 +413,7 @@ class Application:
             self.processes.close()
             ui.approval_rules.clear()
         ui.sync_viewer = self.manager.sync
+        ui.running_command = lambda text: commands.running(self, text)
         if ui.editor and self.session.enabled and not (args.prompt or args.task):
             self.session.on_message = self.manager.update_title
         ui.thinking_display = self.config.thinking_display
@@ -486,6 +484,7 @@ class Application:
         if view and not initial and any(not j["complete"] for j in self.processes.list_jobs()):
             raise ValueError("请先完成或停止当前后台进程。")
         self.session.load(name, save_current=not initial, view=view, follow_busy=not takeover)
+        reattach.resume(self)
         self.manager.cancel_title()
         self.manager.last, self.manager.next_poll = None, 0
         self.ui.draft = ""

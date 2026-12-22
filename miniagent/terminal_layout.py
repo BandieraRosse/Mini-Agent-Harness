@@ -89,6 +89,8 @@ def session_line(columns, model, directory, title, approval, saving, heartbeat):
     available = columns - get_cwidth(suffix) - 3 * len(sep)
     if available < 6:
         return [('class:heading', _fit_line(suffix, columns))]
+    if len(title) > 20:
+        title = title[:19] + '…'
     fields = [model, directory, title]
     widths = [get_cwidth(field) for field in fields]
     for n, i in enumerate(sorted(range(3), key=widths.__getitem__)):
@@ -96,7 +98,7 @@ def session_line(columns, model, directory, title, approval, saving, heartbeat):
         available -= widths[i]
     return [('class:heading', _fit_line(model, widths[0])), ('', sep),
             ('class:path', _fit_line(directory, widths[1])), ('', sep),
-            ('', _fit_line(title, widths[2])), ('', sep + suffix)]
+            ('class:session-title', _fit_line(title, widths[2])), ('', sep + suffix)]
 
 
 class FoldRow(NamedTuple):

@@ -118,6 +118,17 @@ class TerminalPolicy:
 
     def bind(self, app):
         app.key_processor.before_key_press += self.touch
+        if ssh_terminal():
+            # SSH can split a VT sequence across reads. Some clients send
+            # an explicit default modifier or a press/repeat event type.
+            from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
+            from prompt_toolkit.keys import Keys
+            app.ttimeoutlen = 1.0
+            for number, key in ((5, Keys.PageUp), (6, Keys.PageDown)):
+                ANSI_SEQUENCES.setdefault(f"\x1b[{number};1~", key)
+                for event in (1, 2):
+                    ANSI_SEQUENCES.setdefault(f"\x1b[{number};1:{event}~", key)
+                ANSI_SEQUENCES.setdefault(f"\x1b[{number};1:3~", Keys.Ignore)
         if self.heartbeat.interval:
             app.terminal_size_polling_interval = .1
 

@@ -8,10 +8,27 @@ import threading
 import uuid
 
 from .storage import checked, workspace_root
+from . import reattach
 
 
 def _marker(session):
     return checked(workspace_root(session.workspace) / "locks" / f"background-{session.data['id']}")
+
+
+def release_task(app, release):
+    from .lifecycle import log_event
+    session, ui = app.session, app.ui
+    log_event(session, "background_started")
+    try:
+        watch_handoff(session, ui)
+    except (ValueError, OSError, RuntimeError):
+        ui.notice("后台接管不可用，任务结束后可恢复。")
+    if ui.attachment:
+        detach(None, session.data["id"])
+        ui.attachment.close()
+        ui.attachment = None
+    else:
+        release(session.data["id"])
 
 
 def request_handoff(session):
@@ -33,17 +50,25 @@ def watch_handoff(session, ui):
     if action is None or not ui.detached:
         return
     marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    server = reattach.listen(ticket)
     marker.write_text(ticket, encoding="ascii")
 
     def watch():
         try:
-            while ui._cancel_event is action and not action.wait(.1):
+            while ui._cancel_event is action and not action.is_set():
+                if server:
+                    if reattach.accept(server, ui, action):
+                        break
+                else:
+                    action.wait(.1)
                 if request.exists():
                     with ui._lock:
                         if ui._cancel_event is action and ui._cancel:
                             ui._cancel()
                     break
         finally:
+            if server:
+                server.close()
             if marker.exists() and marker.read_text(encoding="ascii") == ticket:
                 marker.unlink(missing_ok=True)
             request.unlink(missing_ok=True)
@@ -104,10 +129,9 @@ def worker(token):
 
 def detach(channel, identifier):
     """Called after prompt-toolkit has restored the tty. Never restart the task."""
-    if os.name != 'nt':
+    if os.name != 'nt' and os.getsid(0) != os.getpid():
         os.setsid()
-    print(f'任务已转入后台（PID {os.getpid()}）。用 miniagent --resume {identifier} 跟进，'
-          '输入 /takeover 可停止后台任务并接管。'
+    print(f'任务已转入后台（PID {os.getpid()}）。用 miniagent --resume {identifier} 恢复。'
           '需要新审批的操作将被拒绝。', flush=True)
     with open(os.devnull, 'r+b') as null:
         for fd in (0, 1, 2):
@@ -115,4 +139,5 @@ def detach(channel, identifier):
     if os.name == 'nt':
         import ctypes
         ctypes.windll.kernel32.FreeConsole()
-    channel.write(b'1')
+    if channel:
+        channel.write(b'1')

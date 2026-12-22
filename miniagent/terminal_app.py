@@ -29,7 +29,7 @@ from .compact_display import CompactMessage
 from .composer import (PasteStore, handle_composer_selection_key, paste_highlight_processor,
                        pending_preview_fragments, register_composer_bindings, selection_footer)
 from .input import (MenuBack, menu_hint, register_approval, TaskMenu, cancel_hint, highlight_command,
-                    register_completion_bindings, register_editing_bindings)
+                    register_completion_bindings, register_editing_bindings, register_paging)
 from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
                               draw_transcript_bar, fold_rows, follow_frame, highlight_range, pinned_user, root_layout,
                               wrap_transcript)
@@ -142,7 +142,9 @@ def build_app(terminal, styles):
                     terminal._pending_queue.confirm()
                 return True
             if text.startswith('/') and following():
-                terminal.notice('运行中请追加任务文字；斜杠命令请在任务停止后执行。')
+                if task_menu.local_command(text):
+                    pastes.clear()
+                    buffer.reset()
                 return True
             with terminal._lock:
                 buffer.history = terminal.editor.history
@@ -440,16 +442,15 @@ def build_app(terminal, styles):
             request['event'].set()
 
     register_picker_keys(bindings, terminal, finish)
-    @bindings.add('pageup', eager=True)
-    @bindings.add('pagedown', eager=True)
-    def scroll(event):
+    def scroll(direction):
         info = (menu_window if choosing() else body).render_info
         page = max(1, info.window_height - 1) if info else 12
-        direction = -1 if event.key_sequence[-1].key == 'pageup' else 1
         if choosing():
             move_menu(direction * page)
         else:
             scroll_by(direction * page)
+
+    register_paging(bindings, scroll)
 
     @bindings.add(Keys.ScrollUp, eager=True)
     @bindings.add(Keys.ScrollDown, eager=True)
@@ -657,7 +658,7 @@ def build_app(terminal, styles):
         hint = selection_footer(selected_text(), buffer, secret=secret(), pastes=pastes)
         if hint:
             return hint
-        if hint := menu_hint(terminal._request, choosing()):
+        if hint := menu_hint(task_menu.request() or terminal._request, choosing()):
             return hint
         if terminal._stopping:
             state = '正在停止…'

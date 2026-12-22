@@ -40,6 +40,20 @@ class SessionManagementTests(StorageCase):
             self.assertIn("Grammar 路由", summary)
         self.assertTrue({"模型", "权限", "估算", "用量"} <= dict(commands.status_rows(app)).keys())
 
+    def test_running_commands_are_read_only_panels_except_local_shell(self):
+        app = self.application()
+        with patch.object(app.ui, "_busy", True):
+            self.assertIn("status", commands.menu_names(app))
+            self.assertNotIn("new", commands.menu_names(app))
+            for command in ("/status", "/usage summary", "/jobs", "/logs", "/help", "/skills"):
+                self.assertEqual(app.ui.running_command(command)["kind"], "panel")
+            for command in ("/new", "/permissions trust", "/skills install test", "/cancel job"):
+                with self.assertRaises(ValueError):
+                    app.ui.running_command(command)
+            app.ui.approval = "read-only"
+            with self.assertRaises(ValueError):
+                app.ui.running_command("/shell")
+
     def test_context_menu_and_job_confirmation(self):
         app = self.application()
         self.assertNotIn("jobs", commands.menu_names(app))

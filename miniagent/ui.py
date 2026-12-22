@@ -26,7 +26,7 @@ STYLES = {
     'tool.command': 'bold', 'diff.add': 'ansigreen', 'diff.remove': 'ansired',
     'diff.header': 'ansicyan', 'user': 'bg:#34373d #e5e7eb', 'divider': 'ansibrightblack', 'notice': 'ansibrightblack',
     'error': 'ansired', 'heading': 'bold', 'toolbar': 'reverse',
-    'path': '#89b4fa', 'md.code': '#7dcfff', 'md.link': '#70a5fd underline',
+    'path': '#89b4fa', 'session-title': '#cba6f7', 'md.code': '#7dcfff', 'md.link': '#70a5fd underline',
     'md.h1': '#ffb86c bold', 'md.h2': '#e5a567 bold', 'md.h3': '#e5c07b bold',
     'md.strong': '#ff8080 bold', 'md.lead': '#ffb86c bold', 'md.emphasis': '#c4a7e7 italic',
     'md.list': '#e5c07b', 'md.header': 'bold',
@@ -58,6 +58,8 @@ class Terminal(Transcript):
 
     detached = exit_requested = False
     release = None
+    attachment = None
+    running_command = None
     policy = sync_viewer = inbox = None
     draft = ""
 
@@ -339,7 +341,7 @@ class Terminal(Transcript):
                 else:
                     self.events.append(self.stream_record)
             text = self._safe(self.stream_redactor.feed(fragment))
-            self.stream_record.text += text
+            self.stream_record.update_reply(self.stream_record.text + text)
             self._changed()
         if self.editor is None:
             self._write([('', text)])
@@ -349,7 +351,7 @@ class Terminal(Transcript):
         with self._lock:
             if self.stream_record is not None:
                 if content:
-                    self.stream_record.text = self._safe(content) + '\n\n'
+                    self.stream_record.update_reply(self._safe(content) + '\n\n')
                     self.stream_record.body_tokens = estimate_tokens(self.stream_record.text[:-2])
                 else:
                     self.events[:] = [e for e in self.events if e is not self.stream_record]
@@ -364,7 +366,7 @@ class Terminal(Transcript):
             if not self.streaming:
                 return
             text = self._safe(self.stream_redactor.feed('', final=True)) + '\n\n'
-            self.stream_record.text += text
+            self.stream_record.update_reply(self.stream_record.text + text)
             record = self.stream_record
             record.body_tokens = estimate_tokens(record.text[:-2])
             self.streaming, self.stream_redactor, self.stream_record = False, None, None
@@ -735,6 +737,9 @@ class Terminal(Transcript):
         self._closed = True
         if self.editor is not None and not self.detached and not (self.policy and self.policy.hangup):
             self._write(self.fragments())
+        if self.attachment:
+            self.attachment.close()
+            self.attachment = None
 
 
     def clear_history(self, *, clear_screen=False):

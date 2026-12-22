@@ -4,8 +4,8 @@ from .capture import capture
 from .capabilities import capability_status
 from .config import API_MODES, DISPLAYS, key_path, user_directory, write_private
 from .input import COMMON, MenuBack
-from .local_shell import open_shell
-from .panels import Panel, TITLES
+from .local_shell import open_shell, running_shell, shell_request
+from .panels import Panel, TITLES, is_panel
 from .session_picker import SessionPicker
 from .settings import edit_key, select_source
 from .ui import HELP
@@ -198,7 +198,8 @@ def info_panel(app, command, argument):
     elif command == "/logs":
         show_usage(app, "logs", panel)
     else:
-        app.skills.refresh()
+        if not app.ui._busy:
+            app.skills.refresh()
         skill_errors(panel, app.skills)
         show_skills(panel, app.skills)
     return panel
@@ -305,6 +306,8 @@ VIEW_COMMANDS = {"/exit", "/quit", "/view", "/takeover", "/resume", "/session", 
 
 
 def menu_names(app):
+    if app.ui._busy:
+        return {name[1:] for name in TITLES} | {"shell"}
     if app.session.viewer:
         return {name for name in COMMON | {"takeover"} if "/" + name in VIEW_COMMANDS}
     names = set(COMMON)
@@ -341,6 +344,26 @@ def session_command(app, command, argument):
     else:
         return False
     return True
+
+
+def running(app, text):
+    """Build an action-scoped overlay; never dispatch session mutations here."""
+    command, *args = text.split(maxsplit=1)
+    argument = args[0] if args else ""
+    if is_panel(command, argument):
+        panel = info_panel(app, command, argument)
+        return dict(kind="panel", label=panel.title, panel=panel, lines=[0])
+    if command != "/shell":
+        raise ValueError("运行中仅支持查看信息和 /shell，其他命令请在任务停止后执行。")
+    argv, details = shell_request(app, argument)
+    def launch():
+        app.ui._app.create_background_task(running_shell(app, argv))
+    if app.ui.approval == "trust":
+        launch()
+        return None
+    return dict(kind="choose", label=app.ui._safe(details.replace("\n", " · ")), launch=launch,
+                options=[("back", "取消"), ("launch", "允许进入交互 Shell（内部命令不逐条审批）")],
+                headings={}, lines=[0, 1])
 
 
 def dispatch(app, prompt):

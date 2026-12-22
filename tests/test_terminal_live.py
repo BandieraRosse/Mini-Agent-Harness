@@ -393,11 +393,44 @@ class LiveTerminalTests(unittest.TestCase):
             env.send(keys)
             self.assertEqual(ui.read(), 'done')
 
+    def test_model_reply_pins_collapses_and_reopens(self):
+        with self.terminal() as env:
+            ui = env.ui
+            ui.user('review')
+            ui.stream('# Details\n' + '\n'.join(f'line {i}' for i in range(100)))
+            ui.end_stream()
+            ui.notice('after\n' * 50)
+            ui._scroll_line = 20
+            pinned, folded, reopened = [threading.Event() for _ in range(3)]
+
+            def inspect(app, text):
+                line = app.renderer.last_rendered_screen.data_buffer[0]
+                top = ''.join(line[x].char for x in range(60))
+                if '↑ › review' in top and '收起' in top:
+                    pinned.set()
+                if '已折叠' in text and 'line 99' not in text:
+                    folded.set()
+                if folded.is_set() and 'line 99' in text:
+                    reopened.set()
+
+            def keys():
+                self.wait(pinned)
+                env.pipe.send_text('draft\x1b[<0;4;1M\x1b[<0;4;1m')
+                self.wait(folded)
+                env.pipe.send_text('\x1b[<0;4;2M\x1b[<0;4;2m')
+                self.wait(reopened)
+                env.pipe.send_text('\r')
+
+            self.observe(ui, inspect)
+            env.send(keys)
+            self.assertEqual(ui.read(), 'draft')
+
     def test_session_status_fits_long_unicode_fields_on_one_line(self):
         from prompt_toolkit.utils import get_cwidth
         with self.terminal() as env:
             ui = env.ui
             ui.set_header('/tmp/项目目录', 'provider', 'model', save=True, session_title='中文标题\n' * 30)
+            self.assertEqual(len(dict(ui.session_status(500))['class:session-title']), 20)
             for width in (24, 40, 80, 120):
                 status = ''.join(value for _, value in ui.session_status(width))
                 self.assertLessEqual(get_cwidth(status), width)
@@ -593,6 +626,39 @@ class LiveTerminalTests(unittest.TestCase):
                                  agent=SimpleNamespace(compact=compact, client=None)), '/compact', '')
             self.assertEqual(env.ui._input_buffer.text, '撤回这条')
             self.assertFalse(env.ui.has_pending_inputs())
+
+    def test_running_panel_and_shell_do_not_cancel_or_enqueue(self):
+        from miniagent import commands
+        with self.terminal() as env, patch('miniagent.local_shell.foreground_terminal', return_value=True), \
+                patch('miniagent.local_shell._run', return_value=0) as shell:
+            ui = env.ui
+            controller = SimpleNamespace(ui=ui, workspace=Path.cwd())
+            ui.running_command = lambda text: commands.running(controller, text)
+            panel, confirm, done = [threading.Event() for _ in range(3)]
+
+            def inspect(app, text):
+                info = app.menu_window.render_info
+                if info and info.ui_content.line_count > 2:
+                    panel.set()
+                if info and info.ui_content.line_count == 2:
+                    confirm.set()
+                if 'Shell 退出码 0' in text:
+                    done.set()
+
+            def keys():
+                self.wait(ui._ui_ready)
+                env.pipe.send_text('/help\r')
+                self.wait(panel)
+                env.pipe.send_text('\r/shell\r')
+                self.wait(confirm)
+                shell.assert_not_called()
+                env.pipe.send_text('\x1b[B\r')
+
+            self.observe(ui, inspect)
+            env.send(keys)
+            ui.run_action(lambda: self.wait(done), allow_input=True)
+            shell.assert_called_once()
+            self.assertFalse(ui.has_pending_inputs())
 
     def test_running_task_accepts_followups_and_preserves_unsubmitted_draft(self):
         with self.terminal() as env:
@@ -1494,6 +1560,33 @@ class LiveTerminalTests(unittest.TestCase):
             self.assertGreater(frames['down'][1], 0)
             self.assertEqual(frames['end'][1], frames['draft'][1])
             self.assertEqual(len({frame[2] for frame in frames.values()}), 1)
+
+    def test_ssh_split_and_modified_page_keys(self):
+        from miniagent.lifecycle import TerminalPolicy
+        with self.terminal() as env, patch.dict(os.environ, SSH_TTY='test'):
+            ui = env.ui
+            ui.policy = TerminalPolicy(None, 0, 0, 'save')
+            ui.notice('line\n' * 200)
+            ready = threading.Event()
+            self.observe(ui, lambda app, text: ready.set())
+
+            def action():
+                self.wait(ready)
+                env.pipe.send_text('draft\x1b[')
+                time.sleep(.6)
+                env.pipe.send_text('5;1~')
+                for key in ['\x1b[5;5~', '\x1b[5;1:1~\x1b[5;1:3~', '\x07u']:
+                    time.sleep(.15)
+                    previous = ui._scroll_line
+                    self.assertIsNotNone(previous)
+                    env.pipe.send_text(key)
+                    time.sleep(.15)
+                    self.assertLess(ui._scroll_line, previous)
+                env.pipe.send_text('\x07d\x1b[6;2~\x1b[6;1~\x1b[6~')
+                time.sleep(.2)
+                self.assertIsNone(ui._scroll_line)
+                self.assertEqual(ui._input_buffer.text, 'draft')
+            ui.run_action(action, allow_input=True)
 
     def test_each_page_moves_the_visible_viewport_immediately(self):
         with self.terminal() as env:
