@@ -15,7 +15,6 @@ from miniagent.security import Redactor
 from miniagent.tools.registry import SCHEMAS
 from miniagent.tools.web import WebTools
 from miniagent.ui import Terminal
-from miniagent.web import BrowserUI
 
 
 SEARCH = [t for t in SCHEMAS if t["function"]["name"] == "web_search"]
@@ -149,10 +148,6 @@ class ProtocolModes(unittest.TestCase):
         self.assertEqual(thought(msg, "auto"), ("step", True))
         self.assertEqual(thought(msg, "off"), (None, False))
         self.assertEqual(thought(dict(msg, reasoning_summary="short"), "summary"), ("short", False))
-        ui = BrowserUI("ask")
-        self.addCleanup(ui.close)
-        ui.restore([msg])
-        self.assertIn("step", ui.transcript()["events"][0]["text"])
 
     def test_cross_model_replay_and_budget_exclude_foreign_thought(self):
         text = "synthetic reasoning " * 1000
@@ -256,10 +251,3 @@ class ProtocolModes(unittest.TestCase):
         self.assertTrue(ui.events[-1].expanded)
         ui.toggle_record(ui.events[-1])
         self.assertFalse(ui.events[-1].expanded)
-
-        browser = BrowserUI("ask")
-        self.addCleanup(browser.close)
-        browser.restore([{"role": "assistant", "content": "ok", "search_notes": notes}])
-        tool_rows = [row for row in browser.transcript()["events"] if row["kind"] == "tool"]
-        self.assertEqual(len(tool_rows), 1)
-        self.assertIn("Web search · 厂商", tool_rows[0]["text"])

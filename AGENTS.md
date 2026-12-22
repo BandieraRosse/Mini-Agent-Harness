@@ -38,7 +38,8 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 - 文件修改和命令执行沿用现有审批边界；不要把 Shell 描述为安全沙箱。密钥不得写入日志、会话、文档或提交。
 - 行为变化同步更新对应专题；导航变化同步更新本文件与文档索引。验收记录只写实际执行过的验证，并区分历史记录与当前结果。
 - 开发质量检查见 [开发指南](docs/development.md#质量检查)。Windows 原生环境直接运行 `python scripts/dev.py check`，无需安装 Make。Linux/macOS 可用 `make check` 或同等的 Python 入口。首次使用先运行 `python scripts/dev.py dev` 或 `make dev`。新增或变差的复杂度超标项应先按职责重构，必要例外交代原因并审查基线差异。
-- 根据改动运行相关测试。完整回归使用 `python scripts/dev.py test` 或 `make test`，需要查看每项测试名称时在虚拟环境中运行 `python -m unittest discover -s tests -v`。提交前检查 `git diff --check`。
+- 根据改动运行相关测试。默认回归使用 `python scripts/dev.py test` 或 `make test`，需要查看每项测试名称时在虚拟环境中运行 `python -m unittest discover -s tests -v`。提交前检查 `git diff --check`。
+- 以终端为主，本地浏览器仅有限支持，不要求新功能同步适配。浏览器专属测试不加入默认回归；涉及浏览器时按需运行 `make test-browser` 或 `python scripts/dev.py test-browser`。共享逻辑仍在默认集验证。
 
 ## 正式发布
 

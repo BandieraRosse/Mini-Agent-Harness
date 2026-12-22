@@ -12,7 +12,6 @@ from miniagent.security import Redactor
 from miniagent.tools.registry import SCHEMAS
 from miniagent.transcript import TextRecord
 from miniagent.ui import Terminal
-from miniagent.web import BrowserUI
 
 
 SEARCH = [t for t in SCHEMAS if t["function"]["name"] == "web_search"]
@@ -187,17 +186,6 @@ class NativeSearchDisplay(unittest.TestCase):
         tail = ui.events[ui._request_start_index:]
         self.assertEqual([type(e).__name__ for e in tail], ["TextRecord", "ToolRecord", "TextRecord"])
         self.assertEqual((tail[0].text.strip(), tail[2].text.strip()), ("我先搜一下。", "answer"))
-
-    def test_restored_card_precedes_reply(self):
-        browser = BrowserUI("ask")
-        self.addCleanup(browser.close)
-        browser.restore([{"role": "assistant", "content": "answer",
-                          "search_lead": "lead",
-                          "search_notes": ["模型调用了厂商自带搜索 · harness"]}])
-        kinds = [row["kind"] for row in browser.transcript()["events"]]
-        self.assertLess(kinds.index("tool"), max(i for i, k in enumerate(kinds) if k != "tool"))
-        self.assertGreater(kinds.index("tool"), 0)
-
 
 if __name__ == "__main__":
     unittest.main()

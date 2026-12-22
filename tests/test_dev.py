@@ -87,6 +87,11 @@ class DevTasks(unittest.TestCase):
         self.assertEqual(self.commands()[4], [str(self.python), "-m", "coverage", "run", *test])
         self.assertEqual(self.commands()[5], [str(self.python), "-m", "coverage", "report"])
 
+    def test_browser_checks_are_opt_in(self):
+        self.existing_env()
+        self.assertEqual(dev.main([*self.args, "test-browser"]), 0)
+        self.assertEqual(self.commands(), [[str(self.python), "-m", "unittest", "tests.browser_checks", "-q"]])
+
     def test_missing_env_and_invalid_args_do_not_install(self):
         for args in (["check"], ["install", "--ask"], ["release"]):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

@@ -614,7 +614,6 @@ class CompressionTests(StorageCase):
     def test_full_decision_trace_reopens_at_original_boundary(self):
         from miniagent.ui import Terminal
         from miniagent.compact_display import CompactRecord
-        from miniagent.web import BrowserUI
         ui = self.agent.ui = Terminal(self.session.redact, plain=True)
         ui.editor = object()
         self.raw.append(dict(role="user", content="request"))
@@ -653,12 +652,6 @@ class CompressionTests(StorageCase):
         self.assertIn("收起 #3", text)
         self.assertNotIn("local metadata", text)
         self.assertEqual(self.client.complete.call_count, 2)
-        browser = BrowserUI("trust")
-        browser.restore(restored.messages, restored.data)
-        event = browser.transcript()["events"][-2]
-        self.assertEqual(event["kind"], "compact")
-        self.assertEqual([p["key"] for p in event["panels"]], ["choices", "memory", "budget", "index"])
-        self.assertIn("行号范围无效", event["panels"][0]["body"])
 
     def test_repeated_reports_restore_only_then_visible_lines_and_fallback(self):
         from dataclasses import replace

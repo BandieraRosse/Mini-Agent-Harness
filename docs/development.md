@@ -72,7 +72,7 @@ python -m miniagent --help
 python -m unittest discover -s tests -p "test_sessions.py" -q
 ```
 
-涉及多个模块或准备交付代码改动时，运行完整回归和语法检查：
+涉及多个模块或准备交付代码改动时，运行默认回归和语法检查：
 
 ```bash
 python -m unittest discover -s tests -q
@@ -81,6 +81,8 @@ git diff --check
 ```
 
 运行常规回归时使用 `-q`，减少逐项输出并保留测试摘要和失败详情。需要查看每项测试名称时使用 `-v`。
+
+本地浏览器仅有限支持，不要求与终端功能同步。浏览器专属测试集中在 `tests/browser_checks.py`，不参与默认 `unittest discover`、`test`、`check` 和 `coverage` 的测试执行。修改浏览器适配层时按需运行 `make test-browser`。默认集保留共享会话、存储、知识库、网络工具与发布包资源检查，不以浏览器作为通用测试环境。
 
 仅修改文档时检查相对链接、命令与当前实现的一致性，以及 `git diff --check`。真实 API 验证按任务需要执行；记录 provider/model、环境、操作和结果，不记录密钥。既有验收证据见 [验收记录](validation.md)，其中的版本结果是历史记录。
 
@@ -111,10 +113,11 @@ Windows 直接运行 `python scripts/dev.py dev` 安装开发依赖，再运行 
 | `python scripts/dev.py run` | `make run` | 准备终端依赖，启动当前源码 |
 | `python scripts/dev.py install` | `make install` | 安装或刷新终端依赖 |
 | `python scripts/dev.py dev` | `make dev` | 准备终端依赖并以可编辑模式安装项目及开发依赖 |
-| `python scripts/dev.py check` | `make check` | 依次执行复杂度检查、Ruff 和完整单测 |
+| `python scripts/dev.py check` | `make check` | 依次执行复杂度检查、Ruff 和默认单测 |
 | `python scripts/dev.py complexity` | `make complexity` | 检查复杂度基线 |
-| `python scripts/dev.py test` | `make test` | 执行完整单测 |
-| `python scripts/dev.py coverage` | `make coverage` | 执行完整单测并输出覆盖率 |
+| `python scripts/dev.py test` | `make test` | 执行默认单测 |
+| `python scripts/dev.py test-browser` | `make test-browser` | 单独执行本地浏览器测试 |
+| `python scripts/dev.py coverage` | `make coverage` | 执行默认单测并输出覆盖率 |
 
 Windows 排查编码问题时，可在已激活的虚拟环境中用 `python -c "import sys; print(sys.version, sys.stdout.encoding)"` 确认输出编码，再用 `python -X utf8 -m unittest discover -s tests -q` 复测。
 

@@ -13,6 +13,7 @@ COMPLEXITY = ("scripts/check_complexity.py",)
 TASKS = {
     "complexity": [COMPLEXITY],
     "test": [("-m", *TESTS)],
+    "test-browser": [("-m", "unittest", "tests.browser_checks", "-q")],
     "check": [COMPLEXITY, ("-m", "ruff", "check", "miniagent", "scripts", "tests", "agent.py"),
               ("-m", *TESTS)],
     "coverage": [("-m", "coverage", "run", "-m", *TESTS), ("-m", "coverage", "report")],

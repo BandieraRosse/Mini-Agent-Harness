@@ -1,4 +1,4 @@
-"""Exercise the controller, CLI and browser against isolated storage."""
+"""Exercise the controller and CLI against isolated storage."""
 import json
 import os
 import threading
@@ -7,11 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from miniagent import background, commands
-from miniagent.cli import parse_options
 from miniagent.lifecycle import Heartbeat, TerminalPolicy, log_event
 from miniagent.sessions import Session, read_checkpoint
 from miniagent.storage import workspace_root
-from miniagent.web import Workspace
 from tests.storage_case import StorageCase
 from tests.test_sessions import tool_message
 
@@ -26,15 +24,13 @@ class SessionManagementTests(StorageCase):
         self.identifier = self.owner.data["id"]
         self.log = workspace_root(self.root) / "logs/lifecycle.jsonl"
 
-    def browser(self, *args):
+    def application(self, *args):
         with patch("miniagent.config.user_directory", return_value=self.root / "profile"):
-            web = Workspace(parse_options(["-C", str(self.root), *args]))
-        self.addCleanup(web.close)
-        return web
+            return self.terminal_app(self.root, *args)
 
     def test_status_omits_footer_but_summary_retains_diagnostics(self):
-        app = self.browser().app
-        with patch.object(app.ui, "browser", False), patch.object(app.ui, "editor", Mock()):
+        app = self.application()
+        with patch.object(app.ui, "editor", Mock()):
             rows = dict(commands.status_rows(app))
             self.assertEqual(set(rows), {"目录", "会话", "接口", "能力", "限制"})
             self.assertEqual(rows["目录"], str(self.root))
@@ -42,13 +38,10 @@ class SessionManagementTests(StorageCase):
             summary = commands.info_panel(app, "/usage", "summary").text()
             self.assertIn("其中压缩请求", summary)
             self.assertIn("Grammar 路由", summary)
-        with patch.object(app.ui, "browser", False):
-            self.assertTrue({"模型", "权限", "估算", "用量"} <= dict(commands.status_rows(app)).keys())
+        self.assertTrue({"模型", "权限", "估算", "用量"} <= dict(commands.status_rows(app)).keys())
 
     def test_context_menu_and_job_confirmation(self):
-        web = self.browser()
-        app = web.app
-        self.assertNotIn("/continue", web.state(None)["shortcuts"])
+        app = self.application()
         self.assertNotIn("jobs", commands.menu_names(app))
         with patch.object(app, "agent", can_continue=True), patch.object(app, "processes", has_jobs=True) as processes:
             self.assertTrue({"continue", "jobs"} <= commands.menu_names(app))
@@ -61,7 +54,7 @@ class SessionManagementTests(StorageCase):
                 work.assert_called_once_with(app, "/cancel", "abc")
 
     def test_settings_and_resume_management_routes(self):
-        app = self.browser().app
+        app = self.application()
         with patch.object(app.ui, "choose", return_value="manage"), patch.object(app.manager, "menu") as manage:
             commands.dispatch(app, "/resume")
             manage.assert_called_once_with()
@@ -71,7 +64,7 @@ class SessionManagementTests(StorageCase):
                 mode.assert_called_once_with(app, "/" + action, value)
 
     def test_title_request_uses_redacted_excerpt_only_and_is_not_replayed(self):
-        app = self.browser().app
+        app = self.application()
         app.session.on_message = app.manager.update_title
         app.redact.add("test-secret")
         first = "修复 test-secret " + "x" * 2100
@@ -95,7 +88,7 @@ class SessionManagementTests(StorageCase):
             self.assertEqual(args[0][-1]["content"], app.redact(first)[:2000])
 
     def test_disabled_auto_title_keeps_local_name_without_call(self):
-        app = self.browser("--no-auto-title").app
+        app = self.application("--no-auto-title")
         app.session.on_message = app.manager.update_title
         with patch("miniagent.session_title.ChatClient") as client:
             app.session.append(dict(role="user", content="first\n task"))
@@ -104,7 +97,7 @@ class SessionManagementTests(StorageCase):
         self.assertEqual(read_checkpoint(app.session.path)["title"], "first task")
 
     def test_title_failure_manual_rename_and_switch_are_safe(self):
-        app = self.browser().app
+        app = self.application()
         app.session.on_message = app.manager.update_title
         with patch("miniagent.session_title.ChatClient") as client:
             client.return_value.complete.side_effect = TimeoutError()
@@ -129,7 +122,7 @@ class SessionManagementTests(StorageCase):
         with patch("miniagent.sessions.now", return_value="2024-01-01T18:00:00Z"):
             other.append(dict(role="user", content="最近任务"))
         self.assertEqual(self.owner._resolve_id("latest"), other.data["id"])
-        app = self.browser().app
+        app = self.application()
         with patch.object(app.ui, "choose", return_value=None) as choose:
             commands.dispatch(app, "/resume")
         first, second = choose.call_args.args[1][:2]
@@ -140,7 +133,7 @@ class SessionManagementTests(StorageCase):
     def test_session_picker_searches_body_and_follows_busy_owner(self):
         self.owner.append(dict(role="user", content="title"))
         self.owner.append(dict(role="assistant", content="Body keyword"))
-        app = self.browser().app
+        app = self.application()
         with patch.object(app.ui, "choose", return_value=self.identifier) as choose:
             commands.dispatch(app, "/session KEYWORD")
         options = choose.call_args.args[1]
@@ -158,7 +151,7 @@ class SessionManagementTests(StorageCase):
             session = Session(self.root, "deepseek", "model")
             session.save()
             session.close()
-        app = self.browser().app
+        app = self.application()
         for command in ("/status", "/save", "/new", "/clear", "/quit"):
             commands.dispatch(app, command)
         self.assertFalse(self.owner.directory.exists())
@@ -169,39 +162,35 @@ class SessionManagementTests(StorageCase):
         self.owner.append(dict(role="user", content="work"))
         self.owner.append(tool_message("call"))
         original = self.owner.path.read_bytes()
-        web = self.browser("--resume", self.identifier[-8:])
-        other = self.browser("--view", "latest")
-        for client in (web, other):
-            state = client.state(None)
-            self.assertTrue(state["viewer"])
-            self.assertEqual(set(state["shortcuts"]), {"/status", "/usage", "/takeover"})
-            self.assertNotIn("permissions", commands.menu_names(client.app))
-            self.assertEqual(state["status"], "running")
-            self.assertEqual(len(client.app.session.messages), 2)
+        primary = self.application("--resume", self.identifier[-8:])
+        other = self.application("--view", "latest")
+        for client in (primary, other):
+            self.assertTrue(client.session.viewer)
+            self.assertNotIn("permissions", commands.menu_names(client))
+            self.assertEqual(client.session.data["status"], "running")
+            self.assertEqual(len(client.session.messages), 2)
             with self.assertRaisesRegex(ValueError, "只读"):
-                client.start({"text": "write"})
-            with self.assertRaisesRegex(ValueError, "只读"):
-                commands.dispatch(client.app, "/compact")
+                commands.dispatch(client, "/compact")
             with self.assertRaisesRegex(ValueError, "已在使用"):
-                commands.dispatch(client.app, "/takeover")
+                commands.dispatch(client, "/takeover")
         self.assertEqual(original, self.owner.path.read_bytes())
         self.owner.append(dict(role="tool", tool_call_id="call", content='{"ok":true}'))
-        for client in (web, other):
-            client.app.manager.next_poll = 0
-            client.state(None)
-            self.assertEqual(client.app.session.messages[-1]["content"], '{"ok":true}')
+        for client in (primary, other):
+            client.manager.next_poll = 0
+            client.manager.sync()
+            self.assertEqual(client.session.messages[-1]["content"], '{"ok":true}')
         self.owner.close()
-        commands.dispatch(web.app, "/takeover")
-        self.assertFalse(web.app.session.viewer)
-        commands.dispatch(web.app, "/detach")
-        commands.dispatch(other.app, "/takeover")
-        self.assertFalse(other.app.session.viewer)
-        self.assertTrue(web.app.session.viewer)
+        commands.dispatch(primary, "/takeover")
+        self.assertFalse(primary.session.viewer)
+        commands.dispatch(primary, "/detach")
+        commands.dispatch(other, "/takeover")
+        self.assertFalse(other.session.viewer)
+        self.assertTrue(primary.session.viewer)
 
     def test_incremental_refresh_handles_partial_journal_and_rotation(self):
         self.owner.append(dict(role="user", content="work"))
-        web = self.browser("--view", self.identifier)
-        manager = web.app.manager
+        primary = self.application("--view", self.identifier)
+        manager = primary.manager
         manager.sync()
         self.owner.append(dict(role="assistant", content="reply"))
         journal = self.owner.path.with_suffix(".jsonl")
@@ -213,49 +202,51 @@ class SessionManagementTests(StorageCase):
             journal.write_bytes(line)
             manager.next_poll = 0
             self.assertTrue(manager.sync())
-        self.assertEqual(web.app.session.messages[-1]["content"], "reply")
+        self.assertEqual(primary.session.messages[-1]["content"], "reply")
         self.owner.save()
         self.owner.append(dict(role="user", content="new"))
         manager.next_poll = 0
         self.assertTrue(manager.sync())
-        self.assertEqual(web.app.session.messages, self.owner.messages)
+        self.assertEqual(primary.session.messages, self.owner.messages)
 
     def test_idle_windows_alternate_writes_without_detach_or_stale_saves(self):
         self.owner.append(dict(role="user", content="original"))
         self.owner.close()
-        first, second = [self.browser("--resume", self.identifier) for _ in range(2)]
-        self.assertFalse(first.app.session.viewer)
-        self.assertFalse(second.app.session.viewer)
-        first.app.manager.prepare_write()
-        first.app.session.append(dict(role="assistant", content="new reply"))
+        first, second = [self.application("--resume", self.identifier) for _ in range(2)]
+        self.assertFalse(first.session.viewer)
+        self.assertFalse(second.session.viewer)
+        first.manager.prepare_write()
+        first.session.append(dict(role="assistant", content="new reply"))
         with self.assertRaisesRegex(ValueError, "只读"):
-            commands.dispatch(second.app, "/rename stale")
-        first.app.manager.idle()
-        commands.dispatch(second.app, "/rename updated")
-        second.app.manager.idle()
-        first.app.manager.prepare_write()
-        self.assertEqual(first.app.session.data["title"], "updated")
-        self.assertEqual(first.app.session.messages[-1]["content"], "new reply")
-        self.assertEqual(len(first.app.session.messages), 2)
+            commands.dispatch(second, "/rename stale")
+        first.manager.idle()
+        commands.dispatch(second, "/rename updated")
+        second.manager.idle()
+        first.manager.prepare_write()
+        self.assertEqual(first.session.data["title"], "updated")
+        self.assertEqual(first.session.messages[-1]["content"], "new reply")
+        self.assertEqual(len(first.session.messages), 2)
 
     def test_busy_resume_becomes_writable_but_explicit_view_does_not(self):
         self.owner.append(dict(role="user", content="task"))
-        resumed = self.browser("--resume", self.identifier)
-        explicit = self.browser("--view", self.identifier)
+        resumed = self.application("--resume", self.identifier)
+        explicit = self.application("--view", self.identifier)
         self.owner.append(dict(role="assistant", content="done"))
         self.owner.close()
-        self.assertFalse(resumed.state(None)["viewer"])
-        self.assertTrue(explicit.state(None)["viewer"])
-        self.assertEqual(resumed.app.session.messages[-1]["content"], "done")
+        resumed.manager.sync()
+        explicit.manager.sync()
+        self.assertFalse(resumed.session.viewer)
+        self.assertTrue(explicit.session.viewer)
+        self.assertEqual(resumed.session.messages[-1]["content"], "done")
         with self.assertRaisesRegex(ValueError, "只读"):
-            commands.dispatch(explicit.app, "/rename wrong")
+            commands.dispatch(explicit, "/rename wrong")
 
     def test_takeover_stops_detached_action_before_recovering(self):
         self.owner.data["status"] = "running"
         self.owner.append(dict(role="user", content="task"))
         self.owner.append(tool_message("pending"))
-        client = self.browser("--resume", self.identifier)
-        ui = self.browser().ui
+        client = self.application("--resume", self.identifier)
+        ui = self.application().ui
         ui.detached = True
         ready = threading.Event()
 
@@ -267,7 +258,7 @@ class SessionManagementTests(StorageCase):
 
         def worker():
             try:
-                ui.run_action(action)
+                ui.interactive_action(action, None, None, False, lambda: None)
             except KeyboardInterrupt:
                 self.owner.data["status"] = "interrupted"
                 self.owner.save()
@@ -278,17 +269,17 @@ class SessionManagementTests(StorageCase):
         thread.start()
         self.addCleanup(thread.join, 10)
         self.assertTrue(ready.wait(2))
-        commands.dispatch(client.app, "/takeover")
+        commands.dispatch(client, "/takeover")
         thread.join(2)
         self.assertFalse(thread.is_alive())
-        self.assertFalse(client.app.session.viewer)
-        self.assertTrue(client.app.agent.can_continue)
-        result = client.app.session.messages[-1]
+        self.assertFalse(client.session.viewer)
+        self.assertTrue(client.agent.can_continue)
+        result = client.session.messages[-1]
         self.assertEqual(result["tool_call_id"], "pending")
         self.assertTrue(json.loads(result["content"])["interrupted"])
 
     def test_background_disconnect_rejects_pending_approval_and_preserves_permissions(self):
-        app = self.browser().app
+        app = self.application()
         policy = TerminalPolicy(app, 30, 15, "background")
         ui = app.ui
         ui._busy, ui._accept_followups = True, True
@@ -312,14 +303,14 @@ class SessionManagementTests(StorageCase):
         self.owner.append(dict(role="user", content="original task"))
         self.owner.close()
         original = self.owner.path.read_bytes()
-        web = self.browser("--resume", self.identifier)
-        commands.dispatch(web.app, "/quit")
-        web.close()
+        primary = self.application("--resume", self.identifier)
+        commands.dispatch(primary, "/quit")
+        primary.close()
         self.assertEqual(original, self.owner.path.read_bytes())
 
     def test_management_metadata_delete_and_busy_lock(self):
         self.owner.append(dict(role="user", content="test\ntask"))
-        app = self.browser().app
+        app = self.application()
         manager = app.manager
         self.assertEqual(app.session.list_saved()[0]["title"], "test task")
         with self.assertRaisesRegex(ValueError, "已在使用"):
@@ -338,7 +329,7 @@ class SessionManagementTests(StorageCase):
         self.assertFalse(self.owner.path.exists())
 
     def test_idle_exit_failure_and_draft_restore(self):
-        app = self.browser().app
+        app = self.application()
         app.policy = TerminalPolicy(app, 30, 0, "save")
         app.session.append(dict(role="user", content="sensitive task text"))
         app.redact.add("secret-key")
@@ -353,7 +344,7 @@ class SessionManagementTests(StorageCase):
         self.assertNotIn("secret-key", self.log.read_text())
         events = [json.loads(line)["event"] for line in self.log.read_text().splitlines()]
         self.assertEqual(events, ["session_created", "save_failed", "idle_exit"])
-        self.assertEqual(self.browser("--resume", "latest").ui.draft, "next [REDACTED]")
+        self.assertEqual(self.application("--resume", "latest").ui.draft, "next [REDACTED]")
 
     def test_logs_rotate_and_no_save_is_silent(self):
         self.log.parent.mkdir(parents=True)
@@ -385,7 +376,7 @@ class SessionManagementTests(StorageCase):
 
     @patch.object(TerminalPolicy, "connected", lambda *_: False)
     def test_idle_timing_ignores_running_work_and_resets_on_input(self):
-        app = self.browser().app
+        app = self.application()
         policy = TerminalPolicy(app, 30, 0, "save")
         ui = app.ui
         ui._busy = True
@@ -405,7 +396,7 @@ class SessionManagementTests(StorageCase):
 
     @patch.object(TerminalPolicy, "connected", lambda *_: False)
     def test_approval_timeout_cancels_without_approving(self):
-        app = self.browser().app
+        app = self.application()
         policy = TerminalPolicy(app, 30, 0, "save")
         ui = app.ui
         ui._busy, ui._approval, ui._cancel = True, {"allowed": False}, Mock()

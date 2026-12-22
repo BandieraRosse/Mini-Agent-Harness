@@ -1,19 +1,16 @@
-"""Storage and browser boundaries, with no network or real model."""
+"""Storage and media boundaries, with no network or real model."""
 import base64
 import json
 import os
 from pathlib import Path
 import shutil
 import tempfile
-import threading
 from unittest.mock import patch
 
 from miniagent import images, storage
-from miniagent.cli import parse_options
 from miniagent.config import Config
 from miniagent.sessions import Session
 from miniagent.tools import ToolRegistry
-from miniagent.web import BrowserUI, Workspace
 from tests.storage_case import StorageCase
 from tests.test_images import png
 
@@ -97,94 +94,3 @@ class WorkspaceTests(StorageCase):
         with self.assertRaises(ValueError):
             images.parts("inspect", urls, responses=True)
         self.assertNotIn("base64", session.path.read_text(encoding="utf-8"))
-
-    def test_browser_resume_changes_model_and_drops_previous_provider_key(self):
-        saved = self.session(self.root)
-        saved.append(dict(role="user", content="work"))
-        saved.close()
-        with patch("miniagent.cli.load_saved_api_key", side_effect=["first-key", None]) as keys:
-            web = Workspace(parse_options(["-C", str(self.root), "--provider", "deepseek", "--no-save"]))
-            self.addCleanup(web.close)
-            web.app.load(saved.data["id"])
-        self.assertEqual(keys.call_args.args[0].provider, "openai")
-        self.assertFalse(keys.call_args.kwargs["import_legacy"])
-        self.assertFalse(web.app.connected)
-        self.assertIsNone(web.app.key)
-        self.assertEqual(web.app.agent.client.config.model, "test")
-
-    def test_browser_local_controls_without_credentials(self):
-        with patch("miniagent.cli.load_saved_api_key", return_value=None):
-            web = Workspace(parse_options(["-C", str(self.root), "--no-save"]))
-        self.addCleanup(web.close)
-        state = web.state(None)
-        self.assertEqual(state["permission"], "ask")
-        self.assertIn(state["search"], ("auto", "native", "bing", "exa", None))
-        self.assertEqual(web.state(state["revision"]), {})
-        for text in ["/permissions trust", "/provider", "/settings", "/resume", "/resume manage", "send"]:
-            with self.assertRaises(ValueError):
-                web.request("/run", dict(session=state["session"], text=text))
-        with self.assertRaises(ValueError):
-            web.request("/run", dict(session="other", text="/new"))
-        card = web.request("/run", dict(session=state["session"], text="/status"))["statusCard"]
-        self.assertFalse(web.busy)
-        self.assertIn(str(self.root), card)
-        self.assertIn("其中压缩请求", card)
-        self.assertNotIn("模型:", card)
-        self.assertNotIn("权限:", card)
-        self.assertNotIn("上下文 ≈", card)
-        self.assertEqual(set(state["shortcuts"]), {"/status", "/usage", "/compact", "/skills"})
-        self.assertEqual(web.state(None)["events"], state["events"])
-        card = web.request("/run", dict(session=state["session"], text="/usage budget"))
-        self.assertIn("其余固定请求", card["statusCard"])
-        self.assertEqual(web.state(None)["events"], state["events"])
-        self.assertFalse(storage.workspace_root(self.root).exists())
-
-    def test_browser_profile_effort_and_tools_after_resume(self):
-        with (patch("miniagent.config.user_directory", return_value=self.root / "config"),
-              patch("miniagent.cli.load_saved_api_key", return_value=None)):
-            web = Workspace(parse_options(["-C", str(self.root), "--trust", "--search"]))
-        self.addCleanup(web.close)
-
-        def run(text):
-            web.request("/run", dict(session=web.meta["session"], text=text))
-            web.worker.join(5)
-            self.assertFalse(web.busy)
-            return web.state(None)
-
-        web.app.change_model("target low")
-        web.app.change_model("previous high")
-        run("/agent create review description prompt target read_file")
-        state = run("/agent use review")
-        self.assertEqual((state["agent"], state["model"], state["effort"]), ("review", "target", "low"))
-        self.assertFalse(web.app.session.path.exists())
-        web.app.session.append(dict(role="user", content="review this"))
-        run("/api responses")
-        run("/search native")
-        self.assertIsNone(run("/new")["agent"])
-        web.app.change_model("previous")
-        restored = run("/resume " + state["session"])
-        self.assertEqual((restored["agent"], restored["effort"], restored["search"]), ("review", "low", "native"))
-        self.assertEqual(web.app.agent.client.config.api_mode, "responses")
-        self.assertEqual(web.app.agent.fixed[-1]["content"], "prompt")
-        tools = web.app.agent.tools
-        self.assertEqual([item["function"]["name"] for item in tools.schemas], ["read_file"])
-        self.assertEqual(tools.execute("web_search", {"query": "test"})["error_code"], "PERMISSION_DENIED")
-
-    def test_approval_bound_to_one_request(self):
-        ui = BrowserUI("ask")
-        ready = threading.Event()
-        ui.redact.add("secret")
-        answers = []
-        with patch.object(ui, "_changed", side_effect=ready.set):
-            worker = threading.Thread(target=lambda: answers.append(ui.approve("shell", "test secret")), daemon=True)
-            worker.start()
-            self.assertTrue(ready.wait(2))
-            with self.assertRaises(ValueError):
-                ui.decide({"allow": True})
-            approval = ui.transcript()["approval"]
-            self.assertNotIn("secret", approval["details"])
-            ui.decide(dict(id=approval["id"], allow=False))
-            worker.join(2)
-            self.assertEqual(answers, [False])
-            with self.assertRaises(ValueError):
-                ui.decide(dict(id=approval["id"], allow=True))

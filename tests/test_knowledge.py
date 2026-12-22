@@ -7,8 +7,6 @@ import tempfile
 from unittest.mock import patch
 
 from miniagent import commands, documents, embedding, knowledge, management
-from miniagent.cli import parse_options
-from miniagent.web import Workspace
 from tests.storage_case import StorageCase
 
 
@@ -18,13 +16,8 @@ class KnowledgeTests(StorageCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
-        with (
-            patch("miniagent.config.user_directory", return_value=self.root / "config"),
-            patch("miniagent.cli.load_saved_api_key", return_value=None),
-        ):
-            self.web = Workspace(parse_options(["-C", str(self.root), "--no-save", "--trust", "--search"]))
-        self.addCleanup(self.web.close)
-        self.app = self.web.app
+        with patch("miniagent.config.user_directory", return_value=self.root / "config"):
+            self.app = self.terminal_app(self.root, "--no-save", "--trust", "--search")
         self.tools = self.app.agent.tools
         self.source = self.root / "a b.md"
         self.source.write_text("# 介绍\n上下文压缩\nasyncio document\n", encoding="utf-8")
@@ -90,7 +83,7 @@ class KnowledgeTests(StorageCase):
         for path in ("../x", ".env", "private.key"):
             with self.assertRaises(ValueError):
                 self.act("/corpus add 资料 " + path)
-        self.web.ui.approval = "read-only"
+        self.app.ui.approval = "read-only"
         with self.assertRaises(ValueError):
             self.act("/corpus delete 资料")
         self.assertTrue(self.tools.execute("search_corpus", dict(corpus="资料", query="asyncio"))["ok"])
@@ -167,20 +160,6 @@ class KnowledgeTests(StorageCase):
         self.act("/skills delete demo")
         self.assertNotIn("workspace:demo", self.app.skills.entries)
 
-    def test_web_and_dispatch(self):
-        session = self.app.session.data["id"]
-        self.web.request("/run", dict(session=session, text='/corpus ["create","demo"]'))
-        self.web.worker.join(4)
-        info = self.web.request("/management", dict(session=session))
-        self.assertEqual(info["corpora"][0]["name"], "demo")
-        commands.dispatch(self.app, '/corpus add demo "a b.md"')
-        commands.dispatch(self.app, "/corpus search demo asyncio")
-        self.assertIn("asyncio", json.dumps(self.web.ui.transcript()))
-        page = self.web.request("/documents", dict(session=session, corpus="demo"))
-        self.assertEqual(page["rows"][0]["path"], "a b.md")
-        page = self.web.request("/documents", dict(session=session, corpus="demo", doc=1))
-        self.assertIn("asyncio", page["rows"][0]["text"])
-
     def test_protocol(self):
         for url in ["http://example.org/embeddings", "https://a:b@server/embeddings"]:
             with self.assertRaises(ValueError):
@@ -221,7 +200,7 @@ class KnowledgeTests(StorageCase):
     def test_index_approval(self):
         self.seed()
         self.act("/embedding set local http://127.0.0.1:11434/api/embed bge")
-        self.web.ui.approval = "ask"
+        self.app.ui.approval = "ask"
         with (
             patch.object(self.tools, "approve", side_effect=[True, False]),
             patch("urllib.request.build_opener") as send,
