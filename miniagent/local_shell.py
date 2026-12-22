@@ -28,11 +28,16 @@ def _run(argv, workspace):
                 continue
 
 
-async def _handoff(argv, workspace):
+async def _handoff(argv, workspace, link):
     from prompt_toolkit.application import in_terminal
 
     async with in_terminal():
         # Keep the UI loop (including SSH heartbeat writes) paused until exit.
+        if link:
+            result = link.request("shell", argv)
+            if isinstance(result, str):
+                raise OSError(result)
+            return result
         return _run(argv, workspace)
 
 
@@ -40,7 +45,8 @@ def shell_request(app, argument):
     ui = app.ui
     if argument:
         raise ValueError("用法：/shell（进入后再输入命令）")
-    if ui.approval == "read-only" or not ui.tty or not foreground_terminal():
+    foreground = ui.attachment.foreground if ui.editor and ui.attachment else foreground_terminal()
+    if ui.approval == "read-only" or not ui.tty or not foreground:
         raise ValueError("/shell 需要可写的前台交互终端。")
     argv = shell_argv()
     return argv, (f"启动交互 Shell：{argv[0]}\n目录：{app.workspace}\n"
@@ -49,7 +55,7 @@ def shell_request(app, argument):
 
 async def running_shell(app, argv):
     try:
-        status = await _handoff(argv, app.workspace)
+        status = await _handoff(argv, app.workspace, app.ui.attachment)
     except (OSError, ValueError) as error:
         app.ui.error(str(error))
     else:
@@ -66,7 +72,7 @@ def open_shell(app, argument):
     else:
         terminal = ui.editor.app
         future = terminal.context.copy().run(
-            asyncio.run_coroutine_threadsafe, _handoff(argv, app.workspace), terminal.loop)
+            asyncio.run_coroutine_threadsafe, _handoff(argv, app.workspace, ui.attachment), terminal.loop)
         while True:
             try:
                 status = future.result()

@@ -63,11 +63,12 @@ class Terminal(Transcript):
     policy = sync_viewer = inbox = None
     draft = ""
 
-    def __init__(self, redact, *, approval='trust', plain=False):
+    def __init__(self, redact, *, approval='trust', plain=False, attachment=None):
         self.redact, self.approval = redact, approval
         self.approval_rules = set()
-        self.tty = sys.stdin.isatty()
-        self.color = sys.stdout.isatty() and not os.environ.get('NO_COLOR') and not plain
+        self.attachment = attachment
+        self.tty = bool(attachment) or sys.stdin.isatty()
+        self.color = (bool(attachment) or sys.stdout.isatty()) and not os.environ.get('NO_COLOR') and not plain
         self.editor = None
         self.detailed = False
         self.events = []
@@ -129,7 +130,9 @@ class Terminal(Transcript):
                 self.completer = SlashCompleter()
                 # Supplies terminal devices and in-memory history. Its prompt
                 # application is never run; terminal_app owns all rendering.
+                streams = dict(input=attachment.input, output=attachment.output) if attachment else {}
                 self.editor = PromptSession(
+                    **streams,
                     multiline=True, history=InMemoryHistory(),
                     style=Style.from_dict(STYLES if self.color else {}),
                     show_frame=True,
@@ -204,11 +207,10 @@ class Terminal(Transcript):
             self._changed()
 
     def _write(self, fragments):
-        for style, text in fragments:
-            text = self._safe(text)
-            color = ANSI.get(style.removeprefix('class:'))
-            if color and self.color:
-                text = f'\033[{color}m{text}\033[0m'
+        if self.attachment:
+            self.attachment.write(''.join(self._formatted(fragments)))
+            return
+        for text in self._formatted(fragments):
             try:
                 print(text, end='', flush=True)
             except UnicodeEncodeError as error:
@@ -216,6 +218,14 @@ class Terminal(Transcript):
                 encoding = getattr(sys.stdout, 'encoding', None) or error.encoding
                 safe = text.encode(encoding, 'backslashreplace').decode(encoding)
                 print(safe, end='', flush=True)
+
+    def _formatted(self, fragments):
+        for style, text in fragments:
+            text = self._safe(text)
+            color = ANSI.get(style.removeprefix('class:'))
+            if color and self.color:
+                text = f'\033[{color}m{text}\033[0m'
+            yield text
 
     def print(self, text='', color=None):
         style = {'2': 'notice', '31': 'error', '36': 'user', '33': 'tool.running'}.get(color, '')
@@ -737,9 +747,6 @@ class Terminal(Transcript):
         self._closed = True
         if self.editor is not None and not self.detached and not (self.policy and self.policy.hangup):
             self._write(self.fragments())
-        if self.attachment:
-            self.attachment.close()
-            self.attachment = None
 
 
     def clear_history(self, *, clear_screen=False):

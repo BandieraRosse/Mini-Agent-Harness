@@ -1,4 +1,4 @@
-"""Run a real detached worker on successive independent Linux terminals."""
+"""Run a real detached worker on successive independent POSIX terminals."""
 import os
 import select
 import subprocess
@@ -6,45 +6,48 @@ import sys
 import time
 import unittest
 
-from miniagent import reattach
 from tests.storage_case import StorageCase
 
 
 WORKER = """
-import os, sys, time
-from miniagent.cli import main, Application
+import sys, time
+from miniagent.cli import Application
 
 def simulate(self):
     self.configure_terminal()
     self.session.append(dict(role="user", content="mock task"))
     def action():
         self.ui.notice("STARTED")
-        while not self.ui.has_pending_inputs():
+        deadline = time.monotonic() + 20
+        while not self.ui.has_pending_inputs() and time.monotonic() < deadline:
             self.ui.check_cancelled()
             time.sleep(.02)
-        self.ui.notice("RECEIVED " + self.ui.take_pending_inputs()[0])
+        assert self.ui.take_pending_inputs() == ["more"]
+        assert self.ui.approve("shell", "APPROVE-MOCK")
+        self.ui.notice("RECEIVED")
     self.ui.run_action(action, allow_input=True)
     if not self.ui.detached:
         assert self.ui.read() == "finish"
         self.ui.notice("FINISHED")
+    return 0
 
 Application.start_terminal = simulate
-from miniagent.background import detach
-with os.fdopen(int(sys.argv[1]), 'wb', buffering=0) as writer:
-    sys.exit(main(["--no-update-check"], release=lambda identifier: detach(writer, identifier)))
+from miniagent.background import worker
+sys.argv.pop(1)
+sys.exit(worker())
 """
 
 
-@unittest.skipUnless(reattach.supported(), "Linux peer credentials and fd passing")
+@unittest.skipUnless(os.name == "posix", "PTY integration")
 class ReattachTests(StorageCase):
-    def spawn(self, *args, pass_fds=()):
+    def spawn(self, *args):
         import pty
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         try:
             process = subprocess.Popen([sys.executable, *args], stdin=slave, stdout=slave, stderr=slave,
-                                       pass_fds=pass_fds, env=dict(os.environ, XDG_CONFIG_HOME=os.environ["MINIAGENT_HOME"],
-                                                                  TERM="xterm", PROMPT_TOOLKIT_NO_CPR="1"))
+                                       env=dict(os.environ, XDG_CONFIG_HOME=os.environ["MINIAGENT_HOME"],
+                                                TERM="xterm", PROMPT_TOOLKIT_NO_CPR="1"))
         finally:
             os.close(slave)
         self.addCleanup(process.wait, 5)
@@ -65,17 +68,25 @@ class ReattachTests(StorageCase):
         os.write(fd, b"\x1b[B\r")
         self.until(fd, "任务已转入后台")
 
-    def test_same_action_across_two_detaches(self):
-        reader, writer = os.pipe()
-        self.addCleanup(os.close, reader)
-        try:
-            worker, first = self.spawn("-c", WORKER, str(writer), pass_fds=(writer,))
-        finally:
-            os.close(writer)
+    def simulated(self, *options):
+        script = (f"from miniagent import background; background.WORKER={WORKER!r}; "
+                  f"raise SystemExit(background.launch({['--ask', *options]!r}, '.'))")
+        launcher, first = self.spawn("-c", script)
         self.until(first, "STARTED")
+        return launcher, first
+
+    def finish(self, fd):
+        os.write(fd, b"more\r")
+        self.until(fd, "APPROVE-MOCK")
+        os.write(fd, b"y")
+        self.until(fd, "RECEIVED")
+        os.write(fd, b"finish\r")
+        self.until(fd, "FINISHED")
+
+    def test_same_action_across_two_detaches(self):
+        launcher, first = self.simulated()
         self.detach(first)
-        self.assertTrue(select.select([reader], [], [], 3)[0])
-        self.assertEqual(os.read(reader, 1), b"1")
+        self.assertEqual(launcher.wait(5), 0)
         for repeat in (True, False):
             options = ["--resume"] if repeat else ["--provider", "deepseek"]
             client, fd = self.spawn("-m", "miniagent", "--no-update-check", *options)
@@ -83,13 +94,17 @@ class ReattachTests(StorageCase):
                 self.until(fd, "等待输入")
                 os.write(fd, b"/resume latest\r")
             self.until(fd, "已接回后台任务")
-            self.assertIsNone(worker.poll())
             if repeat:
                 self.detach(fd)
             else:
-                os.write(fd, b"more\r")
-                self.until(fd, "RECEIVED")
-                os.write(fd, b"finish\r")
-                self.until(fd, "FINISHED")
+                self.finish(fd)
             self.assertEqual(client.wait(5), 0)
-        self.assertEqual(worker.wait(5), 0)
+
+    def test_hangup_background_can_resume(self):
+        launcher, _ = self.simulated("--disconnect", "background")
+        launcher.kill()
+        launcher.wait(5)
+        client, fd = self.spawn("-m", "miniagent", "--no-update-check", "--resume")
+        self.until(fd, "已接回后台任务")
+        self.finish(fd)
+        self.assertEqual(client.wait(5), 0)

@@ -26,13 +26,14 @@ def ensure_app(terminal, styles):
             terminal._ui_ready.set()
             with terminal._lock:
                 if terminal.policy and (terminal.policy.hangup or isinstance(terminal._ui_error, (OSError, EOFError))):
-                    if not terminal.detached and terminal.policy.disconnected(terminal):
-                        return
+                    if not terminal.detached:
+                        terminal.policy.disconnected(terminal)
                 if terminal._request:
                     terminal._request['error'] = terminal._ui_error or EOFError()
                     terminal._request['event'].set()
-                if terminal.detached and terminal.release:
-                    terminal.release()
+                if terminal.detached:
+                    if terminal.release:
+                        terminal.release()
                 elif terminal._cancel:
                     terminal._cancel()
 

@@ -1,7 +1,6 @@
 """CLI wiring and interactive connection settings."""
 
 import argparse
-import os
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -24,7 +23,7 @@ from .lifecycle import IdleTimeout, TerminalPolicy, log_event
 from .skills import SkillLibrary
 from .tools import ToolRegistry
 from .ui import Terminal, TurnPaused
-from . import commands, images, reattach
+from . import background, commands, images, reattach
 
 
 def positive_int(value):
@@ -124,11 +123,8 @@ def parser(*, web=False):
     return result
 
 
-def main(argv=None, *, release=None):
-    if os.name == "nt":
-        for stream in (sys.stdout, sys.stderr):
-            if hasattr(stream, "reconfigure"):
-                stream.reconfigure(encoding="utf-8", errors="replace")
+def main(argv=None, *, link=None):
+    background.configure_streams()
     arguments = list(sys.argv[1:] if argv is None else argv)
     if sorted(arguments) == ["--verbose", "--version"]:
         from .updates import version_details
@@ -144,34 +140,35 @@ def main(argv=None, *, release=None):
         from .web import main as web_main
         return web_main(arguments[1:])
     args = parse_options(arguments)
-    from .background import can_launch, launch
-    if argv is None and can_launch(args):
-        return launch(arguments)
-    return run_application(args, release)
+    if argv is None and background.can_launch(args):
+        return background.launch(arguments, args.workspace)
+    return run_application(args, link)
 
 
-def run_application(args, release):
-    ui = Terminal(Redactor(), approval="read-only" if args.read_only else "ask" if args.ask else "trust", plain=args.plain)
+def run_application(args, link):
+    mode = "read-only" if args.read_only else "ask" if args.ask else "trust"
+    ui = Terminal(Redactor(), approval=mode, plain=args.plain, attachment=link)
     ui.detailed = args.verbose
-    app = Application(args, ui)
-    if release:
-        from .background import release_task
-        ui.release = lambda: release_task(app, release)
+    app, status = Application(args, ui), 1
+    if link:
+        ui.release = lambda: background.release_task(app)
     try:
-        return app.start()
+        status = app.start()
     except reattach.Resumed:
-        return 0
+        status = 0
     except IdleTimeout as error:
-        return 0 if app.idle_exit(error.draft) else 1
+        status = 0 if app.idle_exit(error.draft) else 1
     except KeyboardInterrupt:
         ui.end_stream()
         ui.notice("已中断。")
-        return 130
+        status = 130
     except (APIError, ValueError, OSError, EOFError) as error:
         ui.error(str(error))
-        return 1
     finally:
         app.close()
+        if ui.attachment:
+            ui.attachment.finish(status)
+    return status
 
 
 def parse_options(arguments, argparser=None):
@@ -308,7 +305,7 @@ class Application:
 
     def configure_terminal(self):
         args = self.args
-        if not self.ui.editor or args.prompt or args.task or not sys.stdout.isatty():
+        if not self.ui.editor or args.prompt or args.task or not (self.ui.attachment or sys.stdout.isatty()):
             return
         settings = self.preferences.data.get("terminal", {})
         minutes = settings.get("idle_timeout", 30)

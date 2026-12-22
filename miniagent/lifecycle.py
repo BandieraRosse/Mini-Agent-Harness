@@ -26,6 +26,16 @@ def ssh_terminal():
     return any(os.environ.get(k) for k in ("SSH_TTY", "SSH_CONNECTION", "SSH_CLIENT"))
 
 
+def ssh_keys():
+    from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
+    from prompt_toolkit.keys import Keys
+    for number, key in ((5, Keys.PageUp), (6, Keys.PageDown)):
+        ANSI_SEQUENCES.setdefault(f"\x1b[{number};1~", key)
+        for event in (1, 2):
+            ANSI_SEQUENCES.setdefault(f"\x1b[{number};1:{event}~", key)
+        ANSI_SEQUENCES.setdefault(f"\x1b[{number};1:3~", Keys.Ignore)
+
+
 def foreground_terminal():
     try:
         if not sys.stdin.isatty() or not sys.stdout.isatty():
@@ -121,14 +131,8 @@ class TerminalPolicy:
         if ssh_terminal():
             # SSH can split a VT sequence across reads. Some clients send
             # an explicit default modifier or a press/repeat event type.
-            from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
-            from prompt_toolkit.keys import Keys
+            ssh_keys()
             app.ttimeoutlen = 1.0
-            for number, key in ((5, Keys.PageUp), (6, Keys.PageDown)):
-                ANSI_SEQUENCES.setdefault(f"\x1b[{number};1~", key)
-                for event in (1, 2):
-                    ANSI_SEQUENCES.setdefault(f"\x1b[{number};1:{event}~", key)
-                ANSI_SEQUENCES.setdefault(f"\x1b[{number};1:3~", Keys.Ignore)
         if self.heartbeat.interval:
             app.terminal_size_polling_interval = .1
 
@@ -136,7 +140,8 @@ class TerminalPolicy:
         beat = self.heartbeat
         if beat.last_reply is not None and timestamp - beat.last_reply > 3 * beat.interval:
             return False
-        return foreground_terminal()
+        link = getattr(getattr(self.app, "ui", None), "attachment", None)
+        return link.foreground if link else foreground_terminal()
 
     def install(self):
         if hasattr(signal, "SIGHUP") and threading.current_thread() is threading.main_thread():
