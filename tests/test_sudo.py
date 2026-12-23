@@ -24,7 +24,9 @@ class SudoTests(unittest.TestCase):
 read pid name state parent group sid rest < /proc/self/stat
 echo "$parent $sid $pid $group" >> "$0.trace"
 case "$*" in
-    '-n -v'|'-n -k') exit 0;;
+    '-n -v') test ! -e "$0.mixed";;
+    '-n -k') exit 0;;
+    '-n -u root -- /usr/bin/timeout -k 2 2 /bin/sh -c /usr/bin/id -u') cat "$0.mixed";;
     '-S -v') test -t 0 && test -t 2 && printf 'AUTH' >&2 && read answer && test "$answer" = test;;
     '-n -u root -- '*) shift 4; exec "$@";;
     *) exit 9;;
@@ -95,6 +97,18 @@ esac
             with self.assertRaisesRegex(ValueError, "复用"):
                 self.authorize()
         self.assertEqual([call.args[0] for call in check.call_args_list], ["-v", "-k"])
+        self.assertFalse(self.run_root()["ok"])
+
+    def test_mixed_rules_require_root_identity(self):
+        mixed = self.trace.with_suffix(".mixed")
+        mixed.write_text("1000\n")
+        with self.assertRaisesRegex(ValueError, "身份检查"):
+            self.authorize()
+        self.assertFalse(self.run_root()["ok"])
+        mixed.write_text("0\n")
+        self.authorize()
+        self.assertEqual(self.run_root()["output"], "yes")
+        commands.local(self.app, "/sudo", "off")
         self.assertFalse(self.run_root()["ok"])
 
     def test_terminal_handoff(self):

@@ -79,10 +79,21 @@ def _verify(ui):
                 raise
 
 
+def _root_args(command, timeout):
+    return [SUDO, "-n", "-u", "root", "--", "/usr/bin/timeout", "-k", "2",
+            str(timeout), "/bin/sh", "-c", command]
+
+
 def _timestamp(option):
     try:
-        return subprocess.run([SUDO, "-n", option], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+        options = dict(stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        result = subprocess.run([SUDO, "-n", option], stdout=subprocess.DEVNULL, **options)
+        if option != "-v" or result.returncode == 0:
+            return result.returncode == 0
+        # Mixed PASSWD/NOPASSWD rules can require a password for validation
+        # but allow the real command. Only probe after explicit /sudo verification.
+        probe = subprocess.run(_root_args("/usr/bin/id -u", 2), stdout=subprocess.PIPE, **options)
+        return probe.returncode == 0 and probe.stdout.strip() == b"0"
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -139,8 +150,7 @@ class SudoGrant:
                 self.revoke()
                 raise PermissionError("sudo authorization unavailable. Ask the user to run /sudo.")
             # A root-side watchdog also bounds execution if the manager disappears.
-            args = [SUDO, "-n", "-u", "root", "--", "/usr/bin/timeout", "-k", "2",
-                    str(timeout), "/bin/sh", "-c", command]
+            args = _root_args(command, timeout)
             # Separate process group without changing sudo's timestamp session.
             if sys.version_info >= (3, 11):
                 options["process_group"] = 0
@@ -184,6 +194,6 @@ def sudo_command(app, argument):
         raise ValueError("sudo 验证失败、超时或已取消。")
     if not _timestamp("-v"):
         _timestamp("-k")
-        raise ValueError("sudo 验证已通过，但复用检查失败（sudo -n -v）。请检查会话和系统认证缓存策略。")
+        raise ValueError("sudo 验证已通过，但复用检查和非交互 root 身份检查均失败。请检查 sudo 策略。")
     grant.enable(argument == "once")
     ui.notice(f"{grant.label} · 当前会话已授权 root 命令，/sudo off 撤销。")
