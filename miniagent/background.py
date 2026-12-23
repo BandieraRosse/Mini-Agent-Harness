@@ -30,6 +30,8 @@ def configure_streams():
 def release_task(app):
     from .lifecycle import log_event
     session, ui = app.session, app.ui
+    if ui.sudo:
+        ui.sudo.revoke()
     if not (ui.policy and ui.policy.hangup):
         log_event(session, "background_started")
     try:

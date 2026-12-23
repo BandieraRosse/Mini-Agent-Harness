@@ -66,6 +66,7 @@ class Terminal(Transcript):
     def __init__(self, redact, *, approval='trust', plain=False, attachment=None):
         self.redact, self.approval = redact, approval
         self.approval_rules = set()
+        self.sudo = None
         self.attachment = attachment
         self.tty = bool(attachment) or sys.stdin.isatty()
         self.color = (bool(attachment) or sys.stdout.isatty()) and not os.environ.get('NO_COLOR') and not plain
@@ -174,6 +175,8 @@ class Terminal(Transcript):
         directory = os.path.basename(os.path.normpath(workspace)) or str(workspace)
         fields = [self._safe(' '.join(value.split())) for value in
                   (f'{provider}/{model}', directory, title, self.approval)]
+        if self.sudo and self.sudo.label:
+            fields[-1] += ' ' + self.sudo.label
         return session_line(columns, *fields, saving, self.policy.label if self.policy else '')
 
     @staticmethod

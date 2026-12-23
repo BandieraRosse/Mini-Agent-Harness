@@ -20,6 +20,7 @@ from typing import Callable
 import uuid
 
 from .tool_errors import tool_failure
+from .sudo import SudoGrant
 from .windows_job import _WindowsJob
 
 
@@ -73,6 +74,7 @@ class _Job:
         self.cwd = cwd
         self.timeout = timeout
         self.windows_job = windows_job
+        self.elevated = False
         self.started = time.monotonic()
         self.last_output = self.started
         self.ended: float | None = None
@@ -106,6 +108,7 @@ class ProcessManager:
                  redact: Callable[[str], str], secrets: tuple[str, ...] = ()) -> None:
         self.workspace = Path(workspace).resolve()
         self.shell = shell_description()
+        self.sudo = SudoGrant()
         self.approve = approve
         self.redact = redact
         self.secrets = tuple(sorted({s for s in secrets if s}, key=len, reverse=True))
@@ -215,10 +218,35 @@ class ProcessManager:
                 break
         return False
 
+    def _start(self, command, directory, timeout, sudo):
+        options = {"start_new_session": True} if os.name != "nt" else {
+            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 4}
+        options.update(shell=False, cwd=directory, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, env=self._environment(), bufsize=0)
+        if sudo:
+            return self.sudo.launch(command, timeout, **options)
+        return subprocess.Popen(_shell_arguments(self.shell, command), **options)
+
+    def _authorize(self, command, directory, sudo):
+        if sudo and not self.sudo.label:
+            return self._error("No active authorization. Ask the user to enter /sudo in the terminal.",
+                               "COMMAND_DENIED")
+        details = f"cwd: {directory}\ncommand: {command}"
+        try:
+            approved = self.approve("sudo" if sudo else "shell", self._safe(("root · " if sudo else "") + details))
+        except Exception as exc:
+            return self._error(f"Command approval failed: {exc}", "APPROVAL_FAILED")
+        if not approved:
+            return self._error("Shell command was not approved.", "APPROVAL_DENIED", denied=True)
+
     def run(self, command: str, cwd: str = ".", timeout: float | None = None,
-            background: bool = False, yield_time_ms: int | None = None,
-            max_output_bytes: int | None = None, purpose: str = "task",
-            output_mode: str | None = None) -> dict:
+            background: bool = False, yield_time_ms: int | None = None, **options) -> dict:
+        max_output_bytes = options.pop("max_output_bytes", None)
+        output_mode = options.pop("output_mode", None)
+        purpose = options.pop("purpose", "task")
+        sudo = options.pop("sudo", False)
+        if options or type(sudo) is not bool:
+            return self._error("Unknown command options or invalid sudo flag.")
         cancel_event = getattr(self, "cancel_event", None)
         if cancel_event is not None and cancel_event.is_set():
             raise KeyboardInterrupt()
@@ -246,12 +274,8 @@ class ProcessManager:
             return self._error(f"cwd must resolve inside the workspace: {exc}", "PATH_DENIED")
         if self._destructive_git(command):
             return self._error("Refused a destructive Git operation. Run it yourself if intended; MiniAgent preserves existing work.", "COMMAND_DENIED")
-        try:
-            approved = self.approve("shell", self._safe(f"cwd: {directory}\ncommand: {command}"))
-        except Exception as exc:
-            return self._error(f"Command approval failed: {exc}", "APPROVAL_FAILED")
-        if not approved:
-            return self._error("Shell command was not approved.", "APPROVAL_DENIED", denied=True)
+        if error := self._authorize(command, directory, sudo):
+            return error
         if cancel_event is not None and cancel_event.is_set():
             raise KeyboardInterrupt()
         if len(self._jobs) >= MAX_JOBS:
@@ -265,20 +289,16 @@ class ProcessManager:
         windows_job = None
         job = None
         try:
-            options: dict = {"start_new_session": True} if os.name != "nt" else {
-                "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 4}  # CREATE_SUSPENDED
             if os.name == "nt":
                 windows_job = _WindowsJob()
-            process = subprocess.Popen(_shell_arguments(self.shell, command), shell=False, cwd=directory,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, env=self._environment(),
-                                       bufsize=0, **options)
+            process = self._start(command, directory, timeout, sudo)
             if windows_job is not None:
                 windows_job.attach_and_resume(process)
             job_id = uuid.uuid4().hex[:12]
             job = _Job(job_id, process, directory, float(timeout), windows_job)
+            job.elevated = sudo
             job.purpose = purpose
-            job.command = " ".join(self._safe(command).split())[:120]
+            job.command = ("[root] " if sudo else "") + " ".join(self._safe(command).split())[:120]
             self._jobs[job_id] = job
             job.reader = threading.Thread(target=self._capture, args=(job,), daemon=True)
             job.monitor = threading.Thread(target=self._watch, args=(job,), daemon=True)
@@ -375,6 +395,9 @@ class ProcessManager:
         with job.kill_lock:
             if job.windows_job is not None:
                 job.windows_job.stop()
+            elif job.elevated:
+                # Let sudo relay TERM to the root-side timeout/command group.
+                job.process.terminate()
             else:
                 try:
                     os.killpg(job.process.pid, signal.SIGKILL)
@@ -611,6 +634,7 @@ class ProcessManager:
 
     def close(self) -> None:
         self._closed = True
+        self.sudo.revoke()
         self.cancel_all()
 
     def __enter__(self) -> ProcessManager:

@@ -168,6 +168,8 @@
 
 ## Shell 执行
 
+Linux 交互终端中，用户先输入 `/sudo` 后，`run_command` 可显式指定 `sudo=true`。默认 `false`。授权时限 30 分钟，`/sudo once` 只允许启动一次；`ask` 仍逐次确认，`trust` 自动允许，`read-only` 禁止。使用系统 `sudo -n` 运行 `/usr/bin/timeout` 和 `/bin/sh -c`，需要系统策略允许；这意味着允许任意 root Shell，不是限定单个程序的授权。工具不接收密码，也不在认证失败后自动重放。普通命令和文件工具的身份不变。Shell 不是沙箱，直接调用系统 sudo 等程序仍受操作系统自身策略控制。
+
 | 工具及参数 | 行为 |
 | --- | --- |
 | `run_command(command, cwd=".", timeout?, yield_time_ms?, max_output_bytes?, purpose="task", output_mode?)` | 普通任务默认等到退出。能并行做其他工作时可指定 `yield_time_ms`，未完成时返回 `job_id`。`service` 默认立即返回，`launch` 和旧参数 `background=true` 总是立即返回。`timeout` 限制进程总运行时间，普通任务默认 600 秒，`service` 和 `launch` 默认 86,400 秒。显式值须大于 0 且不超过 86,400 秒。 |

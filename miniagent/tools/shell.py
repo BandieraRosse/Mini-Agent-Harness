@@ -7,15 +7,13 @@ from ..tool_errors import ToolError
 
 
 class ShellTools:
-    def _run_command(self, command: str, cwd: str = ".", timeout: float | None = None, background: bool = False,
-                     yield_time_ms: int | None = None, max_output_bytes: int | None = None, purpose: str = "task",
-                     output_mode: str | None = None) -> dict:
+    def _run_command(self, command: str, cwd: str = ".", timeout: float | None = None,
+                     purpose: str = "task", **options) -> dict:
         if not command.strip():
             raise ToolError("command must not be empty.")
         self._path(cwd, directory=True)
-        return self.process_manager.run(command=command, cwd=cwd, timeout=command_timeout(purpose, timeout), background=background,
-                                        yield_time_ms=yield_time_ms, max_output_bytes=max_output_bytes,
-                                        purpose=purpose, output_mode=output_mode)
+        return self.process_manager.run(command=command, cwd=cwd, timeout=command_timeout(purpose, timeout),
+                                        purpose=purpose, **options)
 
     def completion_blockers(self) -> list[dict]:
         return self.process_manager.completion_blockers()

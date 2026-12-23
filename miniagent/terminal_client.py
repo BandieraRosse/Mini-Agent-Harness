@@ -83,6 +83,18 @@ class Console:
         with closing(old), suppress(OSError):
             old.send("result", True)
 
+    def sudo(self):
+        from .sudo import password_terminal
+
+        if not foreground_terminal():
+            self.channel.send("result", False)
+            return
+        with self.input.detach(), self.input.cooked_mode(), password_terminal() as path:
+            self.channel.send("result", path)
+            if self.channel.receive() != ["sudo_done", None]:
+                raise ValueError("sudo 终端交接失败")
+        self.channel.send("result", True)
+
     async def events(self):
         while True:
             kind, data = await asyncio.to_thread(self.channel.receive)
@@ -91,6 +103,8 @@ class Console:
                 self.output.flush()
             elif kind == "shell":
                 self.channel.send("result", self.shell(data))
+            elif kind == "sudo":
+                self.sudo()
             elif kind == "switch":
                 self.switch(data)
             elif kind == "background":

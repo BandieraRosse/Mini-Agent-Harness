@@ -36,6 +36,7 @@ COMMANDS = (
     Command("status", "查看会话、接口与能力"),
     Command("model", "选择模型与思考档位", "[名称 [档位]]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
+    Command("sudo", "Linux 管理员授权（30 分钟）", "[once|status|off]", ("once", "status", "off")),
     Command("session", "搜索并切换当前项目会话", "[关键词]"),
     Command("send", "向同项目的会话发送消息", "会话ID 消息"),
     Command("manager", "搜索、查看、归档或清理会话", "[关键词]"),

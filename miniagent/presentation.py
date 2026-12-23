@@ -271,7 +271,7 @@ def _action_heading(record, width, path):
         return _edit_heading(record, name, args, result)
     if name == "run_command":
         command = _short(args.get("command", ""), max(12, width - 24))
-        return "Run", "", " " + command if command else ""
+        return "Run [root]" if args.get("sudo") else "Run", "", " " + command if command else ""
     if name == "poll_command":
         return _poll_heading(record, width)
     if name == "cancel_command":

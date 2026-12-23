@@ -415,6 +415,7 @@ class Application:
             self.session.on_message = self.manager.update_title
         ui.thinking_display = self.config.thinking_display
         self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key, self.exa_key))
+        ui.sudo = self.processes.sudo
         tools = ToolRegistry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
                              skills=self.skills)
         tools.update_plan_enabled = args.update_plan

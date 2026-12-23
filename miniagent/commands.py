@@ -44,6 +44,8 @@ def permissions(ui, argument):
     if argument not in {"ask", "trust", "read-only"}:
         raise ValueError("用法：/permissions ask|trust|read-only|rules|reset")
     ui.approval = argument
+    if argument == "read-only" and getattr(ui, "sudo", None):
+        ui.sudo.revoke()
     ui.notice(f"权限模式: {argument}")
 
 
@@ -307,10 +309,11 @@ VIEW_COMMANDS = {"/exit", "/quit", "/view", "/takeover", "/resume", "/session", 
 
 def menu_names(app):
     if app.ui._busy:
-        return {name[1:] for name in TITLES} | {"shell"}
+        return {name[1:] for name in TITLES} | {"shell", "sudo"}
     if app.session.viewer:
         return {name for name in COMMON | {"takeover"} if "/" + name in VIEW_COMMANDS}
     names = set(COMMON)
+    names.add("sudo")
     if app.agent.can_continue:
         names.add("continue")
     if app.processes.has_jobs:
@@ -350,11 +353,15 @@ def running(app, text):
     """Build an action-scoped overlay; never dispatch session mutations here."""
     command, *args = text.split(maxsplit=1)
     argument = args[0] if args else ""
+    if command == "/sudo" and argument in {"off", "status"}:
+        from .sudo import sudo_command
+        sudo_command(app, argument)
+        return None
     if is_panel(command, argument):
         panel = info_panel(app, command, argument)
         return dict(kind="panel", label=panel.title, panel=panel, lines=[0])
     if command != "/shell":
-        raise ValueError("运行中仅支持查看信息和 /shell，其他命令请在任务停止后执行。")
+        raise ValueError("运行中仅支持查看信息、/shell 和 /sudo status|off，其他命令请在任务停止后执行。")
     argv, details = shell_request(app, argument)
     def launch():
         app.ui._app.create_background_task(running_shell(app, argv))
@@ -403,6 +410,9 @@ def local(app, command, argument):
         app.new_session(clear=command == "/clear")
     elif command == "/shell":
         open_shell(app, argument)
+    elif command == "/sudo":
+        from .sudo import sudo_command
+        sudo_command(app, argument)
     elif command == "/workspaces":
         show_workspaces(ui)
     elif command in ("/media", "/image"):

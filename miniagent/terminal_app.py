@@ -639,7 +639,7 @@ def build_app(terminal, styles):
         if terminal.inbox:
             terminal.inbox.preview()
         counting = terminal._pending_queue.remaining() > 0
-        label = activity_label(terminal)
+        label = (activity_label(terminal), terminal.sudo.label if terminal.sudo else '')
         if counting or countdown_active or label != last_label:
             app.invalidate()
         last_label = label

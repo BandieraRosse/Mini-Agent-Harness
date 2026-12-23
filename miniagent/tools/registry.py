@@ -169,6 +169,7 @@ SCHEMAS = [
             ["patch_id", "patch"]),
     _schema("run_command", "Run shell command. Tasks wait until exit by default. If incomplete, poll_command with job_id.",
             {"command": _string("Shell command"), "cwd": _string("Workspace-relative directory, default '.'"),
+             "sudo": {"type": "boolean", "description": "Linux root shell only after user /sudo authorization. Default false. Never request a password or embed sudo in command."},
              "timeout": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400, "description": "Positive lifetime in seconds. Default task 600, service/launch 86400. Polling never extends it."},
              "purpose": {"type": "string", "enum": ["task", "service", "launch"], "description": "Default task: observe completion. service: persistent server. launch: explicit start-only request. All stop on exit."},
              "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "Only for independent work: return early after this window (0 immediately). Service and launch default to immediate."},
@@ -252,8 +253,17 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
 
     @property
     def schemas(self):
-        return [item for item in SCHEMAS if self._allowed(item["function"]["name"])
-                and (item["function"]["name"] != "read_skill" or self.skill_catalog())]
+        schemas = [item for item in SCHEMAS if self._allowed(item["function"]["name"])
+                   and (item["function"]["name"] != "read_skill" or self.skill_catalog())]
+        grant = getattr(self.process_manager, "sudo", None)
+        if grant and grant.label:
+            scope = "one command" if grant.once else "this temporary session grant"
+            for index, item in enumerate(schemas):
+                fn = item["function"]
+                if fn["name"] == "run_command":
+                    note = f" /sudo active for {scope}. Use sudo=true only when root is needed."
+                    schemas[index] = {**item, "function": {**fn, "description": fn["description"] + note}}
+        return schemas
 
     def _selected_skills(self):
         turn = self.session.data.get("active_turn") if self.session else None

@@ -108,3 +108,37 @@ class ReattachTests(StorageCase):
         self.until(fd, "已接回后台任务")
         self.finish(fd)
         self.assertEqual(client.wait(5), 0)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux terminal handoff")
+    def test_sudo_terminal_handoff(self):
+        worker = WORKER.replace("    self.configure_terminal()", """
+    from miniagent import sudo
+    def fake(path):
+        with open(path, "r+b", buffering=0) as tty:
+            tty.write(b"AUTHENTICATE")
+            return tty.readline().strip() == b"test"
+    sudo.authenticate = fake
+    sudo._timestamp = lambda option: True
+    sudo.SUDO = "/bin/true"
+    self.configure_terminal()
+    self.initialize(True)
+    self.ui.notice("READY")
+    assert self.ui.read() == "/sudo"
+    self.handle_input("/sudo")
+    assert self.processes.sudo.label
+    self.ui.notice("AUTHORIZED")
+    assert self.ui.read() == "/sudo off"
+    self.handle_input("/sudo off")
+    assert not self.processes.sudo.label
+    self.ui.notice("REVOKED")
+    return 0""")
+        script = (f"from miniagent import background; background.WORKER={worker!r}; "
+                  "raise SystemExit(background.launch(['--ask'], '.'))")
+        client, fd = self.spawn("-c", script)
+        self.until(fd, "READY")
+        os.write(fd, b"/sudo\r")
+        self.until(fd, "AUTHENTICATE")
+        os.write(fd, b"test\r")
+        self.until(fd, "AUTHORIZED")
+        os.write(fd, b"/sudo off\r")
+        self.assertEqual(client.wait(5), 0)
