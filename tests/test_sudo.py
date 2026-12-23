@@ -21,14 +21,17 @@ class SudoTests(unittest.TestCase):
         root = Path(temp.name)
         fake = root / "sudo"
         fake.write_text("""#!/bin/sh
+read pid name state parent group sid rest < /proc/self/stat
+echo "$parent $sid $pid $group" >> "$0.trace"
 case "$*" in
     '-n -v'|'-n -k') exit 0;;
-    '-S -v') test -t 0 && test -t 2 && echo 'AUTH' >&2 && read answer && test "$answer" = test;;
+    '-S -v') test -t 0 && test -t 2 && printf 'AUTH' >&2 && read answer && test "$answer" = test;;
     '-n -u root -- '*) shift 4; exec "$@";;
     *) exit 9;;
 esac
 """)
         fake.chmod(0o700)
+        self.trace = root / "sudo.trace"
         stub = patch.object(sudo, "SUDO", str(fake))
         stub.start()
         self.addCleanup(stub.stop)
@@ -87,6 +90,13 @@ esac
         self.manager.close()
         self.assertFalse(self.ui.sudo.label)
 
+    def test_failed_reuse_does_not_enable(self):
+        with patch.object(sudo, "_timestamp", return_value=False) as check:
+            with self.assertRaisesRegex(ValueError, "复用"):
+                self.authorize()
+        self.assertEqual([call.args[0] for call in check.call_args_list], ["-v", "-k"])
+        self.assertFalse(self.run_root()["ok"])
+
     def test_terminal_handoff(self):
         import pty
         import select
@@ -108,3 +118,11 @@ esac
                 self.assertTrue(future.result(3))
                 self.assertFalse(select.select([master], [], [], .05)[0])
         self.assertEqual(original, termios.tcgetattr(slave))
+        self.authorize()
+        self.assertTrue(self.run_root()["ok"])
+        self.manager.sudo.revoke()
+        records = [list(map(int, line.split())) for line in self.trace.read_text().splitlines()]
+        self.assertEqual(len(records), 5)  # auth, check, preflight, launch, revoke
+        for parent, sid, _, _ in records:
+            self.assertEqual((parent, sid), (os.getpid(), os.getsid(0)))
+        self.assertEqual(records[3][2], records[3][3])

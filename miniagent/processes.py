@@ -219,7 +219,7 @@ class ProcessManager:
         return False
 
     def _start(self, command, directory, timeout, sudo):
-        options = {"start_new_session": True} if os.name != "nt" else {
+        options = {"start_new_session": not sudo} if os.name != "nt" else {
             "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | 4}
         options.update(shell=False, cwd=directory, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, env=self._environment(), bufsize=0)

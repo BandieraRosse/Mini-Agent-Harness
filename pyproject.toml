@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mini-agent-harness"
-version = "0.6.15"
+version = "0.6.16"
 description = "A lightweight, inspectable terminal coding agent"
 readme = "README.md"
 license = {file = "LICENSE"}

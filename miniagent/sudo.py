@@ -34,7 +34,7 @@ def password_terminal():
 
 
 def authenticate(path):
-    # No controlling tty: sudo uses the manager's PID for its default timestamp.
+    # Keep the same parent and session for validation, refresh, launch and revoke.
     # Pass the device directly, never a pipe carrying keystrokes or passwords.
     if not re.fullmatch(r"/dev/(?:pts/[0-9]+|tty[0-9]+)", path):
         raise ValueError("需要 Linux 控制台或伪终端。")
@@ -43,7 +43,7 @@ def authenticate(path):
             raise ValueError("终端不属于当前用户。")
         try:
             return subprocess.run([SUDO, "-S", "-v"], stdin=tty, stdout=tty, stderr=tty,
-                                  start_new_session=True, timeout=90).returncode == 0
+                                  timeout=90).returncode == 0
         except subprocess.TimeoutExpired:
             return False
 
@@ -82,7 +82,7 @@ def _verify(ui):
 def _timestamp(option):
     try:
         return subprocess.run([SUDO, "-n", option], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, start_new_session=True, timeout=5).returncode == 0
+                              stderr=subprocess.DEVNULL, timeout=5).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -141,6 +141,13 @@ class SudoGrant:
             # A root-side watchdog also bounds execution if the manager disappears.
             args = [SUDO, "-n", "-u", "root", "--", "/usr/bin/timeout", "-k", "2",
                     str(timeout), "/bin/sh", "-c", command]
+            # Separate process group without changing sudo's timestamp session.
+            if sys.version_info >= (3, 11):
+                options["process_group"] = 0
+            else:
+                # Python 3.10: avoid preexec_fn in the threaded manager.
+                setup = "import os,sys; os.setpgrp(); os.execv(sys.argv[1],sys.argv[1:])"
+                args = [sys.executable, "-I", "-S", "-c", setup, *args]
             process = subprocess.Popen(args, **options)
             if self.once:
                 # Do not invalidate the timestamp before sudo has checked it.
@@ -177,6 +184,6 @@ def sudo_command(app, argument):
         raise ValueError("sudo 验证失败、超时或已取消。")
     if not _timestamp("-v"):
         _timestamp("-k")
-        raise ValueError("系统不允许复用 sudo 认证，无法开启临时授权。")
+        raise ValueError("sudo 验证已通过，但复用检查失败（sudo -n -v）。请检查会话和系统认证缓存策略。")
     grant.enable(argument == "once")
     ui.notice(f"{grant.label} · 当前会话已授权 root 命令，/sudo off 撤销。")
