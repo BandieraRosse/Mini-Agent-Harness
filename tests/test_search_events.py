@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import tempfile
 import urllib.error
@@ -104,8 +105,12 @@ class Events(StorageCase):
         msg = self.stream([end], [CLAUDE_MESSAGE])
         self.assertEqual(msg["native_search"]["actions"], [])
 
-    def test_opt_in(self):
-        self.assertNotIn("include", self.client._payload([], SEARCH, True))
+    def test_default_and_scope(self):
+        with patch.dict(os.environ, MINIAGENT_SEARCH_SOURCES_BASE="0"):
+            self.assertNotIn("include", self.client._payload([], SEARCH, True))
+            msg = self.stream([], [dict(type="web_search_call"), CLAUDE_MESSAGE])
+            self.assertEqual(msg["native_search"]["source_request"], "disabled")
+        self.assertIn("include", self.client._payload([], SEARCH, True))
         with patch.dict(os.environ, MINIAGENT_SEARCH_SOURCES_BASE=self.config.api_base):
             for stream in (True, False):
                 self.assertEqual(self.client._payload([], SEARCH, stream)["include"], ["web_search_call.action.sources"])
@@ -115,15 +120,41 @@ class Events(StorageCase):
                 include_sources(payload, self.config.api_base)
             self.assertEqual(payload["include"], ["other", "web_search_call.action.sources"])
 
+    def test_source_fallback(self):
+        for status, detail in [(400, "unsupported web_search_call.action.sources"),
+                               (400, "Invalid value: 'web_search_call.action.sources'"),
+                               (422, "Unknown parameter: 'include'")]:
+            client = ChatClient(self.config, "synthetic-key")
+            client.notice = Mock()
+            body = io.BytesIO(json.dumps({"error": {"message": detail}}).encode())
+            error = urllib.error.HTTPError("https://example.org", status, "rejected", {}, body)
+            output = [dict(type="web_search_call"), CLAUDE_MESSAGE]
+            final = dict(type="response.completed", response=dict(status="completed", output=output))
+            with patch.object(client._opener, "open", side_effect=[error, sse(final), sse(final)]) as send:
+                for _ in range(2):
+                    msg = client.complete([], SEARCH)["choices"][0]["message"]
+                    self.assertEqual(msg["native_search"]["source_request"], "unsupported")
+                    self.assertIn("接口不支持", search_records(msg, str, 1)[0].result["native_detail"])
+            first, second, third = [json.loads(c.args[0].data) for c in send.call_args_list]
+            self.assertEqual(first.pop("include"), ["web_search_call.action.sources"])
+            self.assertEqual(first, second)
+            self.assertEqual(second, third)
+            client.notice.assert_called_once()
+
     def test_no_reissue(self):
+        body = io.BytesIO(b'{"error":{"message":"invalid input; include more context"}}')
+        error = urllib.error.HTTPError("https://example.org", 400, "rejected", {}, body)
+        with patch.object(self.client._opener, "open", side_effect=error) as send:
+            with self.assertRaises(APIError):
+                self.client.complete([], SEARCH)
+            send.assert_called_once()
         with patch.dict(os.environ, MINIAGENT_SEARCH_SOURCES_BASE=self.config.api_base):
-            for status in (400, 401, 429):
+            for status in (403, 401, 429):
                 body = io.BytesIO(b'{"error":{"message":"unsupported web_search_call.action.sources"}}')
                 error = urllib.error.HTTPError("https://example.org", status, "rejected", {}, body)
                 with patch.object(self.client._opener, "open", side_effect=error) as send:
-                    with self.assertRaises(APIError) as exc:
+                    with self.assertRaises(APIError):
                         self.client.complete([], SEARCH)
-                    self.assertEqual("MINIAGENT_SEARCH_SOURCES_BASE" in str(exc.exception), status == 400)
                     send.assert_called_once()
             self.client.config = replace(self.config, max_retries=2)
             stream = sse(dict(type="response.output_item.added", item=CLAUDE_CALL))
@@ -135,7 +166,9 @@ class Events(StorageCase):
     def test_cards_and_switches(self):
         output = [dict(type="web_search_call"), DEEPSEEK_FAILED, CLAUDE_CALL]
         msg = message(*output)
+        msg["native_search"]["source_request"] = "requested"
         self.assertEqual(self.stream([], [*output, CLAUDE_MESSAGE])["native_search"], msg["native_search"])
+        self.assertEqual(usage.summarize({"messages": [msg]})["native"]["requested"], 1)
         ui = Terminal(Redactor(), plain=True)
         ui.editor = object()
         display = ReplyDisplay(ui, self.config, [])
@@ -144,6 +177,8 @@ class Events(StorageCase):
         def cards():
             return ["".join(t for _, t in tool_fragments(r)) for r in ui.events if hasattr(r, "result")]
         live = cards()
+        self.assertIn("已请求来源，响应未提供", live[0])
+        self.assertIn("arxiv.org", live[2])
         ui.restore([msg])
         self.assertEqual(live, cards())
         self.assertEqual(len(live), 4)

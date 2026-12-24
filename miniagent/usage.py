@@ -100,6 +100,8 @@ def _native(message, row):
     from .native_search import validate
     validate(trace)
     actions = trace["actions"]
+    if actions and "source_request" in trace:
+        row[trace["source_request"]] += 1
     row["responses"] += int(bool(actions or trace["unlinked"] or trace["truncated"]))
     row["unlinked"] += trace["unlinked"]
     row["cut"] += int(trace["truncated"]) + int(trace["citations_count"] > len(trace["citations"]))
@@ -127,6 +129,7 @@ def _native_report(r):
     for kind in ("search", "open_page", "find_in_page", "unknown"):
         if r[kind if kind != "unknown" else "unknown_kind"]:
             yield (f"  {kind} · 完成 {r[kind, 'completed']} · 失败 {r[kind, 'failed']} · 未知 {r[kind, 'unknown']}")
+    yield (f"  来源扩展（含动作响应） · 已请求 {r['requested']} · 未请求 {r['disabled']} · 不支持 {r['unsupported']}")
     yield (f"  来源有值 {r['present']} · 空列表 {r['empty']} · 未观察 {r['not_observed']} · 解析异常 {r['invalid']}"
            f" · 响应内去重可见来源 {r['sources']} · 响应内去重回答引用 {r['citations']} · 截断标记 {r['cut']}")
     yield (f"  平均客户端观察耗时 {elapsed} (n={r['timed']}/{r['actions']}) · 独立 token 和费用不可用")

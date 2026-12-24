@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 
 from . import __version__
-from . import capabilities, chat, responses
+from . import capabilities, chat, native_search, responses
 from .protocol import Callbacks, _validate_completion
 from .transport import (Transport, APIError, _connection_failure, _events as _events,
                         MAX_RESPONSE_BYTES, TRANSIENT_STATUSES, _retry_after)
@@ -193,7 +193,7 @@ class ChatClient(Transport):
                 payload = self._payload(messages, tools, stream, config)
                 if compacting:
                     capabilities.compact(payload, tools[0]["function"]["name"], compaction_limit)
-                capabilities.adapt(payload, disabled if compacting else disabled & {"summary"})
+                capabilities.adapt(payload, disabled if compacting else disabled & {"summary", "sources"})
                 if "history" in disabled and config.uses_responses:
                     payload["reasoning"] = {"effort": "none"}
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -217,6 +217,7 @@ class ChatClient(Transport):
                 continue
             message = result["choices"][0]["message"]
             capabilities.check_message(message, payload, config)
+            native_search.record_request(message, payload, disabled)
             if display is not callbacks and on_text and message.get("content"):
                 on_text(message["content"])
             return result
@@ -230,6 +231,8 @@ class ChatClient(Transport):
             self.notice("接口不支持厂商搜索，已切换到 MiniAgent Bing。")
         elif reason != "history":
             self.disabled.add(reason)
+            if reason == "sources":
+                self.notice("接口拒绝来源扩展，已移除此参数并保留厂商搜索。")
             if reason == "grammar":
                 # Budget estimates use the client's effective config, not the retry payload.
                 self.config = replace(self.config, grammar_mode="off")

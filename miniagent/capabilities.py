@@ -1,6 +1,7 @@
 """Request-local protocol compatibility. Only explicit HTTP rejections can retry."""
 import hashlib
 import os
+import re
 from dataclasses import replace
 
 from .config import DEEPSEEK_OFFICIAL_BASES, PROVIDERS
@@ -112,10 +113,11 @@ def missing_endpoint(error, config, detail):
 
 def unsupported(error, payload, config, compacting):
     detail = str(error).lower()
-    if OPTION in detail and OPTION in payload.get("include", ()):
-        if error.status in (400, 422) and any(s in detail for s in ("unsupported", "not supported", "unknown parameter")):
-            raise APIError("来源扩展不受支持，请取消 MINIAGENT_SEARCH_SOURCES_BASE 后再请求。", error.status) from None
-        return None
+    if OPTION in payload.get("include", ()):
+        if error.status in (400, 422) and rejects_sources(detail, payload):
+            return "sources"
+        if OPTION in detail:
+            return None
     if missing_endpoint(error, config, detail):
         return "chat"
     if compacting and error.status == 400 and "to turn thinking off" in detail and "reasoning" in payload:
@@ -124,6 +126,18 @@ def unsupported(error, payload, config, compacting):
             "not supported", "unsupported", "does not support", "unknown", "unrecognized", "not allowed", "invalid")):
         return None
     return rejected_option(detail, payload, config, compacting)
+
+
+def rejects_sources(detail, payload):
+    target = re.escape(OPTION)
+    if payload["include"] == [OPTION]:
+        target += r"|include(?:\[0\])?"
+    field = rf"\b(?:{target})(?![\w.\[])"
+    return bool(re.search(
+        r"\b(?:unsupported|unknown|unrecognized|invalid|does not support)"
+        r"(?: (?:request )?(?:parameter|field|value|argument|option)(?: supplied)?)?"
+        rf"[: '\"`]+{field}|{field}['\"` ]+(?:is )?(?:unsupported|not supported|not allowed)",
+        detail))
 
 
 def rejects_grammar(detail, payload):
@@ -147,6 +161,10 @@ def rejected_option(detail, payload, config, compacting):
 
 
 def adapt(payload, disabled):
+    if "sources" in disabled and OPTION in payload.get("include", ()):
+        payload["include"].remove(OPTION)
+        if not payload["include"]:
+            del payload["include"]
     if "summary" in disabled and "reasoning" in payload:
         payload["reasoning"].pop("summary", None)
         if not payload["reasoning"]:

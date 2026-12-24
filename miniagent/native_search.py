@@ -18,8 +18,19 @@ _redact = Redactor()
 
 
 def include_sources(payload, base):
-    if base == os.getenv("MINIAGENT_SEARCH_SOURCES_BASE") and {"type": "web_search"} in payload.get("tools", ()):
+    if base == os.getenv("MINIAGENT_SEARCH_SOURCES_BASE", base) and {"type": "web_search"} in payload.get("tools", ()):
         payload["include"] = list(dict.fromkeys([*payload.get("include", ()), OPTION]))
+
+
+REQUEST_LABELS = {"requested": "已请求来源，响应未提供", "disabled": "未请求来源",
+                  "unsupported": "接口不支持来源扩展"}
+
+
+def record_request(message, payload, disabled):
+    trace = message.get("native_search")
+    if trace and {"type": "web_search"} in payload.get("tools", ()):
+        state = "unsupported" if "sources" in disabled else "disabled"
+        trace["source_request"] = "requested" if OPTION in payload.get("include", ()) else state
 
 
 def clean(value, limit=512):
@@ -256,6 +267,10 @@ def _valid_details(a):
 
 
 def validate(trace):
+    if isinstance(trace, dict) and "source_request" in trace:
+        trace = trace.copy()
+        if trace.pop("source_request") not in tuple(REQUEST_LABELS):
+            raise ValueError("Invalid native search request state")
     if not (isinstance(trace, dict) and set(trace) == {"version", "actions", "citations", "citations_count",
                                                        "unlinked", "truncated"} and trace["version"] == 1
             and type(trace["unlinked"]) is bool and type(trace["truncated"]) is bool
@@ -265,16 +280,25 @@ def validate(trace):
         raise ValueError("Invalid native search metadata")
 
 
+def _source_detail(action, request, safe):
+    state = action["sources_state"]
+    if state != "present":
+        return {"empty": "来源列表为空", "invalid": "来源格式无法解析",
+                "not_observed": REQUEST_LABELS.get(request, "未获取到来源元数据")}[state]
+    info = f"{action['sources_count']} 个来源"
+    if action["sources_truncated"]:
+        info += f"（显示 {len(action['sources'])}）"
+    hosts = list(dict.fromkeys(urlsplit(s["url"]).hostname for s in action["sources"]))
+    preview = "、".join(hosts[:3])
+    return info + " · " + safe(preview[:60]) + ("…" if len(preview) > 60 or len(hosts) > 3 else "")
+
+
 def native_records(trace, safe, group):
     from .presentation import ToolRecord
     labels = {"open_page": "打开页面", "find_in_page": "页内查找", "search": "查询", "unknown": "动作未知"}
     for action in trace["actions"]:
         words = [safe(q) for q in action["queries"]]
-        count = action["sources_count"]
-        info = {"present": f"{count} 个来源", "empty": "来源列表为空", "invalid": "来源格式无法解析",
-                "not_observed": "未获取到来源元数据"}[action["sources_state"]]
-        if action["sources_truncated"]:
-            info += f"（显示 {len(action['sources'])}）"
+        info = _source_detail(action, trace.get("source_request"), safe)
         if action["observed_ms"] is not None:
             info += f" · 客户端观察耗时 {action['observed_ms']/1000:.2f}s"
         result = dict(provider="native", native_label="Web search · 厂商 · " + labels[action["action"]],
