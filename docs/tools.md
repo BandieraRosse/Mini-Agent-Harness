@@ -49,7 +49,7 @@
   - `provider`、`queries_used`、`request_count` 分别记录引擎、去重后的关键词和请求次数。`total_candidates` 为域名过滤及去重后的候选数，`returned_count` 为实际条数。`quality` 检查排序后前 `max_results` 个候选，按 `relevance_score >= 0.5` 的比例判断。无候选为 `empty`，无达标候选为 `irrelevant`，达标但不足 40% 为 `low`，其余为 `good`。分数是启发式主题匹配度，不能证明事实或时效。限定域名时可能附带 `suggested_sources`，仅供后续访问，未计入命中。
   - Bing RSS 的 `pubDate` 单列为 `search_result_date`，可解析时转成日期，否则保留截短的原值。`date_source=bing_rss_pubDate`、`date_confidence=low`，不会填入 `published_date`。Exa 的发布日期沿用上游字段。
   - Bing 返回的条目含 `search_result_date` 时，结果顶层 `date_note` 提醒核对原文发布日期；仅在有非空 `suggested_sources` 时附 `source_note`，提醒这些候选页尚未访问。
-- `web_fetch(url, offset=0, limit=8000)` 直连公开 HTTP/HTTPS 标准端口，检查解析地址，最多跟随 3 次重定向。套接字超时 15 秒，正文上限 2 MiB。按 UTF-8 读取 HTML、文本、Markdown、JSON 或 XML，不执行 JavaScript。返回最终 URL、标题和正文。HTML 提供可解析的 Open Graph 文章时间时，附带对应的 `published_date`、`updated_date` 和 `date_source=article_metadata`，仍需核对原文。每页 1–24000 字符，`truncated` 时用 `next_offset` 续读。每次翻页会重新请求，页面变化可能影响偏移。
+- `web_fetch(url, offset=0, limit=8000)` 访问公开 HTTP/HTTPS 标准端口，拒绝本机、私网等非公网目标，最多跟随 3 次重定向。默认遵循环境与系统 HTTP(S) 代理及 `NO_PROXY` / 系统旁路规则；未配置代理、命中旁路或代理连接/转发失败时自动回退直连（本地 `web_search` 的 Bing/Exa 请求沿用相同策略，其中 Exa `POST` 仅在发送前建连失败时回退，不重复提交）。代理建连限时 8 秒，单次请求超时 15 秒，正文上限 2 MiB。按 UTF-8 读取 HTML、文本、Markdown、JSON 或 XML，不执行 JavaScript。返回最终 URL、标题和正文。HTML 提供可解析的 Open Graph 文章时间时，附带对应的 `published_date`、`updated_date` 和 `date_source=article_metadata`，仍需核对原文。每页 1–24000 字符，`truncated` 时用 `next_offset` 续读。每次翻页会重新请求，页面变化可能影响偏移。
 
 `WEB_DENIED` 表示未启用或请求受限，不得绕过。`WEB_ERROR` 表示请求失败、内容超限或响应格式不支持。
 
