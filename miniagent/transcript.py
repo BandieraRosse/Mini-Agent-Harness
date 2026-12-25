@@ -8,6 +8,7 @@ from .budget import estimate_tokens
 from .change_tracker import ChangeSummary
 from .tool_groups import Fold, grouped
 from .compact_display import CompactMessage, CompactRecord, CompactSection, count_line
+from .inline_markup import sanitize_inline_markup
 from .markdown_display import markdown_fragments
 from .presentation import SEARCH_PROGRESS, ToolRecord, poll_summary, search_note_record, tool_arguments, tool_fragments, _clip
 from .prompts import runtime_notice
@@ -137,8 +138,9 @@ def search_records(message, safe, group):
     """Records for a native search: optional lead-in text, then the search card."""
     records = []
     if (lead := message.get("search_lead")) and lead.strip():
-        body = safe(lead.strip())
-        records.append(TextRecord(body + '\n\n', markdown=True, body_tokens=estimate_tokens(body)))
+        body = safe(sanitize_inline_markup(safe(lead)).strip())
+        if body:
+            records.append(TextRecord(body + '\n\n', markdown=True, body_tokens=estimate_tokens(body)))
     if "native_search" in message:
         from .native_search import native_records
         records.extend(native_records(message["native_search"], safe, group))
@@ -152,6 +154,9 @@ class Transcript:
     current_round = None
     _task_base_seconds = None
     _task_started_at = None
+
+    def _assistant_text(self, text):
+        return self._safe(sanitize_inline_markup(self.redact(text)))
 
     def _command_status(self, manager, job_id):
         status = manager.display_status(job_id, preview=True)

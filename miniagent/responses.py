@@ -3,6 +3,7 @@
 import json
 
 from .messages import PHASES
+from .inline_markup import resolve_inline_citations, sanitize_for_replay, sanitize_inline_markup
 from .native_search import CITATION_TYPES, Trace, include_sources
 from .presentation import SEARCH_PROGRESS
 from .images import parts
@@ -93,7 +94,7 @@ def payload(config, messages, tools, stream, *, allow_grammar=True):
 
 def request_body(config, items, tools, stream, allow_grammar=True):
     grammar = grammar_tools(config) if allow_grammar else ()
-    items = list(replay_items(items, grammar))
+    items = [_sanitize_outbound_item(item) for item in replay_items(items, grammar)]
     result = {"model": config.model, "input": items, "stream": stream,
               "max_output_tokens": config.max_tokens, "instructions": PHASE_INSTRUCTION}
     result["reasoning"] = {"summary": "auto"}
@@ -103,6 +104,28 @@ def request_body(config, items, tools, stream, allow_grammar=True):
         result["tools"] = [response_tool(config, tool["function"], grammar) for tool in tools]
         include_sources(result, config.api_base)
     return result
+
+
+def _sanitize_outbound_item(item):
+    if not isinstance(item, dict) or item.get("type") != "message" or item.get("role") != "assistant":
+        return item
+    content = item.get("content")
+    if isinstance(content, str):
+        cleaned = sanitize_for_replay(content)
+        return item if cleaned == content else {**item, "content": cleaned}
+    if isinstance(content, list):
+        updated = [{**part, "text": sanitize_for_replay(part["text"])}
+                   if isinstance(part, dict) and part.get("type") == "output_text" and isinstance(part.get("text"), str)
+                   else part for part in content]
+        return item if updated == content else {**item, "content": updated}
+    return item
+
+
+def _part_text(part):
+    text = part["text"]
+    if part.get("type") == "output_text":
+        return resolve_inline_citations(text, part.get("annotations"))
+    return text
 
 
 def project_items(output, *, allow_legacy_custom=False):
@@ -147,7 +170,7 @@ def project_items(output, *, allow_legacy_custom=False):
                 not isinstance(part, dict) or part.get("type") != part_type or not isinstance(part.get("text"), str)
                 for part in parts):
             raise ValueError("Responses API returned an invalid content part")
-        value = "".join(part["text"] for part in parts)
+        value = "".join(_part_text(part) for part in parts)
         if kind == "reasoning":
             reasoning.append(value)
             items.append({"type": kind, "content": [{"type": part_type, "text": part["text"]} for part in parts]})
@@ -278,7 +301,8 @@ def _collect_message_sources(content, sources, by_url, texts):
         if not isinstance(part, dict):
             continue
         if part.get("type") == "output_text" and isinstance(part.get("text"), str):
-            texts.append(part["text"].strip())
+            resolved = resolve_inline_citations(part["text"], part.get("annotations"))
+            texts.append(sanitize_inline_markup(resolved).strip())
         for ref in part.get("annotations") or ():
             if isinstance(ref, dict) and ref.get("type") in CITATION_TYPES:
                 _add_source(ref.get("url"), ref.get("title"), sources, by_url)
