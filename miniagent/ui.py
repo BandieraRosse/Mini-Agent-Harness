@@ -19,6 +19,7 @@ from .presentation import ToolRecord, terminal_text, tool_fragments, preview_arg
 from .inline_markup import AssistantStreamFilter
 from .security import StreamRedactor
 from .reply import thought
+from .updates import UPDATE_STYLES
 
 HELP = help_text()
 STYLES = {
@@ -34,8 +35,8 @@ STYLES = {
     'input': 'bg:#34373d #e5e7eb', 'input.paste': 'bg:#34373d ansicyan', 'input.prompt': 'ansicyan bold',
     'pending.title': 'ansiyellow', 'pending': '#a1a8b3',
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
-    'compact': '#8da8cc bold', 'usage': 'ansibrightblack',
-    'stats': 'ansicyan',
+    'compact': '#8da8cc bold', 'usage': 'ansibrightblack', 'stats': 'ansicyan',
+    **UPDATE_STYLES,
     'completion-menu.completion': 'bg:#34373d #e5e7eb',
     'completion-menu.meta.completion': 'bg:#34373d #a1a8b3',
     'completion-menu.completion.current': 'bg:#9adcec #17212b bold noreverse',
@@ -58,10 +59,7 @@ class Terminal(Transcript):
         return self.browser or self.editor is not None
 
     detached = exit_requested = False
-    release = None
-    attachment = None
-    running_command = None
-    policy = sync_viewer = inbox = None
+    release = attachment = running_command = policy = sync_viewer = inbox = live_card = None
     draft = ""
 
     def __init__(self, redact, *, approval='trust', plain=False, attachment=None):

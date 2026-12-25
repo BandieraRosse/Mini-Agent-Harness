@@ -2,6 +2,7 @@
 
 import io
 import ssl
+import threading
 import unittest
 from unittest.mock import MagicMock, call, patch
 from urllib.error import HTTPError, URLError
@@ -82,3 +83,35 @@ class DownloadTests(unittest.TestCase):
                 install.download(URL, 10, timeout=0.05, quiet=True, direct=True)
         receive.assert_called_once()
         self.assertEqual(log.getvalue(), "")
+
+    def test_progress_callback_reports_stages_and_suppresses_stderr(self):
+        events = []
+        replies = [URLError(ConnectionResetError("drop")), response(b"ab", b"cde", length="5")]
+        with patch.object(install, "urlopen", side_effect=replies), \
+                patch.object(install.time, "sleep"), \
+                patch("sys.stderr", new_callable=io.StringIO) as log:
+            data = install.download(URL, 5, expected=5, on_progress=events.append)
+        self.assertEqual(data, b"abcde")
+        self.assertEqual(log.getvalue(), "")
+        stages = [event["stage"] for event in events]
+        self.assertIn("connecting", stages)
+        self.assertIn("retrying", stages)
+        self.assertEqual(stages[-1], "downloaded")
+        self.assertEqual(events[-1]["downloaded"], 5)
+        self.assertEqual(events[-1]["total"], 5)
+
+    def test_cancel_event_stops_blocked_transfer_and_retry_wait(self):
+        cancel = threading.Event()
+        transfer = install._Transfer()
+        transfer.state = (0, 2, 10)
+        cancel.set()
+        with patch.object(transfer.done, "wait", return_value=False):
+            with self.assertRaises(KeyboardInterrupt):
+                transfer.wait(120, False, on_progress=lambda _: None, cancel_event=cancel)
+        self.assertTrue(transfer.done.is_set())
+
+        cancel_retry = threading.Event()
+        cancel_retry.set()
+        with patch.object(install, "urlopen", side_effect=[URLError(ConnectionResetError("drop"))]):
+            with self.assertRaises(KeyboardInterrupt):
+                install.download(URL, 5, on_progress=lambda _: None, cancel_event=cancel_retry)

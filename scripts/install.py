@@ -212,36 +212,69 @@ class _Transfer:
         finally:
             self.done.set()
 
-    def wait(self, deadline, quiet):
+    def wait(self, deadline, quiet, on_progress=None, cancel_event=None):
         start = time.monotonic()
         samples = deque([(start, 0)])
-        tty = not quiet and sys.stderr.isatty()
+        verbose = not quiet and on_progress is None
+        tty = verbose and sys.stderr.isatty()
+        interval = 0.1 if (on_progress is not None or cancel_event is not None) else 0.2
         warned = False
         try:
-            while not self.done.wait(min(0.2, max(0, deadline - time.monotonic()))):
+            while not self.done.wait(min(interval, max(0, deadline - time.monotonic()))):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise KeyboardInterrupt()
                 now = time.monotonic()
                 last, count, total = self.state
                 idle = now - last
                 if now >= deadline or idle >= (10 if total is None else 15):
                     raise TimeoutError()
-                if quiet:
+                if quiet and on_progress is None:
+                    continue
+                if tty or on_progress is not None:
+                    samples.append((now, count))
+                    while len(samples) > 1 and samples[1][0] <= now - 2:
+                        samples.popleft()
+                    speed = (count - samples[0][1]) / max(0.001, now - samples[0][0])
+                if on_progress is not None:
+                    eta = math.ceil((total - count) / speed) if total and speed > 0 and count < total else None
+                    on_progress({
+                        "stage": "connecting" if total is None else "downloading",
+                        "downloaded": count,
+                        "total": total or 0,
+                        "speed": speed,
+                        "elapsed": now - start,
+                        "idle": idle,
+                        "stalled": idle >= 3,
+                        "eta": eta,
+                    })
                     continue
                 if idle >= 3 and not warned and not tty:
                     print("Waiting for server (no data for 3s)...", file=sys.stderr, flush=True)
                 warned = idle >= 3
                 if tty:
-                    samples.append((now, count))
-                    while len(samples) > 1 and samples[1][0] <= now - 2:
-                        samples.popleft()
-                    speed = (count - samples[0][1]) / max(0.001, now - samples[0][0])
                     width = max(1, shutil.get_terminal_size().columns - 1)
                     line = _progress(count, total, speed, now - start, width)
                     if warned:
                         line = f"No data for {int(idle)}s  " + line
                     print("\r" + line[:width].ljust(width), end="", file=sys.stderr, flush=True)
+            if cancel_event is not None and cancel_event.is_set():
+                raise KeyboardInterrupt()
             if self.error is not None:
                 raise self.error
-            return bytes(self.data)
+            data = bytes(self.data)
+            if on_progress is not None:
+                elapsed = max(0.001, time.monotonic() - start)
+                on_progress({
+                    "stage": "downloaded",
+                    "downloaded": len(data),
+                    "total": self.state[2] or len(data),
+                    "speed": len(data) / elapsed,
+                    "elapsed": elapsed,
+                    "idle": 0.0,
+                    "stalled": False,
+                    "eta": 0,
+                })
+            return data
         except (OSError, HTTPException) as error:
             message, retry = _network_error(error, self.state[2] is None)
             raise (ConnectionError if retry else OSError)(message) from None
@@ -251,30 +284,79 @@ class _Transfer:
                 print(file=sys.stderr)
 
 
-def download(url, limit, *, timeout=120, direct=False, expected=None, quiet=False):
+def _wait_retry(delay, attempt, error, host, route, on_progress, cancel_event):
+    if on_progress is None and cancel_event is None:
+        time.sleep(delay)
+        return
+    until = time.monotonic() + delay
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            raise KeyboardInterrupt()
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            return
+        if on_progress is not None:
+            on_progress({
+                "stage": "retrying",
+                "error": str(error),
+                "attempt": attempt + 1,
+                "max_attempts": 2,
+                "retry_in": remaining,
+                "host": host,
+                "route": route,
+            })
+        step = min(0.1, remaining)
+        if cancel_event is not None:
+            if cancel_event.wait(step):
+                raise KeyboardInterrupt()
+        else:
+            time.sleep(step)
+
+
+def download(url, limit, *, timeout=120, direct=False, expected=None, quiet=False,
+             on_progress=None, cancel_event=None):
     deadline = time.monotonic() + timeout
     host = urlsplit(url).netloc.rsplit("@", 1)[-1]
     route = "direct" if direct else "system proxy settings"
+    verbose = not quiet and on_progress is None
     for attempt, delay in enumerate((1, 3, 0)):
+        if cancel_event is not None and cancel_event.is_set():
+            raise KeyboardInterrupt()
         start = time.monotonic()
         if start >= deadline:
             raise TimeoutError(f"Download timed out after {timeout}s")
-        if not quiet:
+        if verbose:
             print(f"Connecting to {host} ({route})...", file=sys.stderr, flush=True)
+        elif on_progress is not None:
+            on_progress({
+                "stage": "connecting",
+                "host": host,
+                "route": route,
+                "attempt": attempt + 1,
+                "max_attempts": 3,
+                "downloaded": 0,
+                "total": expected or 0,
+                "speed": 0.0,
+                "elapsed": 0.0,
+                "idle": 0.0,
+                "stalled": False,
+                "eta": None,
+            })
         try:
             transfer = _Transfer()
             threading.Thread(target=transfer.receive, args=(url, limit, direct, expected), daemon=True).start()
-            data = transfer.wait(deadline, quiet)
+            data = transfer.wait(deadline, quiet, on_progress=on_progress, cancel_event=cancel_event)
         except ConnectionError as error:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Download timed out after {timeout}s") from None
             if quiet or not delay or time.monotonic() + delay >= deadline:
                 raise OSError(f"{error}. Check network, proxy and server.") from None
-            print(f"{error}. Retrying in {delay}s ({attempt + 1}/2)...", file=sys.stderr, flush=True)
-            time.sleep(delay)
+            if verbose:
+                print(f"{error}. Retrying in {delay}s ({attempt + 1}/2)...", file=sys.stderr, flush=True)
+            _wait_retry(delay, attempt, error, host, route, on_progress, cancel_event)
             continue
         elapsed = max(0.001, time.monotonic() - start)
-        if not quiet:
+        if verbose:
             print(f"Downloaded {_size(len(data))} in {elapsed:.2f}s ({_size(len(data)/elapsed)}/s)",
                   file=sys.stderr, flush=True)
         return data
@@ -299,12 +381,14 @@ def release_manifest(content):
     return data
 
 
-def unpack(archive, destination, version):
+def unpack(archive, destination, version, *, cancel_event=None):
     """Extract regular files only, with one known top-level directory."""
     top = f"miniagent-{version}"
     total, seen = 0, set()
     with tarfile.open(archive, "r:gz") as handle:
         for member in handle:
+            if cancel_event is not None and cancel_event.is_set():
+                raise KeyboardInterrupt()
             path = PurePosixPath(member.name)
             if (not path.parts or path.parts[0] != top or path.is_absolute()
                     or ".." in path.parts or "\\" in member.name or ":" in member.name
@@ -352,8 +436,18 @@ def _precompile(release):
         pass
 
 
-def install(url, prefix, bin_dir, *, expected=None, direct=False):
+def install(url, prefix, bin_dir, *, expected=None, direct=False, on_progress=None, cancel_event=None):
+    def report(stage, **fields):
+        if on_progress is not None:
+            on_progress({"stage": stage, **fields})
+
+    def check_cancelled():
+        if cancel_event is not None and cancel_event.is_set():
+            raise KeyboardInterrupt()
+
     url = base_url(url)
+    host = urlsplit(url).netloc.rsplit("@", 1)[-1]
+    route = "direct" if direct else "system proxy settings"
     prefix, bin_dir = Path(prefix).expanduser().resolve(), Path(bin_dir).expanduser().resolve()
     launcher = bin_dir / ("miniagent.cmd" if WINDOWS else "miniagent")
     if launcher.exists() or launcher.is_symlink():
@@ -362,7 +456,19 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False):
         if LAUNCHER_MARKER not in launcher.read_text(encoding="utf-8"):
             raise ValueError(f"Existing command is not managed by MiniAgent: {launcher}")
 
-    manifest = release_manifest(download(url + '/manifest.json', 16_384, direct=direct))
+    check_cancelled()
+    report("manifest", host=host, route=route)
+    manifest_progress = (lambda event: report(
+        "retrying" if event.get("stage") == "retrying" else "manifest",
+        host=host, route=route,
+        **{k: v for k, v in event.items() if k not in {"stage", "downloaded", "total", "speed", "eta", "host", "route"}},
+    )) if on_progress is not None else None
+    manifest_options = {}
+    if manifest_progress is not None:
+        manifest_options["on_progress"] = manifest_progress
+    if cancel_event is not None:
+        manifest_options["cancel_event"] = cancel_event
+    manifest = release_manifest(download(url + '/manifest.json', 16_384, direct=direct, **manifest_options))
     if expected is not None and manifest != expected:
         raise ValueError('Release changed after confirmation. Restart to check again.')
     releases = prefix / "releases"
@@ -370,13 +476,30 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False):
         raise ValueError("Release storage must not be a symbolic link")
     releases.resolve().relative_to(prefix)
     release = releases / (manifest["version"] + "-" + manifest["sha256"][:16])
-    if not existing_release(release, manifest["sha256"]):
-        print(f"Downloading {manifest['filename']}...", file=sys.stderr, flush=True)
+    reused = existing_release(release, manifest["sha256"])
+    downloaded = 0
+    if not reused:
+        if on_progress is None:
+            print(f"Downloading {manifest['filename']}...", file=sys.stderr, flush=True)
+        else:
+            report("connecting", filename=manifest["filename"], total=manifest["size"],
+                   sha256=manifest["sha256"], host=host, route=route)
+        archive_options = {}
+        if on_progress is not None:
+            archive_options["on_progress"] = on_progress
+        if cancel_event is not None:
+            archive_options["cancel_event"] = cancel_event
         archive = download(url + '/' + manifest['filename'], manifest['size'],
-                           direct=direct, expected=manifest['size'])
+                           direct=direct, expected=manifest['size'], **archive_options)
+        downloaded = len(archive)
+        report("verifying", downloaded=downloaded, total=manifest["size"],
+               sha256=manifest["sha256"], filename=manifest["filename"])
         if len(archive) != manifest["size"] or hashlib.sha256(archive).hexdigest() != manifest["sha256"]:
             raise ValueError("Release checksum/size mismatch; existing installation was kept")
-        print("SHA-256 verified. Installing...", file=sys.stderr, flush=True)
+        if on_progress is None:
+            print("SHA-256 verified. Installing...", file=sys.stderr, flush=True)
+        report("extracting", downloaded=downloaded, total=manifest["size"],
+               sha256=manifest["sha256"], verified=True)
         releases.mkdir(parents=True, exist_ok=True)
         # Staging and cleanup stay within the explicit installation directory.
         with tempfile.TemporaryDirectory(prefix=".install-", dir=prefix) as temporary:
@@ -384,11 +507,17 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False):
             staging.relative_to(prefix)
             bundle = staging / "release.tar.gz"
             bundle.write_bytes(archive)
-            extracted = unpack(bundle, staging, manifest["version"])
+            extracted = unpack(bundle, staging, manifest["version"], cancel_event=cancel_event)
             if not existing_release(release, manifest["sha256"]):
+                check_cancelled()
                 (extracted / ".release-sha256").write_text(manifest["sha256"], encoding="ascii")
                 extracted.rename(release)
+                report("precompiling", downloaded=downloaded, total=manifest["size"],
+                       sha256=manifest["sha256"], verified=True)
                 _precompile(release)
+    check_cancelled()
+    report("installing", reused=reused, version=manifest["version"],
+           downloaded=downloaded, total=manifest["size"], sha256=manifest["sha256"], verified=True)
     (release / '.launcher-directory').write_text(str(bin_dir), encoding='utf-8')
     bin_dir.mkdir(parents=True, exist_ok=True)
     text = launcher_text(release)
@@ -400,6 +529,8 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False):
         os.replace(name, launcher)
     finally:
         Path(name).unlink(missing_ok=True)
+    report("done", reused=reused, version=manifest["version"],
+           downloaded=downloaded, total=manifest["size"], sha256=manifest["sha256"], verified=True)
     return manifest, launcher
 
 

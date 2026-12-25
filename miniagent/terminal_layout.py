@@ -20,13 +20,31 @@ from .activity import byte_count
 
 
 def root_layout(terminal, body, composer_pane, menu_pane, footer, get_columns):
+    has_card = Condition(lambda: getattr(terminal, 'live_card', None) is not None)
+
+    def card_fragments():
+        card = getattr(terminal, 'live_card', None)
+        if card is None:
+            return []
+        try:
+            size = get_app().output.get_size()
+            columns, rows = size.columns, size.rows
+        except Exception:
+            columns, rows = get_columns(), 24
+        return card.fragments(columns, rows)
+
+    card_pane = ConditionalContainer(
+        Window(FormattedTextControl(card_fragments), dont_extend_height=True, wrap_lines=False),
+        filter=has_card,
+    )
     return FloatContainer(HSplit([
         ConditionalContainer(Window(FormattedTextControl(f'MiniAgent {__version__}'),
                                     height=1, style='class:heading'),
                              filter=Condition(lambda: terminal._header is not None and terminal.show_welcome())),
         body,
         menu_pane,
-        *composer_pane,
+        card_pane,
+        ConditionalContainer(HSplit(list(composer_pane)), filter=~has_card),
         ConditionalContainer(Window(FormattedTextControl(lambda: terminal.session_status(get_columns())),
                                     height=1, style='class:pending'),
                              filter=Condition(lambda: terminal._header is not None)),

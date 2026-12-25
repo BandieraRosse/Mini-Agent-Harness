@@ -638,7 +638,7 @@ def build_app(terminal, styles):
         terminal.refresh_jobs()
         if terminal.inbox:
             terminal.inbox.preview()
-        counting = terminal._pending_queue.remaining() > 0
+        counting = terminal._pending_queue.remaining() > 0 or terminal.live_card is not None
         label = (activity_label(terminal), terminal.sudo.label if terminal.sudo else '')
         if counting or countdown_active or label != last_label:
             app.invalidate()
@@ -658,7 +658,7 @@ def build_app(terminal, styles):
         hint = selection_footer(selected_text(), buffer, secret=secret(), pastes=pastes)
         if hint:
             return hint
-        if hint := menu_hint(task_menu.request() or terminal._request, choosing()):
+        if hint := menu_hint(task_menu.request() or terminal._request, choosing(), terminal.live_card):
             return hint
         if terminal._stopping:
             state = '正在停止…'

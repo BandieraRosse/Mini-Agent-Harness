@@ -260,7 +260,9 @@ class TaskMenu:
     def handle_key(self, buffer, ctrl_c):
         ui = self.terminal
         with ui._lock:
-            if self.active():
+            if ui.live_card is not None and ui._cancel:
+                ui._cancel()
+            elif self.active():
                 self.pending = None
             elif ctrl_c and buffer.text:
                 buffer.reset()
@@ -292,7 +294,9 @@ class TaskMenu:
             ui._changed()
 
 
-def menu_hint(request, choosing):
+def menu_hint(request, choosing, live_card=None):
+    if live_card is not None:
+        return live_card.footer()
     if request and 'panel' in request:
         return ' ↑↓ 滚动 · PgUp/PgDn 翻页 · Home/End 首尾 · Enter / Esc 关闭'
     if request and request.get("picker"):
