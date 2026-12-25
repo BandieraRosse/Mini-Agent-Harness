@@ -30,11 +30,11 @@ TASKS = (
     "Search for page_size and retry_limit together, then read both matching files. "
     "Report both current values as key=value. Do not edit or run commands.",
     "Run the literal command verify once to diagnose. Fix page_size to 50 and retry_limit to 3 "
-    "using replace_text, preserving file formatting. Run verify again. Reply with PASSED on success.",
+    "using edit_file, preserving file formatting. Run verify again. Reply with PASSED on success.",
 )
 
 
-RECOVERY = ("Both files were reset to zero. Attempt replace_text on pages.txt with old_text='page_size=999' and new_text='page_size=50' "
+RECOVERY = ("Both files were reset to zero. Attempt edit_file on pages.txt replacing 'page_size=999' with 'page_size=50' "
             "once to exercise stale context. After the expected failure read pages.txt and limits.txt, "
             "replace both assignments with page_size=50 and retry_limit=3 respectively. "
             "Run verify once, poll until complete, and report PASSED on success.")
@@ -101,7 +101,7 @@ def check_task(root, messages, index):
                   "files": all(values[k] == v.encode() for k, v in EXPECTED.items()),
                   "success_reply": bool(re.search(r"\bPASSED\b", reply, re.I))}
         if index == 2:
-            checks.update(recovery=bool(calls and calls[0] == "replace_text" and results
+            checks.update(recovery=bool(calls and calls[0] == "edit_file" and results
                                         and results[0].get("error_code") == "EDIT_CONFLICT"),
                           reread={r.get("path") for r in results if "content" in r} == set(INITIAL),
                           background=any(r.get("complete") is False for r in results))

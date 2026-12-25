@@ -1,6 +1,6 @@
 """Peer discovery and asynchronous delivery in the current workspace."""
 from ..collaboration import Collaboration, peers
-from ..mailbox import Inbox, send
+from ..mailbox import Inbox, pending, send
 
 
 class SessionChannel(Inbox):
@@ -34,11 +34,27 @@ class SessionChannel(Inbox):
 
 class MessagingTools:
     collaboration = None
+    _collaboration_exposed = False
 
     def messaging_allowed(self, name):
         session = self.session
         return bool(session and session.enabled and session.workspace == self.workspace and
                     (name == "list_sessions" or not session.viewer and self.permission_mode() != "read-only"))
+
+    def messaging_exposed(self):
+        if self._collaboration_exposed:
+            return True
+        profile_tools = (self.profile or {}).get("tools")
+        if profile_tools is not None and any(name in profile_tools for name in ("list_sessions", "send_message")):
+            self._collaboration_exposed = True
+            return True
+        session = self.session
+        if not session or not session.enabled or session.workspace != self.workspace:
+            return False
+        if any(peers(session)) or any(pending(session)) or any("peer_id" in msg for msg in session.messages):
+            self._collaboration_exposed = True
+            return True
+        return False
 
     def _list_sessions(self):
         rows = [{"id": p["id"], "title": p["title"], "status": "running",

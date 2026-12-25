@@ -51,7 +51,7 @@ class CollaborationTests(StorageCase):
         agent = self.agent(replies())
         self.assertTrue(agent.run("start"))
         first, second, last = agent.client.requests
-        self.assertNotIn("/exit", str(first))
+        self.assertNotIn("/exit", str(first["messages"]))
         self.assertEqual([r["role"] for r in second["messages"][-4:]], ["assistant", "tool", "tool", "user"])
         self.assertIn("/exit", second["messages"][-1]["content"])
         self.assertIn("check again", last["messages"][-1]["content"])
@@ -125,12 +125,12 @@ s.close()
         activity = remote.collaboration = Collaboration(self.a, self.ui)
         activity.publish()
         self.assertEqual(self.tools.execute("list_sessions", {})["sessions"][0]["id"], self.a.data["id"])
-        self.assertTrue(remote.execute("create_file", {"path": "a.py", "content": "a = 1\n"})["ok"])
+        self.assertTrue(remote.execute("write_file", {"path": "a.py", "content": "a = 1\n"})["ok"])
 
         def replies():
             yield completion(None, [call("d", "{}", "list_directory")])
             yield completion(None, [call("r", '{"path":"a.py"}', "read_file")])
-            self.assertTrue(remote.execute("replace_text", {"path": "a.py", "old_text": "1", "new_text": "2"})["ok"])
+            self.assertTrue(remote.execute("edit_file", {"path": "a.py", "edits": [{"old_text": "1", "new_text": "2"}]})["ok"])
             yield completion(None, [call("d2", "{}", "list_directory")])
             yield completion()
 
@@ -148,10 +148,10 @@ s.close()
     def test_overlap_and_conflict_evidence(self):
         one, two = Collaboration(self.a, self.ui), Collaboration(self.b, self.ui)
         change = Mock(path="test.py", status="applied")
-        one.observe("apply_patch", {}, [change])
-        two.observe("replace_text", {}, [change])
+        one.observe("edit_file", {}, [change])
+        two.observe("edit_file", {}, [change])
         result = {"error_code": "EDIT_CONFLICT"}
-        two.observe("replace_text", result, [Mock(path="test.py", status="unconfirmed")])
+        two.observe("edit_file", result, [Mock(path="test.py", status="unconfirmed")])
         self.assertEqual(result["recent_editors"], [self.a.data["id"]])
         messages = []
         two.inject(messages, lambda _: True)
@@ -164,15 +164,16 @@ s.close()
         remote.bind_session(self.a)
         remote.collaboration = Collaboration(self.a, self.ui)
         self.tools.collaboration = Collaboration(self.b, self.ui)
-        remote.execute("create_file", {"path": "shared", "content": "before"})
-        edit = {"path": "shared", "old_text": "before", "new_text": "mine"}
-        self.tools.approve = lambda *args: remote.execute("replace_text", dict(edit, new_text="peer"))["ok"]
+        remote.execute("write_file", {"path": "shared", "content": "before"})
+        edit = {"path": "shared", "edits": [{"old_text": "before", "new_text": "mine"}]}
+        peer_edit = {"path": "shared", "edits": [{"old_text": "before", "new_text": "peer"}]}
+        self.tools.approve = lambda *args: remote.execute("edit_file", peer_edit)["ok"]
         for _ in range(2):  # File changed during approval; stale old_text on second attempt.
-            failure = self.tools.execute("replace_text", edit)
+            failure = self.tools.execute("edit_file", edit)
             self.assertEqual(failure["error_code"], "EDIT_CONFLICT")
             self.assertEqual(failure["recent_editors"], [self.a.data["id"]])
         self.tools.approve = lambda *args: False
-        self.tools.execute("replace_text", dict(edit, old_text="peer"))
+        self.tools.execute("edit_file", {"path": "shared", "edits": [{"old_text": "peer", "new_text": "mine"}]})
         self.assertFalse(self.tools.collaboration.edits)
         self.assertEqual((self.root / "shared").read_bytes(), b"peer")
 
@@ -203,7 +204,7 @@ s.close()
         self.b.viewer = False
         self.assertTrue(agent.inbox.drain())
         activity = Collaboration(self.a, self.ui)
-        activity.observe("create_file", {}, [Mock(path="file", status="applied")])
+        activity.observe("write_file", {}, [Mock(path="file", status="applied")])
         receiver = Collaboration(self.b, self.ui)
         messages = []
         receiver.inject(messages, lambda _: False)

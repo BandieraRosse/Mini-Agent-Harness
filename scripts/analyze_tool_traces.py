@@ -4,7 +4,7 @@ from collections import Counter
 import json
 from pathlib import Path
 
-EDITS = {"apply_patch", "repair_patch", "replace_text", "create_file"}
+EDITS = {"write_file", "edit_file", "apply_patch", "repair_patch", "replace_text", "create_file"}
 PROTOCOL = {"INVALID_ARGUMENT", "PATCH_ID_INVALID", "PATCH_NOT_PENDING", "PATCH_EXPIRED"}
 
 
@@ -61,7 +61,7 @@ def count_session(data, counts):
         counts["repeated_failures"] += int(previous == error)
         counts["protocol_errors"] += int(error in PROTOCOL)
         counts["syntax_errors"] += int(error == "PATCH_SYNTAX_ERROR")
-        counts["mismatches"] += int(error == "PATCH_CONTEXT_MISMATCH")
+        counts["mismatches"] += int(error in {"EDIT_CONFLICT", "PATCH_CONTEXT_MISMATCH"})
         counts["partial_writes"] += int(error == "PARTIAL_WRITE")
         previous = error
     for key in ("prompt", "completion"):

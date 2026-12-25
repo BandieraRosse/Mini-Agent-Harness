@@ -1,6 +1,5 @@
 """Request-local protocol compatibility. Only explicit HTTP rejections can retry."""
 import hashlib
-import os
 from dataclasses import replace
 
 from .config import DEEPSEEK_OFFICIAL_BASES, PROVIDERS
@@ -13,11 +12,8 @@ VERIFIED_GRAMMAR = {("openai", PROVIDERS["openai"][0], "gpt-6.3-astra")}
 
 
 def grammar_tools(config):
-    if not config.uses_responses or config.grammar_mode == "off":
+    if not config.uses_responses or config.grammar_mode == "off" or not CUSTOM_TOOLS:
         return frozenset()
-    legacy = os.getenv("MINIAGENT_PATCH_GRAMMAR_BASE")
-    if legacy is not None and config.grammar_mode == "auto":
-        return {"apply_patch"} if legacy == config.api_base else frozenset()
     if config.grammar_mode == "on" or (config.provider, config.api_base, config.model) in VERIFIED_GRAMMAR:
         return CUSTOM_TOOLS.keys()
     return frozenset()

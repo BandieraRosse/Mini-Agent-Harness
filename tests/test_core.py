@@ -106,7 +106,7 @@ class AgentTests(StorageCase):
         full = instruction("instructions")
         self.assertLessEqual(estimate_tokens(full), 2000)
         fixed = [{"role": "system", "content": full + "\n\nWorkspace: example"}]
-        cases = {"Planning": "update_plan", "Skills": "read_skill", "Editing": "replace_text",
+        cases = {"Planning": "update_plan", "Skills": "read_skill", "Editing": "edit_file",
                  "Background tasks": "run_command", "Web sources": "web_fetch"}
         for title, name in cases.items():
             with self.subTest(name=name):
@@ -427,7 +427,7 @@ class AgentTests(StorageCase):
         self.tools = ToolRegistry(self.workspace, manager, lambda *args: False, lambda text: text)
         agent = self.agent(completion(None, [
             call("search", json.dumps({"query": "needle", "files_only": True}), "search_text"),
-            call("denied", json.dumps({"path": "new.py", "content": "new"}), "create_file"),
+            call("denied", json.dumps({"path": "new.py", "content": "new"}), "write_file"),
             call("command", json.dumps({"command": "echo finished", "yield_time_ms": 5000, "max_output_bytes": 256}), "run_command"),
         ]), completion("done"))
         self.assertTrue(agent.run("inspect and verify"))

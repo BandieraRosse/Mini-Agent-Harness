@@ -21,7 +21,7 @@ def execute_tool_call(tools, call):
     except (ValueError, TypeError) as error:
         result = tool_failure("INVALID_ARGUMENT", str(error))
         name = function.get("name")
-        return edit_result(name, result, False) if isinstance(name, str) and name in EDIT_TOOLS else result
+        return edit_result(name, result) if isinstance(name, str) and name in EDIT_TOOLS else result
 
 
 def observation(call_id, result, elapsed, start_offset, parallel):

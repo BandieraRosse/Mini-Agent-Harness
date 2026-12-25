@@ -12,9 +12,10 @@ _OPTIONAL_SECTIONS = {
     "Session collaboration": {"send_message", "list_sessions"},
     "Planning": {"update_plan"},
     "Skills": {"read_skill"},
-    "Editing": {"apply_patch", "repair_patch", "replace_text", "create_file"},
+    "Editing": {"write_file", "edit_file"},
     "Background tasks": {"run_command"},
     "Web sources": {"web_search", "web_fetch"},
+    "Context and recovery": {"read_history", "read_tool_result"},
 }
 
 

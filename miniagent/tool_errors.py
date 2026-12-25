@@ -2,9 +2,6 @@
 
 
 NEXT_ACTIONS = {
-    "PATCH_EMPTY_FILE": "Check the path. For an intended empty file use replace_text with initialize_empty=true and empty old_text; otherwise report the blocker.",
-    "PATCH_REREAD_REQUIRED": "Repeated mismatch. Reread the affected region and rebuild the full patch.",
-    "PATCH_RETRY_LIMIT": "Stop this patch chain. Report the repeated mismatch and ask to confirm the target or intended change.",
     "WEB_DENIED": "Respect web restrictions. Do not bypass them with another tool.",
     "WEB_ERROR": "Check the source, service status or search configuration.",
     "PERMISSION_DENIED": "Respect read-only mode; ask the user to change permissions if the task requires writes or commands.",
@@ -18,11 +15,6 @@ NEXT_ACTIONS = {
     "FILE_EXISTS": "Read the existing file before deciding how to edit it.",
     "UNSUPPORTED_FILE": "Select a supported UTF-8 text file.",
     "EDIT_CONFLICT": "Read the affected file again before preparing a new edit.",
-    "PATCH_NOT_PENDING": "No live repair. Send the full intended patch without an ID, never a partial replacement.",
-    "PATCH_ID_INVALID": "Rebuild the full patch without a repair ID.",
-    "PATCH_EXPIRED": "Check the affected files and rebuild the full patch.",
-    "PATCH_CONTEXT_MISMATCH": "Inspect failed hunks, read missing context as needed and rebuild the full patch.",
-    "PATCH_SYNTAX_ERROR": "Fix the indicated patch line and resubmit the complete patch.",
     "APPROVAL_DENIED": "Respect the denial; do not retry through another tool.",
     "APPROVAL_FAILED": "Resolve the approval failure before requesting the action again.",
     "COMMAND_DENIED": "Respect the command restriction; do not bypass it.",

@@ -15,10 +15,8 @@ from miniagent.tools.dispatch import execute_tool_call
 from tests.storage_case import StorageCase
 
 
-def update(*paths):
-    return "*** Begin Patch\n" + "".join(
-        f"*** Update File: {path}\n@@\n-old\n+new\n" for path in paths
-    ) + "*** End Patch"
+def edit_args(path="ui.py", old="old", new="new"):
+    return {"path": path, "edits": [{"old_text": old, "new_text": new}]}
 
 
 class ToolProtocol(StorageCase):
@@ -34,7 +32,7 @@ class ToolProtocol(StorageCase):
         target = self.root / "ui.py"
         target.write_bytes(b"old\n")
         client = ChatClient(Config(api_mode="chat"), "test")
-        function = dict(name="apply_patch", arguments=json.dumps(dict(patch=update("ui.py"), patch_id=None)))
+        function = dict(name="edit_file", arguments=json.dumps(edit_args("ui.py")))
         call = dict(id="edit", type="function", function=function)
         message = dict(role="assistant", content=None, tool_calls=[call])
         reply = dict(choices=[dict(index=0, finish_reason="tool_calls", message=message)])
@@ -52,29 +50,33 @@ class ToolProtocol(StorageCase):
         target = self.root / "ui.py"
         prefix = "unchanged\n" * 50000
         target.write_bytes((prefix + "".join(f"old{i}\n" for i in range(60))).encode())
-        body = "".join(f"@@\n-old{i}\n+new{i}\n" for i in range(60))
-        text = f"*** Begin Patch\n*** Update File: ui.py\n{body}*** End Patch"
-        self.assertTrue(self.tools.execute("apply_patch", {"patch": text})["ok"])
+        edits = [{"old_text": f"old{i}\n", "new_text": f"new{i}\n"} for i in range(60)]
+        self.assertTrue(self.tools.execute("edit_file", {"path": "ui.py", "edits": edits})["ok"])
         self.assertEqual(target.read_bytes(), (prefix + "".join(f"new{i}\n" for i in range(60))).encode())
 
-    def test_optional_id(self):
+    def test_edit_file_normalization_preserves_caller_dict(self):
         target = self.root / "ui.py"
-        for extra in ({}, {"patch_id": ""}, {"patch_id": " \t"}, {"patch_id": None}):
-            with self.subTest(extra=extra):
+        for args in (
+            {"path": "ui.py", "old_text": "old", "new_text": "new"},
+            {"path": "ui.py", "edits": json.dumps([{"old_text": "old", "new_text": "new"}])},
+        ):
+            with self.subTest(args=args):
                 target.write_bytes(b"old\n")
-                args = dict(patch=update("ui.py"), **extra)
-                original = args.copy()
-                self.assertTrue(self.tools.execute("apply_patch", args)["ok"])
+                original = deepcopy(args)
+                self.assertTrue(self.tools.execute("edit_file", args)["ok"])
                 self.assertEqual(args, original)
                 self.assertEqual(target.read_bytes(), b"new\n")
-        target.write_bytes(b"old\n")
-        self.assertTrue(self.tools._apply_patch(update("ui.py"), " ")["ok"])
 
     def test_invalid_arguments_and_defaults(self):
         target = self.root / "ui.py"
         target.write_bytes(b"old\n")
-        for extra in ({"unknown": None}, {"patch": None}, {"patch_id": False}, {"patch_id": " bad "}):
-            self.assertFalse(self.tools.execute("apply_patch", {**dict(patch=update("ui.py")), **extra})["ok"])
+        for bad in (
+            {"path": "ui.py", "edits": [{"old_text": "old", "new_text": "new"}], "unknown": None},
+            {"path": "ui.py", "edits": None},
+            {"path": "ui.py", "edits": "not json"},
+            {"path": "ui.py", "edits": []},
+        ):
+            self.assertFalse(self.tools.execute("edit_file", bad)["ok"])
         self.approve.assert_not_called()
         self.assertEqual(target.read_bytes(), b"old\n")
         default = self.tools.execute("list_directory", {})
@@ -83,7 +85,7 @@ class ToolProtocol(StorageCase):
         self.tools._run_command = Mock(return_value={"ok": True})
         self.tools.execute("run_command", dict(command="test", background=False, yield_time_ms=0, cwd=None))
         self.tools._run_command.assert_called_once_with(command="test", background=False, yield_time_ms=0)
-        self.assertTrue(self.tools.execute("replace_text", dict(path="ui.py", old_text="old", new_text=""))["ok"])
+        self.assertTrue(self.tools.execute("edit_file", dict(path="ui.py", edits=[dict(old_text="old", new_text="")]))["ok"])
         self.assertEqual(target.read_bytes(), b"\n")
 
     def test_optional_values_are_not_truthiness_filtered(self):
@@ -102,29 +104,24 @@ class ToolProtocol(StorageCase):
         self.assertEqual(tools, original)
         self.assertEqual(ChatClient(Config(api_mode="chat"), "test")._payload([], tools, False)["tools"], original)
 
-    def test_syntax_then_corrected_full_patch(self):
-        paths = ("ui.py", "build.sh", "Makefile")
-        for path in paths:
-            (self.root / path).write_bytes(b"old\n")
-        valid = update(*paths)
+    def test_conflict_then_corrected_edit_file_replay(self):
+        target = self.root / "ui.py"
+        target.write_bytes(b"old\n")
         history = []
-        for index, patch_text in enumerate((valid + " »", valid)):
-            args = json.dumps(dict(patch=patch_text, patch_id=""))
-            item = dict(type="function_call", call_id=f"call_{index}", name="apply_patch", arguments=args)
+        for index, old in enumerate(("missing", "old")):
+            args = json.dumps(edit_args("ui.py", old, "new"))
+            item = dict(type="function_call", call_id=f"call_{index}", name="edit_file", arguments=args)
             message = responses.completion(dict(status="completed", output=[item]))["choices"][0]["message"]
             result = execute_tool_call(self.tools, message["tool_calls"][0])
             history.extend([message, dict(role="tool", tool_call_id=item["call_id"], content=json.dumps(result))])
             replay = responses.payload(Config(), history, self.tools.schemas, False)["input"]
             self.assertEqual(replay[-2], item)
             self.assertEqual(replay[-1]["call_id"], item["call_id"])
-            self.assertEqual(json.loads(replay[-1]["output"]), result)
             if not index:
                 self.approve.assert_not_called()
-                self.assertEqual(result["error_code"], "PATCH_SYNTAX_ERROR")
-                self.assertEqual(result["patch_line"], len(valid.splitlines()))
-                self.assertEqual(result["offending_line"], "*** End Patch »")
-                self.assertEqual(result["expected"], "*** End Patch")
+                self.assertEqual(result["error_code"], "EDIT_CONFLICT")
+                self.assertEqual(result["edit_index"], 0)
+                self.assertEqual(json.loads(replay[-1]["output"]), result)
             self.assertEqual(result["ok"], bool(index))
-            for path in paths:
-                self.assertEqual((self.root / path).read_bytes(), b"new\n" if index else b"old\n")
+            self.assertEqual(target.read_bytes(), b"new\n" if index else b"old\n")
         self.approve.assert_called_once()

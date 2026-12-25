@@ -105,7 +105,7 @@ def request_body(config, items, tools, stream, allow_grammar=True):
     return result
 
 
-def project_items(output):
+def project_items(output, *, allow_legacy_custom=False):
     """Validate completed items and keep only fields supported in replay."""
     if not isinstance(output, list):
         raise ValueError("Responses API returned an invalid output array")
@@ -124,7 +124,7 @@ def project_items(output):
         if item.get("status") not in (None, "completed"):
             raise ValueError("Responses API returned an unfinished or invalid output item")
         if kind in ("function_call", "custom_tool_call"):
-            call, wire = project_call(item)
+            call, wire = project_call(item, allow_legacy_custom=allow_legacy_custom)
             calls.append(call)
             items.append(wire)
             continue
@@ -500,7 +500,10 @@ def stream(client, response, callbacks, progress, phase_fields):
 def _replay(message, content, phase):
     replay = message.get("responses_items")
     if replay and not message.get("completion_deferred") and not message.get("phase_missing"):
-        restored, canonical = project_items(replay)
+        try:
+            restored, canonical = project_items(replay, allow_legacy_custom=True)
+        except ValueError:
+            return None
         # Only replay items that match the session's validated outer message.
         if (restored.get("tool_calls") == message.get("tool_calls")
                 and restored.get("reasoning_content") == message.get("reasoning_content")

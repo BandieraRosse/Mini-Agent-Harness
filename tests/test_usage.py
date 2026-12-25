@@ -41,7 +41,7 @@ class UsageTests(unittest.TestCase):
         messages = [{'role': 'assistant', 'tool_calls': [call('a', 'create_file'), call('b', 'apply_patch'),
                      call('c', 'repair_patch')], 'responses_items': [
                          dict(type='custom_tool_call', call_id='a'), dict(type='function_call', call_id='b')]},
-                    result('a', ok=True), result('b', ok=False, error_code='PATCH_CONTEXT_MISMATCH'), result('c'),
+                    result('a', ok=True), result('b', ok=False, error_code='EDIT_CONFLICT'), result('c'),
                     {'role': 'assistant', 'tool_calls': [call('d', 'run_command', command=".venv/bin/python - <<'PY'"),
                      call('e', 'run_command', command='echo python -c private')]},
                     result('d', ok=True), result('e', ok=False, error_code='private')]
@@ -49,7 +49,7 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(rows['Grammar']['ok'], 1)
         self.assertEqual(rows['JSON']['failed'], 1)
         self.assertEqual(rows['协议未知']['unknown'], 1)
-        self.assertEqual(rows['errors'], {'PATCH_CONTEXT_MISMATCH': 1, '未知': 1})
+        self.assertEqual(rows['errors'], {'EDIT_CONFLICT': 1, '未知': 1})
         self.assertEqual(rows['total']['inline'], 1)
         self.assertEqual(rows['total']['tracked_calls'], 5)
         self.assertNotIn('private', '\n'.join(report(rows)))

@@ -5,7 +5,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import __version__, profiles
+from . import __version__, profiles, rag
 from .api import APIError, ChatClient
 from .config import DEFAULT_OUTPUT_TOKENS, PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
 from .config import API_MODES, EFFORTS, DISPLAYS, GRAMMAR_MODES, SEARCH_MODES
@@ -90,6 +90,7 @@ def parser(*, web=False):
         result.set_defaults(task=None, prompt=None)
     result.add_argument("--vision", choices=("auto", "on", "off"), default="auto", help="Media input (audio/video require on and compatible Chat API)")
     result.add_argument("--update-plan", action="store_true", help="Enable the update_plan tool for this run")
+    result.add_argument("--enable-rag", action="store_true", help="Enable optional RAG / workspace document library features")
     result.add_argument("--search", action=argparse.BooleanOptionalAction,
                         help="Override saved web access for this run (default auto, native or Bing)")
     result.add_argument("-C", "--workspace", type=Path, default=Path.cwd(), help="Work in this directory")
@@ -419,6 +420,7 @@ class Application:
         tools = ToolRegistry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
                              skills=self.skills)
         tools.update_plan_enabled = args.update_plan
+        tools.rag_enabled = rag.is_enabled(args.enable_rag)
         tools.search_enabled, tools.exa_key = args.search, self.exa_key
         tools.search_mode = self.config.search_mode
         tools.search_notice = ui.notice

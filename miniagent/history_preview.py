@@ -1,7 +1,7 @@
 """Compact, deterministic descriptions of calls and their visible results."""
 import json
 
-from .budget import COMMAND_TOOLS, EDIT_TOOLS, _command_observation
+from .budget import ALL_EDIT_TOOLS, COMMAND_TOOLS, _command_observation
 from .presentation import _diff_counts, _failure_lines
 
 
@@ -115,4 +115,4 @@ def _result_description(name, result):
         return ("… " if result.get("complete") is False else mark) + _command(_command_observation(result))
     if result.get("ok") is False:
         return mark + str(result.get("error") or result.get("error_code") or "失败")
-    return mark + str(_edit(result) if name in EDIT_TOOLS else _files(result))
+    return mark + str(_edit(result) if name in ALL_EDIT_TOOLS else _files(result))

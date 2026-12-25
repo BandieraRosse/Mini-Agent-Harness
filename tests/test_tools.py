@@ -10,7 +10,13 @@ import unittest
 from tests.storage_case import StorageCase
 from unittest import mock
 
-from miniagent.tools import MAX_FILE_BYTES, MAX_OUTPUT_CHARS, ToolRegistry
+from miniagent.tools import (
+    MAX_FILE_BYTES,
+    MAX_OUTPUT_CHARS,
+    READ_FILE_DEFAULT_LIMIT,
+    READ_FILE_MAX_OUTPUT_CHARS,
+    ToolRegistry,
+)
 
 
 class FakeProcesses:
@@ -28,16 +34,29 @@ class FakeProcesses:
 
 
 class ToolTests(StorageCase):
-    def test_context_patch_locates_unique_text_and_rejects_ambiguity(self):
-        target = self.write("a.txt", b"unrelated\r\nfirst\r\nold\r\nlast\r\n")
-        patch_text = "*** Begin Patch\n*** Update File: a.txt\n@@\n first\n-old\n+new\n last\n*** End Patch\n"
-        result = self.call("apply_patch", patch=patch_text)
+    def test_edit_file_multi_edits_matching_and_ambiguity(self):
+        target = self.write("a.txt", b"unrelated\r\nfirst  \r\nold\r\nlast\r\nfooter\r\n")
+        result = self.call("edit_file", path="a.txt", edits=[
+            {"old_text": "first\nold\nlast", "new_text": "first\nnew\nlast"},
+            {"old_text": "footer", "new_text": "bottom"},
+        ])
         self.assertTrue(result["ok"], result)
-        self.assertEqual(target.read_bytes(), b"unrelated\r\nfirst\r\nnew\r\nlast\r\n")
+        self.assertEqual(result["edits_applied"], 2)
+        self.assertEqual(target.read_bytes(), b"unrelated\r\nfirst\r\nnew\r\nlast\r\nbottom\r\n")
+        self.assertEqual(len(self.approvals), 1)
         self.write("a.txt", b"same\nsame\n")
-        ambiguous = "*** Begin Patch\n*** Update File: a.txt\n@@\n-same\n+changed\n*** End Patch\n"
-        self.assertEqual(self.call("apply_patch", patch=ambiguous)["error_code"], "PATCH_CONTEXT_MISMATCH")
+        ambiguous = self.call("edit_file", path="a.txt", edits=[{"old_text": "same", "new_text": "changed"}])
+        self.assertEqual(ambiguous["error_code"], "EDIT_CONFLICT")
+        self.assertEqual(ambiguous["candidate_lines"], [1, 2])
         self.assertEqual(target.read_bytes(), b"same\nsame\n")
+
+    def test_retired_edit_tools_return_unknown_tool(self):
+        self.write("a.txt", b"old\n")
+        for legacy in ("create_file", "replace_text", "apply_patch", "repair_patch"):
+            with self.subTest(tool=legacy):
+                result = self.call(legacy, path="a.txt")
+                self.assertEqual(result["error_code"], "UNKNOWN_TOOL")
+                self.assertFalse(result["ok"])
 
     def test_approval_time_external_edit_is_preserved(self):
         target = self.write("a.txt", b"old\n")
@@ -47,7 +66,7 @@ class ToolTests(StorageCase):
             return True
 
         self.registry.approve = approve
-        result = self.call("replace_text", path="a.txt", old_text="old", new_text="agent")
+        result = self.call("edit_file", path="a.txt", edits=[{"old_text": "old", "new_text": "agent"}])
         self.assertEqual(result["error_code"], "EDIT_CONFLICT")
         self.assertEqual(target.read_bytes(), b"user changed\n")
 
@@ -116,17 +135,29 @@ class ToolTests(StorageCase):
         self.assertFalse(second["truncated"])
 
     def test_long_line_can_be_fully_read_in_pages(self):
-        content = "a" * (MAX_OUTPUT_CHARS + 30)
+        content = "a" * (READ_FILE_MAX_OUTPUT_CHARS + 30)
         self.write("long.txt", content)
         first = self.call("read_file", path="long.txt")
         self.assertTrue(first["truncated"])
-        self.assertLessEqual(len(first["content"]), MAX_OUTPUT_CHARS)
+        self.assertLessEqual(len(first["content"]), READ_FILE_MAX_OUTPUT_CHARS)
         second = self.call("read_file", path="long.txt", offset=first["next_offset"], column=first["next_column"])
         self.assertFalse(second["truncated"])
         self.assertEqual(first["content"][3:] + second["content"][3:], content)
 
+    def test_read_file_default_window_is_600_lines_and_allows_2000(self):
+        self.write("many_lines.txt", "".join(f"line-{i}\n" for i in range(1, 701)))
+        first = self.call("read_file", path="many_lines.txt")
+        self.assertTrue(first["ok"])
+        self.assertTrue(first["truncated"])
+        self.assertEqual(len(first["content"].splitlines()), READ_FILE_DEFAULT_LIMIT)
+        self.assertEqual(first["next_offset"], READ_FILE_DEFAULT_LIMIT + 1)
+        full = self.call("read_file", path="many_lines.txt", limit=2000)
+        self.assertFalse(full["truncated"])
+        self.assertEqual(len(full["content"].splitlines()), 700)
+        self.assertEqual(self.call("read_file", path="many_lines.txt", limit=2001)["error_code"], "INVALID_ARGUMENT")
+
     def test_redaction_happens_before_page_and_search_excerpt_boundaries(self):
-        self.write("read.txt", "a" * (MAX_OUTPUT_CHARS - 6) + "SECRET")
+        self.write("read.txt", "a" * (READ_FILE_MAX_OUTPUT_CHARS - 6) + "SECRET")
         first = self.call("read_file", path="read.txt")
         second = self.call("read_file", path="read.txt", offset=first["next_offset"], column=first["next_column"])
         reconstructed = first["content"][3:] + second["content"][3:]
@@ -138,12 +169,13 @@ class ToolTests(StorageCase):
 
     def test_replace_requires_unique_match(self):
         path = self.write("sample.txt", "one one\n")
-        result = self.call("replace_text", path="sample.txt", old_text="one", new_text="two")
+        result = self.call("edit_file", path="sample.txt", edits=[{"old_text": "one", "new_text": "two"}])
         self.assertFalse(result["ok"])
-        self.assertIn("2 times", result["error"])
+        self.assertEqual(result["error_code"], "EDIT_CONFLICT")
+        self.assertIn("multiple", result["error"])
         self.assertEqual(path.read_text(), "one one\n")
         path.write_text("changed\n")
-        result = self.call("replace_text", path="sample.txt", old_text="changed", new_text="two")
+        result = self.call("edit_file", path="sample.txt", edits=[{"old_text": "changed", "new_text": "two"}])
         self.assertTrue(result["ok"], result)
         self.assertEqual(path.read_text(), "two\n")
         self.assertEqual(len(self.approvals), 1)
@@ -154,7 +186,7 @@ class ToolTests(StorageCase):
         if os.name != "nt":
             path.chmod(0o751)
         original_mode = stat.S_IMODE(path.stat().st_mode)
-        result = self.call("replace_text", path="sample.txt", old_text="old\n", new_text="new\nextra\n")
+        result = self.call("edit_file", path="sample.txt", edits=[{"old_text": "old\n", "new_text": "new\nextra\n"}])
         self.assertTrue(result["ok"], result)
         self.assertEqual(path.read_bytes(), b"keep\r\nnew\r\nextra\r\nlast\r\n")
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), original_mode)
@@ -163,37 +195,79 @@ class ToolTests(StorageCase):
 
     def test_overlapping_matches_are_ambiguous(self):
         path = self.write("overlap.txt", "aaa")
-        result = self.call("replace_text", path="overlap.txt", old_text="aa", new_text="b")
+        result = self.call("edit_file", path="overlap.txt", edits=[{"old_text": "aa", "new_text": "b"}])
         self.assertFalse(result["ok"])
         self.assertEqual(path.read_bytes(), b"aaa")
+
+    def test_edit_file_rejects_overlapping_or_nested_edits_atomically(self):
+        path = self.write("overlap.txt", "alpha\nbeta\ngamma\n")
+        result = self.call("edit_file", path="overlap.txt", edits=[
+            {"old_text": "alpha\nbeta", "new_text": "A\nB"},
+            {"old_text": "beta\ngamma", "new_text": "B\nG"},
+        ])
+        self.assertEqual(result["error_code"], "EDIT_CONFLICT")
+        self.assertFalse(result["files_modified"])
+        self.assertIn("overlap", result["error"])
+        self.assertEqual(path.read_bytes(), b"alpha\nbeta\ngamma\n")
+        self.assertEqual(self.approvals, [])
+
+    def test_edit_file_empty_file_and_shorthand_compatibility(self):
+        empty = self.write("empty.txt", "")
+        res = self.call("edit_file", path="empty.txt", edits=[{"old_text": "x", "new_text": "y"}])
+        self.assertEqual(res["error_code"], "EDIT_CONFLICT")
+        self.assertIn("write_file", res["error"])
+        # write_file overwrites zero-byte files directly without special flags.
+        written = self.call("write_file", path="empty.txt", content="hello\nworld\n")
+        self.assertTrue(written["ok"], written)
+        self.assertFalse(written["created"])
+        self.assertEqual(empty.read_text(), "hello\nworld\n")
+        # Shorthand top-level {path, old_text, new_text} and stringified JSON edits.
+        short = self.call("edit_file", path="empty.txt", old_text="hello", new_text="hi")
+        self.assertTrue(short["ok"], short)
+        stringified = self.call("edit_file", path="empty.txt",
+                                edits=json.dumps([{"old_text": "world", "new_text": "earth"}]))
+        self.assertTrue(stringified["ok"], stringified)
+        self.assertEqual(empty.read_text(), "hi\nearth\n")
 
     def test_file_edit_approval_denial_has_no_effect(self):
         path = self.write("sample.txt", "old\n")
         self.registry.approve = lambda *_: False
-        result = self.call("replace_text", path="sample.txt", old_text="old", new_text="new")
+        result = self.call("edit_file", path="sample.txt", edits=[{"old_text": "old", "new_text": "new"}])
         self.assertFalse(result["ok"])
         self.assertTrue(result["declined"])
         self.assertEqual(path.read_bytes(), b"old\n")
-        patch = "--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-old\n+new\n"
-        result = self.call("apply_patch", patch=patch)
+        result = self.call("write_file", path="sample.txt", content="new\n")
         self.assertFalse(result["ok"])
         self.assertTrue(result["declined"])
         self.assertEqual(path.read_bytes(), b"old\n")
         self.assertEqual(list(self.root.glob(".miniagent-edit-*")), [])
 
-    def test_create_never_overwrites_and_approval_denial_has_no_effect(self):
-        existing = self.write("existing.txt", "mine")
-        result = self.call("create_file", path="existing.txt", content="new")
-        self.assertFalse(result["ok"])
-        self.assertEqual(existing.read_text(), "mine")
+    def test_write_file_creates_overwrites_and_honors_approval_denial(self):
+        existing = self.write("existing.txt", "mine\n")
+        if os.name != "nt":
+            existing.chmod(0o751)
+        original_mode = stat.S_IMODE(existing.stat().st_mode)
+        result = self.call("write_file", path="existing.txt", content="new\n")
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["changed"])
+        self.assertFalse(result["created"])
+        self.assertEqual(existing.read_text(), "new\n")
+        self.assertEqual(stat.S_IMODE(existing.stat().st_mode), original_mode)
+        # Writing identical content is a no-op without approval.
+        self.approvals.clear()
+        same = self.call("write_file", path="existing.txt", content="new\n")
+        self.assertTrue(same["ok"])
+        self.assertFalse(same["changed"])
+        self.assertEqual(self.approvals, [])
         self.registry.approve = lambda *_: False
-        result = self.call("create_file", path="nested/new.txt", content="new")
+        result = self.call("write_file", path="nested/new.txt", content="new")
         self.assertFalse(result["ok"])
         self.assertTrue(result["declined"])
         self.assertFalse((self.root / "nested").exists())
         self.registry.approve = self.approve
-        result = self.call("create_file", path="nested/new.txt", content="new")
+        result = self.call("write_file", path="nested/new.txt", content="new")
         self.assertTrue(result["ok"], result)
+        self.assertTrue(result["created"])
         self.assertEqual((self.root / "nested/new.txt").read_text(), "new")
 
     def test_external_creation_paths_approval_and_conflict(self):
@@ -201,18 +275,19 @@ class ToolTests(StorageCase):
             outside = Path(directory).resolve()
             target = outside / "sub" / "new"
             self.registry.approve = mock.Mock(return_value=False)
-            self.assertFalse(self.call("create_file", path=str(target), content="no")["ok"])
+            self.assertFalse(self.call("write_file", path=str(target), content="no")["ok"])
             self.assertIn(str(target), self.registry.approve.call_args.args[1])
             self.assertFalse(target.parent.exists())
             self.registry.approve = self.approve
-            result = self.call("create_file", path=f"../{outside.name}/sub/new", content="yes")
+            result = self.call("write_file", path=f"../{outside.name}/sub/new", content="yes")
             self.assertEqual(result["path"], str(target))
-            self.assertFalse(self.call("create_file", path=str(target), content="no")["ok"])
-            self.assertEqual(target.read_text(), "yes")
+            overwrite = self.call("write_file", path=str(target), content="updated")
+            self.assertTrue(overwrite["ok"], overwrite)
+            self.assertEqual(target.read_text(), "updated")
             with mock.patch.dict(os.environ, HOME=str(outside), USERPROFILE=str(outside)):
-                self.assertTrue(self.call("create_file", path="~/another", content="ok")["ok"])
+                self.assertTrue(self.call("write_file", path="~/another", content="ok")["ok"])
                 self.assertTrue((outside / "another").exists())
-            self.assertFalse(self.call("create_file", path=str(outside / ".env"), content="x")["ok"])
+            self.assertFalse(self.call("write_file", path=str(outside / ".env"), content="x")["ok"])
 
     def test_symlink_retarget_during_creation(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -226,7 +301,7 @@ class ToolTests(StorageCase):
                 link.symlink_to(self.root, target_is_directory=True)
                 return True
             self.registry.approve = replace
-            result = self.call("create_file", path="dirlink/new", content="data")
+            result = self.call("write_file", path="dirlink/new", content="data")
             self.assertEqual(result["error_code"], "EDIT_CONFLICT")
             self.assertFalse((self.root / "new").exists())
 
@@ -235,16 +310,27 @@ class ToolTests(StorageCase):
             self.write("new.txt", "user content")
             return True
         self.registry.approve = concurrent_create
-        result = self.call("create_file", path="new.txt", content="agent content")
+        result = self.call("write_file", path="new.txt", content="agent content")
         self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "EDIT_CONFLICT")
         self.assertEqual((self.root / "new.txt").read_text(), "user content")
+
+    def test_write_file_overwrite_rechecks_concurrent_change(self):
+        target = self.write("exist.txt", "v1\n")
+        def concurrent_edit(kind, detail):
+            target.write_text("v2\n")
+            return True
+        self.registry.approve = concurrent_edit
+        result = self.call("write_file", path="exist.txt", content="agent\n")
+        self.assertEqual(result["error_code"], "EDIT_CONFLICT")
+        self.assertEqual(target.read_text(), "v2\n")
 
     def test_create_without_os_link(self):
         original = getattr(os, 'link', None)
         try:
             if original is not None:
                 del os.link
-            result = self.call("create_file", path="nested/new.txt", content="中文\n")
+            result = self.call("write_file", path="nested/new.txt", content="中文\n")
         finally:
             if original is not None:
                 os.link = original
@@ -257,7 +343,7 @@ class ToolTests(StorageCase):
                 OSError(code, "unsupported") for code in
                 (errno.ENOSYS, errno.ENOTSUP, errno.EPERM, errno.EXDEV))]):
             with self.subTest(error=error), mock.patch.object(os, "link", side_effect=error, create=True):
-                result = self.call("create_file", path=f"new{index}.txt", content="new")
+                result = self.call("write_file", path=f"new{index}.txt", content="new")
             self.assertTrue(result["ok"], result)
             self.assertEqual((self.root / f"new{index}.txt").read_text(), "new")
 
@@ -266,7 +352,7 @@ class ToolTests(StorageCase):
             target.write_text("user content")
             raise OSError(errno.ENOTSUP, "unsupported")
         with mock.patch.object(os, "link", side_effect=unsupported_link, create=True):
-            result = self.call("create_file", path="new.txt", content="agent content")
+            result = self.call("write_file", path="new.txt", content="agent content")
         self.assertEqual(result["error_code"], "FILE_EXISTS")
         self.assertEqual((self.root / "new.txt").read_text(), "user content")
         self.assertEqual(list(self.root.glob(".miniagent-edit-*")), [])
@@ -274,65 +360,60 @@ class ToolTests(StorageCase):
     def test_create_fallback_cleans_up_failed_write(self):
         with mock.patch.object(os, "link", side_effect=NotImplementedError(), create=True), \
                 mock.patch.object(os, "fsync", side_effect=[None, OSError("write failed")]):
-            result = self.call("create_file", path="new.txt", content="new")
+            result = self.call("write_file", path="new.txt", content="new")
         self.assertEqual(result["error_code"], "IO_ERROR")
         self.assertFalse((self.root / "new.txt").exists())
         self.assertEqual(list(self.root.glob(".miniagent-edit-*")), [])
 
     def test_create_link_io_error_does_not_fall_back(self):
         with mock.patch.object(os, "link", side_effect=OSError(errno.EIO, "I/O failure"), create=True):
-            result = self.call("create_file", path="new.txt", content="new")
+            result = self.call("write_file", path="new.txt", content="new")
         self.assertEqual(result["error_code"], "IO_ERROR")
         self.assertFalse((self.root / "new.txt").exists())
 
-    def test_patch_multiple_hunks_and_files(self):
+    def test_edit_file_multiple_blocks_and_order_independence(self):
         first = self.write("one.txt", "a\nb\nc\nd\ne\n")
-        second = self.write("two.txt", b"x\r\ny\r\n")
-        patch = "--- a/one.txt\n+++ b/one.txt\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n@@ -4,2 +4,3 @@\n d\n-e\n+E\n+F\n--- a/two.txt\n+++ b/two.txt\n@@ -1,2 +1,2 @@\n x\n-y\n+Y\n"
-        result = self.call("apply_patch", patch=patch)
+        result = self.call("edit_file", path="one.txt", edits=[
+            {"old_text": "d\ne\n", "new_text": "d\nE\nF\n"},
+            {"old_text": "a\nb\n", "new_text": "a\nB\n"},
+        ])
         self.assertTrue(result["ok"], result)
         self.assertEqual(first.read_bytes(), b"a\nB\nc\nd\nE\nF\n")
-        self.assertEqual(second.read_bytes(), b"x\r\nY\r\n")
         self.assertEqual(len(self.approvals), 1)
 
-    def test_patch_invalid_later_file_cannot_change_first(self):
-        first = self.write("one.txt", "old\n")
-        second = self.write("two.txt", "user changed\n")
-        patch = "--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-old\n+new\n--- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-wrong\n+new\n"
-        result = self.call("apply_patch", patch=patch)
+    def test_edit_file_invalid_later_edit_is_atomic_with_diagnostics(self):
+        path = self.write("one.txt", "a\nb\nc\n")
+        result = self.call("edit_file", path="one.txt", edits=[
+            {"old_text": "a\n", "new_text": "A\n"},
+            {"old_text": "wrong\n", "new_text": "C\n"},
+        ])
         self.assertFalse(result["ok"])
-        self.assertEqual(first.read_bytes(), b"old\n")
-        self.assertEqual(second.read_bytes(), b"user changed\n")
+        self.assertEqual(result["error_code"], "EDIT_CONFLICT")
+        self.assertEqual(result["edit_index"], 1)
+        self.assertFalse(result["files_modified"])
+        self.assertEqual(path.read_bytes(), b"a\nb\nc\n")
         self.assertEqual(self.approvals, [])
 
-    def test_patch_invalid_later_hunk_is_atomic(self):
-        path = self.write("one.txt", "a\nb\nc\n")
-        patch = "--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-a\n+A\n@@ -3 +3 @@\n-wrong\n+C\n"
-        result = self.call("apply_patch", patch=patch)
-        self.assertFalse(result["ok"])
-        self.assertEqual(path.read_bytes(), b"a\nb\nc\n")
-
-    def test_patch_supports_insertions_and_no_final_newline(self):
+    def test_edit_file_preserves_no_final_newline_and_insertions(self):
         path = self.write("one.txt", "end")
-        patch = "--- a/one.txt\n+++ b/one.txt\n@@ -1 +1,2 @@\n-end\n\\ No newline at end of file\n+start\n+finish\n\\ No newline at end of file\n"
-        result = self.call("apply_patch", patch=patch)
+        result = self.call("edit_file", path="one.txt", edits=[{"old_text": "end", "new_text": "start\nfinish"}])
         self.assertTrue(result["ok"], result)
         self.assertEqual(path.read_bytes(), b"start\nfinish")
-        patch = "--- a/one.txt\n+++ b/one.txt\n@@ -0,0 +1 @@\n+top\n"
-        result = self.call("apply_patch", patch=patch)
+        result = self.call("edit_file", path="one.txt", edits=[{"old_text": "start", "new_text": "top\nstart"}])
         self.assertTrue(result["ok"], result)
         self.assertEqual(path.read_bytes(), b"top\nstart\nfinish")
 
-    def test_patch_rejects_bad_counts_and_traversal(self):
+    def test_edit_file_rejects_invalid_edits_and_traversal(self):
         path = self.write("one.txt", "old\n")
-        patches = [
-            "--- a/one.txt\n+++ b/one.txt\n@@ -2 +1 @@\n-old\n+new\n",
-            "--- a/one.txt\n+++ b/one.txt\n@@ -1,2 +1 @@\n-old\n+new\n",
-            "--- a/../outside.txt\n+++ b/../outside.txt\n@@ -1 +1 @@\n-old\n+new\n",
+        bad_calls = [
+            {"path": "one.txt", "edits": []},
+            {"path": "one.txt", "edits": [{"old_text": "", "new_text": "new"}]},
+            {"path": "one.txt", "edits": [{"old_text": "old"}]},
+            {"path": "../outside.txt", "edits": [{"old_text": "old", "new_text": "new"}]},
         ]
-        for patch in patches:
-            with self.subTest(patch=patch):
-                result = self.call("apply_patch", patch=patch)
+        for kwargs in bad_calls:
+            with self.subTest(kwargs=kwargs):
+                result = self.call("edit_file", **kwargs)
                 self.assertFalse(result["ok"])
                 self.assertEqual(path.read_bytes(), b"old\n")
 
@@ -341,10 +422,10 @@ class ToolTests(StorageCase):
             self.write(name, "SECRET")
             with self.subTest(path=name):
                 self.assertFalse(self.call("read_file", path=name)["ok"])
-                self.assertFalse(self.call("create_file", path=name + "/new", content="x")["ok"])
+                self.assertFalse(self.call("write_file", path=name + "/new", content="x")["ok"])
         self.assertFalse(self.call("read_file", path="../outside")["ok"])
         self.assertFalse(self.call("read_file", path=str(self.root.parent / "outside"))["ok"])
-        self.assertFalse(self.call("create_file", path="file.txt:stream", content="x")["ok"])
+        self.assertFalse(self.call("write_file", path="file.txt:stream", content="x")["ok"])
 
     def test_external_symlink_allows_creation_only(self):
         with tempfile.TemporaryDirectory() as outside:
@@ -355,7 +436,7 @@ class ToolTests(StorageCase):
             except OSError:
                 self.skipTest("Symlink creation is not available for this user.")
             self.assertFalse(self.call("read_file", path="linked/foreign.txt")["ok"])
-            self.assertTrue(self.call("create_file", path="linked/new.txt", content="new")["ok"])
+            self.assertTrue(self.call("write_file", path="linked/new.txt", content="new")["ok"])
             self.assertEqual((Path(outside) / "new.txt").read_text(), "new")
 
     def test_discovery_ignores_generated_secret_and_binary_files(self):
@@ -414,10 +495,10 @@ class ToolTests(StorageCase):
                 self.assertEqual(self.call("read_file", path=path)["error_code"], "PATH_DENIED")
                 self.assertEqual(self.call("search_text", path=path, query="needle")["error_code"], "PATH_DENIED")
             self.assertEqual(self.call("list_directory", path=profile + "/keys")["error_code"], "PATH_DENIED")
-            self.assertEqual(self.call("create_file", path=profile + "/keys/new", content="x")["error_code"],
+            self.assertEqual(self.call("write_file", path=profile + "/keys/new", content="x")["error_code"],
                              "PATH_DENIED")
-            self.assertTrue(self.call("create_file", path=source + ".py", content="x")["ok"])
-            self.assertTrue(self.call("replace_text", path=source, old_text="pass", new_text="x")["ok"])
+            self.assertTrue(self.call("write_file", path=source + ".py", content="x")["ok"])
+            self.assertTrue(self.call("edit_file", path=source, edits=[{"old_text": "pass", "new_text": "x"}])["ok"])
 
     def test_release_symlinks_cannot_expose_credentials(self):
         key = self.write("profile/keys/test.key", "private")
@@ -519,7 +600,7 @@ class ToolTests(StorageCase):
         result = self.call("search_text", path=name, query="fallback")
         self.assertEqual(result["matches"][0]["text"], "fallback [redacted]")
         self.assertEqual(self.call("search_text", query="fallback")["matches"], [])
-        edit = self.call("replace_text", path=name, old_text="fallback", new_text="changed")
+        edit = self.call("edit_file", path=name, edits=[{"old_text": "fallback", "new_text": "changed"}])
         self.assertEqual(edit["error_code"], "PATH_DENIED")
         self.assertEqual(self.call("read_file", path=name + ".bak")["error_code"], "NOT_FOUND")
         path.unlink()
@@ -581,7 +662,7 @@ class ToolTests(StorageCase):
                            ("run_command", {"command": "echo hello", "timeout": 0}),
                            ("run_command", {"command": "echo hello", "timeout": 10**400}),
                            ("poll_command", {"job_id": "job1", "wait": "invalid"}),
-                           ("replace_text", {"path": "x", "old_text": "a", "new_text": "b"})]:
+                           ("edit_file", {"path": "x", "edits": [{"old_text": "a", "new_text": "b"}]})]:
             with self.subTest(name=name, args=args):
                 self.assertFalse(self.registry.execute(name, args)["ok"])
         self.assertEqual(self.call("run_command", command="echo hello")["called"], "run")
@@ -681,40 +762,25 @@ class ToolTests(StorageCase):
         event.clear()
         self.assertEqual(len(self.call("search_text", query="needle")["matches"]), 10)
 
-    def test_error_codes_distinguish_conflicts_denials_and_partial_writes(self):
+    def test_error_codes_distinguish_conflicts_denials_and_io_errors(self):
         self.write("a.txt", b"old\n")
-        self.write("b.txt", b"old\n")
-        conflict = self.call("replace_text", path="a.txt", old_text="missing", new_text="new")
+        conflict = self.call("edit_file", path="a.txt", edits=[{"old_text": "missing", "new_text": "new"}])
         self.assertEqual(conflict["error_code"], "EDIT_CONFLICT")
-        mismatch = self.call("apply_patch", patch="--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-wrong\n+new\n")
-        self.assertEqual(mismatch["error_code"], "PATCH_CONTEXT_MISMATCH")
         self.registry.approve = lambda *args: False
-        denied = self.call("replace_text", path="a.txt", old_text="old", new_text="new")
+        denied = self.call("edit_file", path="a.txt", edits=[{"old_text": "old", "new_text": "new"}])
         self.assertEqual(denied["error_code"], "APPROVAL_DENIED")
         self.assertFalse(denied["retryable"])
         self.registry.approve = self.approve
-        original_replace = os.replace
-        calls = 0
-
-        def fail_second(source, target):
-            nonlocal calls
-            calls += 1
-            if calls == 2:
-                raise OSError("SECRET simulated failure")
-            original_replace(source, target)
-
-        patch = "".join(f"--- a/{name}.txt\n+++ b/{name}.txt\n@@ -1 +1 @@\n-old\n+new\n" for name in ["a", "b"])
-        with mock.patch("miniagent.tools.files.os.replace", side_effect=fail_second):
-            partial = self.call("apply_patch", patch=patch)
-        self.assertEqual(partial["error_code"], "PARTIAL_WRITE")
-        self.assertEqual(partial["applied_files"], ["a.txt"])
-        self.assertEqual([r.status for r in self.registry.changes.records[-2:]], ["applied", "unconfirmed"])
-        self.assertNotIn("SECRET", json.dumps(partial))
-        self.assertEqual((self.root / "b.txt").read_bytes(), b"old\n")
+        with mock.patch("miniagent.tools.files.os.replace", side_effect=OSError("SECRET simulated failure")):
+            failed = self.call("edit_file", path="a.txt", edits=[{"old_text": "old", "new_text": "new"}])
+        self.assertEqual(failed["error_code"], "IO_ERROR")
+        self.assertEqual(self.registry.changes.records[-1].status, "unconfirmed")
+        self.assertNotIn("SECRET", json.dumps(failed))
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"old\n")
 
     def test_file_approval_error_and_cancel_never_write(self):
         self.registry.approve = mock.Mock(side_effect=RuntimeError("SECRET approval failed"))
-        result = self.call("create_file", path="new.txt", content="new")
+        result = self.call("write_file", path="new.txt", content="new")
         self.assertEqual(result["error_code"], "APPROVAL_FAILED")
         self.assertNotIn("SECRET", json.dumps(result))
         self.assertFalse((self.root / "new.txt").exists())
@@ -722,7 +788,7 @@ class ToolTests(StorageCase):
         self.registry.process_manager.cancel_event = event
         self.registry.approve = lambda *args: event.set() or True
         with self.assertRaises(KeyboardInterrupt):
-            self.call("create_file", path="new.txt", content="new")
+            self.call("write_file", path="new.txt", content="new")
         self.assertFalse((self.root / "new.txt").exists())
 
 

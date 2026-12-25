@@ -15,7 +15,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 | 任务 | 先读文档 | 主要代码 |
 | --- | --- | --- |
 | 终端需求澄清、实验依据和权限边界 | [需求澄清](docs/clarification.md) | `miniagent/clarification.py`、`miniagent/prompts/clarify.md`、`tests/test_clarification.py` |
-| 语料库、向量检索、Agent 和 Skill 管理 | [知识库与配置](docs/knowledge.md) | `miniagent/knowledge.py`、`documents.py`、`embedding.py`、`profiles.py`、`management.py`、`tools/corpus.py` |
+| 语料库（可选 RAG）、Agent 和 Skill 管理 | [知识库与配置](docs/knowledge.md) | `miniagent/rag/`（默认禁用，`--enable-rag` 启用）、`profiles.py`、`management.py` |
 | 理解 Agent 循环、上下文、会话和恢复 | [架构](docs/architecture.md) | `miniagent/context.py`、`prompts/`、`core.py`、`reply.py`、`messages.py`、`budget.py`、`api.py`、`sessions.py` |
 | 配置模型、API key、启动与排错 | [使用指南](docs/usage.md)、[Gemini 接入运维记录](docs/gemini-integration-runbook.md) | `miniagent/config.py`、`settings.py`、`cli.py`、`model_menu.py`、`commands.py`、`capabilities.py`、`api.py`、`transport.py` |
 | 浏览器与集中存储 | [使用指南](docs/usage.md#本地浏览器)、[架构](docs/architecture.md#会话与恢复) | `miniagent/web.py`、`web_assets/`、`storage.py`、`sessions.py` |
@@ -33,6 +33,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 - Python 3.10+；核心优先使用标准库，终端直接依赖 `prompt-toolkit`，Skill 元数据由 `ruamel.yaml` 解析。新增依赖或抽象需改善可靠性、效率或维护成本，保持安装和分发轻量。
 - `miniagent/` 是实现，`agent.py` 是兼容入口，`tests/` 是自动验证，`docs/` 是专题说明。
 - 保持工具调用与 `tool_call_id` 对应的结果完整；恢复会话不能重放历史命令。新增工具同步维护 schema、参数校验、分派和相关测试。
+- **旧会话最小兼容维护边界**：工具重构或退役时不长期保留旧工具的 schema 与执行实现；旧会话续聊时若模型再次调用已退役工具，直接走默认 `UNKNOWN_TOOL` 报错由模型改用当前工具继续，不阻断对话。仅在只读展示、摘要、上下文观察投影与统计侧（如 `presentation.py`、`budget.py`、`history_preview.py`、`usage.py` 的 `LEGACY_EDIT_TOOLS`）保留旧工具名识别，保证旧历史渲染与压缩正常；协议回放侧（如 `tool_protocol.py` 的 `replay_items()`）对存档的旧格式消息（如历史 `custom_tool_call`）保留最小安全降级，避免恢复旧会话抛异常。
 - 优先使用显式消息阶段和回合控制信号。缺少阶段时，协议正常完成且具有有效正文的回复可以进入收尾检查。不能仅凭没有 tool call 判定结束。必需后台任务的终态必须先返回给模型。所有模型默认共用 256k token 估算窗口。
 - 当前不实现交互式子进程 stdin/PTY 或安全沙箱；按轻量工具的核心执行能力推进。
 - 文件修改和命令执行沿用现有审批边界；不要把 Shell 描述为安全沙箱。密钥不得写入日志、会话、文档或提交。

@@ -1,0 +1,261 @@
+"""Multi-edit matching, preflight validation and diagnostics for edit_file."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from difflib import SequenceMatcher
+
+from ..tool_errors import ToolError, tool_failure
+
+MAX_DIAGNOSTICS = 5
+MAX_EDITS = 64
+PUNCT = str.maketrans("“”‘’—–−\u00a0", "\"\"''--- ")
+
+
+@dataclass(frozen=True)
+class _Line:
+    start: int
+    body_end: int
+    end: int
+    body: str
+    eol: str
+
+
+def newline_of(text: str) -> str:
+    return "\r\n" if "\r\n" in text else "\n"
+
+
+def validate_edits(edits: list, max_bytes: int) -> list[tuple[str, str]]:
+    if not isinstance(edits, list) or not edits:
+        raise ToolError("edits must be a non-empty array of {old_text, new_text} objects.")
+    if len(edits) > MAX_EDITS:
+        raise ToolError(f"Too many edits in one call (maximum {MAX_EDITS}).")
+    parsed: list[tuple[str, str]] = []
+    total = 0
+    for index, item in enumerate(edits):
+        if not isinstance(item, dict) or set(item) != {"old_text", "new_text"}:
+            raise ToolError(f"edits[{index}] must be an object with exactly old_text and new_text.")
+        old_text, new_text = item["old_text"], item["new_text"]
+        if not isinstance(old_text, str) or not isinstance(new_text, str):
+            raise ToolError(f"edits[{index}].old_text and new_text must be strings.")
+        if not old_text:
+            raise ToolError(f"edits[{index}].old_text must not be empty.")
+        total += len(old_text) + len(new_text)
+        if total > max_bytes * 2:
+            raise ToolError("Combined edits exceed the file size limit.")
+        parsed.append((old_text, new_text))
+    return parsed
+
+
+def _split_lines(content: str) -> list[_Line]:
+    rows: list[_Line] = []
+    offset = 0
+    for raw in content.splitlines(keepends=True):
+        body = raw.rstrip("\r\n")
+        eol = raw[len(body):]
+        rows.append(_Line(offset, offset + len(body), offset + len(raw), body, eol))
+        offset += len(raw)
+    return rows
+
+
+def _line_number(content: str, offset: int) -> int:
+    return content.count("\n", 0, offset) + 1
+
+
+def _find_all(haystack: str, needle: str, limit: int = 6) -> list[int]:
+    hits: list[int] = []
+    pos = haystack.find(needle)
+    while pos >= 0:
+        hits.append(pos)
+        if len(hits) >= limit:
+            break
+        pos = haystack.find(needle, pos + 1)
+    return hits
+
+
+def _lines_match_at(rows: list[_Line], start: int, expected: list[tuple[str, bool]]) -> bool:
+    last = len(expected) - 1
+    for offset, (exp_body, exp_nl) in enumerate(expected):
+        row = rows[start + offset]
+        if row.body.rstrip(" \t") != exp_body:
+            return False
+        if (exp_nl or offset < last) and not row.eol:
+            return False
+    return True
+
+
+def _match_rstrip_lines(rows: list[_Line], old_text: str) -> list[tuple[int, int]]:
+    norm = old_text.replace("\r\n", "\n")
+    parts = norm.splitlines(keepends=True)
+    if not parts:
+        return []
+    expected = [(p.rstrip("\n").rstrip(" \t"), p.endswith("\n")) for p in parts]
+    count = len(expected)
+    if count == 1 and not expected[0][1] and not expected[0][0]:
+        return []
+    hits: list[tuple[int, int]] = []
+    for start in range(len(rows) - count + 1):
+        if _lines_match_at(rows, start, expected):
+            last_row = rows[start + count - 1]
+            span_end = last_row.end if expected[-1][1] else last_row.body_end
+            hits.append((rows[start].start, span_end))
+            if len(hits) >= 6:
+                break
+    return hits
+
+
+def _locate_one(content: str, rows: list[_Line], old_text: str, file_nl: str, redact) -> tuple[tuple[int, int] | None, dict | None]:
+    # Level 1: exact literal match.
+    hits = _find_all(content, old_text)
+    if len(hits) == 1:
+        return (hits[0], hits[0] + len(old_text)), None
+    if len(hits) > 1:
+        return None, {"reason": "ambiguous", "candidate_lines": [_line_number(content, pos) for pos in hits[:5]]}
+
+    # Level 2: LF/CRLF normalized match.
+    normalized = old_text.replace("\r\n", "\n").replace("\n", file_nl)
+    if normalized != old_text:
+        hits = _find_all(content, normalized)
+        if len(hits) == 1:
+            return (hits[0], hits[0] + len(normalized)), None
+        if len(hits) > 1:
+            return None, {"reason": "ambiguous", "candidate_lines": [_line_number(content, pos) for pos in hits[:5]]}
+
+    # Level 3: line-based trailing whitespace normalization (bounded to full lines).
+    spans = _match_rstrip_lines(rows, old_text)
+    if len(spans) == 1:
+        return spans[0], None
+    if len(spans) > 1:
+        return None, {"reason": "ambiguous", "candidate_lines": [_line_number(content, s) for s, _ in spans[:5]]}
+
+    return None, {"reason": "not_found", **_nearest(rows, old_text, redact)}
+
+
+def _normal(text: str) -> str:
+    return text[:240].strip().translate(PUNCT)
+
+
+def _candidate_positions(rows: list[_Line], probe: list[str]) -> list[int]:
+    if len(rows) <= 200:
+        return list(range(len(rows)))
+    candidates: set[int] = set()
+    for offset, line in enumerate(probe):
+        norm = _normal(line)
+        if not norm:
+            continue
+        prefix = norm.split("(", 1)[0][:12]
+        for idx, row in enumerate(rows):
+            if idx >= offset and _normal(row.body).startswith(prefix):
+                candidates.add(idx - offset)
+                if len(candidates) >= 64:
+                    return sorted(candidates)
+    return sorted(candidates)
+
+
+def _first_diff(rows: list[_Line], probe: list[str], nearest: int, redact) -> dict:
+    for offset, exp in enumerate(probe):
+        idx = nearest + offset
+        if idx >= len(rows):
+            return {"near_line": idx + 1, "expected": redact(exp)[:160], "past_eof": True}
+        if rows[idx].body != exp:
+            return {"near_line": idx + 1, "expected": redact(exp)[:160], "actual": redact(rows[idx].body)[:160]}
+    return {"near_line": nearest + 1, "expected": redact(probe[0])[:160], "actual": redact(rows[nearest].body)[:160]}
+
+
+def _nearest(rows: list[_Line], old_text: str, redact) -> dict:
+    probe = [line for line in old_text.replace("\r\n", "\n").split("\n")][:8]
+    if not probe or not rows:
+        return {"expected": redact(old_text)[:160]}
+    best, nearest = 0.35, None
+    for pos in _candidate_positions(rows, probe):
+        window = list(zip(probe, rows[pos:pos + len(probe)]))
+        if not window:
+            continue
+        score = sum(SequenceMatcher(None, _normal(exp), _normal(row.body)).ratio()
+                    for exp, row in window) / len(probe)
+        if score > best:
+            best, nearest = score, pos
+    return {"expected": redact(probe[0])[:160]} if nearest is None else _first_diff(rows, probe, nearest, redact)
+
+
+def _adapt_replacement(matched: str, new_text: str, file_nl: str) -> str:
+    target_nl = "\r\n" if "\r\n" in matched else ("\n" if "\n" in matched else file_nl)
+    return new_text.replace("\r\n", "\n").replace("\n", target_nl)
+
+
+def _overlap_failure(rel_path: str, first: tuple, second: tuple, content: str) -> dict:
+    _, _, idx_a, _ = first
+    start_b, _, idx_b, _ = second
+    line = _line_number(content, start_b)
+    return tool_failure(
+        "EDIT_CONFLICT",
+        f"{rel_path}: edits[{idx_a}] and edits[{idx_b}] overlap near line {line}.",
+        path=rel_path,
+        edit_index=idx_b,
+        near_line=line,
+        files_modified=False,
+    )
+
+
+def apply_edits(content: str, rel_path: str, edits: list[tuple[str, str]], redact=lambda s: s) -> tuple[str | None, dict | None]:
+    if not content:
+        return None, tool_failure(
+            "EDIT_CONFLICT",
+            f"{rel_path}: file is empty; use write_file to write content.",
+            path=rel_path,
+            files_modified=False,
+        )
+    rows = _split_lines(content)
+    file_nl = newline_of(content)
+    located: list[tuple[int, int, int, str]] = []
+    failures: list[dict] = []
+    for index, (old_text, new_text) in enumerate(edits):
+        span, error = _locate_one(content, rows, old_text, file_nl, redact)
+        if error is not None:
+            failures.append({"edit_index": index, **error})
+            continue
+        start, end = span
+        located.append((start, end, index, _adapt_replacement(content[start:end], new_text, file_nl)))
+
+    if failures:
+        first = failures[0]
+        detail = _format_failure(rel_path, first, len(failures))
+        extra = {
+            "path": rel_path,
+            "edit_index": first["edit_index"],
+            "failed_count": len(failures),
+            "files_modified": False,
+        }
+        for key in ("near_line", "candidate_lines", "expected", "actual"):
+            if key in first:
+                extra[key] = first[key]
+        if len(failures) > 1:
+            extra["failed_edits"] = failures[:MAX_DIAGNOSTICS]
+        return None, tool_failure("EDIT_CONFLICT", detail, **extra)
+
+    located.sort(key=lambda item: (item[0], item[1]))
+    for prev, curr in zip(located, located[1:]):
+        if prev[1] > curr[0] or (prev[0] == curr[0] and prev[1] == curr[1]):
+            return None, _overlap_failure(rel_path, prev, curr, content)
+
+    parts: list[str] = []
+    cursor = 0
+    for start, end, _, replacement in located:
+        parts.append(content[cursor:start])
+        parts.append(replacement)
+        cursor = end
+    parts.append(content[cursor:])
+    return "".join(parts), None
+
+
+def _format_failure(rel_path: str, first: dict, count: int) -> str:
+    idx = first["edit_index"]
+    reason = first["reason"]
+    if reason == "ambiguous":
+        lines = ", ".join(str(n) for n in first.get("candidate_lines", ()))
+        base = f"{rel_path}: edits[{idx}].old_text matched multiple locations (lines {lines}); include more context."
+    else:
+        near = f" near line {first['near_line']}" if "near_line" in first else ""
+        base = f"{rel_path}: edits[{idx}].old_text not found{near}; reread the file before retrying."
+    if count > 1:
+        base += f" ({count} edits failed; no changes were written.)"
+    return base

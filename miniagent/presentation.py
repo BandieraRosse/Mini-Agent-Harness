@@ -12,6 +12,7 @@ import re
 import unicodedata
 
 from .activity import command_times
+from .budget import ALL_EDIT_TOOLS
 
 
 def terminal_text(value):
@@ -75,23 +76,23 @@ def tool_arguments(arguments):
     return arguments if isinstance(arguments, dict) else {"arguments": arguments}
 
 
+_PARTIAL_PATH = re.compile(r'"path"\s*:\s*("(?:[^"\\]|\\.)*")')
+
+
 def preview_args(name, arguments):
-    """Display complete lines from a cumulative JSON stream. Never used for execution."""
+    """Extract display metadata from a cumulative JSON stream. Never used for execution."""
     try:
         parsed = json.loads(arguments)
         return parsed if isinstance(parsed, dict) else {}
     except ValueError:
-        if name not in {"apply_patch", "repair_patch"}:
-            return {}
-    end = arguments.rfind("\\n")
-    if end >= 0:
-        try:
-            parsed = json.loads(arguments[:end + 2] + '"}')
-            if isinstance(parsed, dict) and isinstance(parsed.get("patch"), str):
-                return parsed
-        except ValueError:
-            pass
-    return {}
+        match = _PARTIAL_PATH.search(arguments) if name in {"write_file", "edit_file"} else None
+    if not match:
+        return {}
+    try:
+        path = json.loads(match[1])
+    except ValueError:
+        return {}
+    return {"path": path} if isinstance(path, str) and path else {}
 
 
 def _clip(text, limit):
@@ -254,7 +255,8 @@ def _edit_heading(record, name, args, result):
         title += " · 未写入"
     if result.get("changed") is False:
         title += " · no changes"
-    return ("Create" if name == "create_file" else "Edit"), _short(_edit_paths(record)), title
+    label = "Write" if name == "write_file" else "Create" if name == "create_file" else "Edit"
+    return label, _short(_edit_paths(record)), title
 
 
 def _action_heading(record, width, path):
@@ -267,7 +269,7 @@ def _action_heading(record, width, path):
     if name == "list_symbols":
         suffix = f" · {len(result.get('symbols', []))} returned" if result.get("ok") else ""
         return "Symbols", _short(path), suffix
-    if name in {"create_file", "replace_text", "apply_patch", "repair_patch"}:
+    if name in ALL_EDIT_TOOLS:
         return _edit_heading(record, name, args, result)
     if name == "run_command":
         command = _short(args.get("command", ""), max(12, width - 24))
@@ -337,14 +339,10 @@ def _image_details(args, result):
         if result.get("resized") and result.get("source_width") and result.get("source_height"):
             dims += f"（原图 {result['source_width']}×{result['source_height']}）"
         parts.append(f"尺寸 {dims}")
-    if result.get("mime"):
-        parts.append(f"格式 {result['mime']}")
-    if result.get("detail"):
-        parts.append(f"清晰度 {result['detail']}")
-    if result.get("bytes"):
-        parts.append(f"大小 {result['bytes']:,} 字节")
-    if result.get("estimated_tokens"):
-        parts.append(f"估算 ~{result['estimated_tokens']:,} tokens")
+    for key, fmt in (("mime", "格式 {}"), ("detail", "清晰度 {}"), ("bytes", "大小 {:,} 字节"),
+                     ("estimated_tokens", "估算 ~{:,} tokens")):
+        if result.get(key):
+            parts.append(fmt.format(result[key]))
     if parts:
         yield from _block("图像信息", " · ".join(parts))
 
@@ -355,7 +353,7 @@ def _tool_details(record, result):
         yield from _image_details(args, result)
         return
     if name in {"search_corpus", "read_document"}:
-        from .documents import citation
+        from .rag.documents import citation
         for row in result.get("results", []):
             yield from _block(citation(row), row["text"])
         return
@@ -392,7 +390,7 @@ def _details(record, result):
         yield from _search_details(name, args, result)
     if name in {"read_file", "search_text", "find_files", "list_directory", "list_symbols"}:
         yield from _block("路径", result.get("path", args.get("path", ".")), style="class:path")
-    if name in {"apply_patch", "repair_patch", "replace_text", "create_file"}:
+    if name in ALL_EDIT_TOOLS:
         yield from _block("路径", _edit_paths(record), style="class:path")
     for key, label in (("content", "文件内容" if name == "read_file" else "内容"),
                        ("output", "输出"), ("output_tail", "最新输出尾部（与前部不连续）")):
@@ -400,7 +398,7 @@ def _details(record, result):
             yield from _block(label, result[key])
     for key, label in (("entries", "目录内容"), ("files", "文件列表"),
                        ("matches", "搜索结果"), ("symbols", "符号列表")):
-        if not isinstance(result.get(key), list) or (key == "files" and name in {"apply_patch", "repair_patch"}):
+        if not isinstance(result.get(key), list) or (key == "files" and name in ALL_EDIT_TOOLS):
             continue
         yield "class:tool.muted", f"  {label}\n"
         if not result[key]:
@@ -602,22 +600,27 @@ def search_note_record(notes, group=0) -> ToolRecord | None:
     )
 
 
+def _edit_failure_info(result, detailed):
+    for item in result.get("failed_edits", ()):
+        where = item.get("near_line") or item.get("candidate_lines", "")
+        yield "class:tool.error", f"  {result.get('path', '')} · edits[{item['edit_index']}] · {item['reason']} {where}\n"
+    for key, label in (("expected", "预期原文"), ("actual", "附近原文")):
+        if detailed and key in result:
+            yield from _block(label, repr(result[key]))
+
+
 def _patch_info(record, result, detailed):
+    if record.name == "edit_file" and result.get("ok") is False:
+        yield from _edit_failure_info(result, detailed)
+        return
     if record.name not in {"apply_patch", "repair_patch"}:
         return
-    if record.streaming:
-        patch = str(record.args.get("patch", ""))
-        for section in patch.split("*** Update File: ")[1:7]:
-            path, _, body = section.partition("\n")
-            added, removed = _diff_counts(body)
-            yield "class:tool.muted", f"  {_short(path)}  +{added} −{removed}\n"
     for item in result.get("failed_hunks", ()):
         where = item.get("near_line") or item.get("candidate_lines", "")
         yield "class:tool.error", f"  {item['path']} · 块 {item['hunk']} · {item['reason']} {where}\n"
-        if detailed and "expected" in item:
-            yield from _block("预期原文", repr(item["expected"]))
-        if detailed and "actual" in item:
-            yield from _block("附近原文", repr(item["actual"]))
+        for key, label in (("expected", "预期原文"), ("actual", "附近原文")):
+            if detailed and key in item:
+                yield from _block(label, repr(item[key]))
     if result.get("diagnostics_truncated"):
         yield "class:tool.muted", f"  共 {result['failed_count']} 个失败块，仅显示前 5 个。\n"
 

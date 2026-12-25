@@ -6,7 +6,9 @@ import re
 _HAN = re.compile(r"[\u4e00-\u9fff]+")
 
 CONTEXT_TOKENS = 256_000
-EDIT_TOOLS = {"create_file", "replace_text", "apply_patch", "repair_patch"}
+EDIT_TOOLS = {"write_file", "edit_file"}
+LEGACY_EDIT_TOOLS = {"create_file", "replace_text", "apply_patch", "repair_patch"}
+ALL_EDIT_TOOLS = EDIT_TOOLS | LEGACY_EDIT_TOOLS
 COMMAND_TOOLS = {"run_command", "poll_command", "cancel_command"}
 DISCOVERY_TOOLS = {"list_directory", "find_files", "search_text", "read_file", "read_tool_result", "list_symbols"}
 
@@ -64,7 +66,7 @@ def _command_observation(result):
 
 def model_observation(message, name):
     """Project the local observation onto the fields needed by the model."""
-    if name not in EDIT_TOOLS | COMMAND_TOOLS | DISCOVERY_TOOLS:
+    if name not in ALL_EDIT_TOOLS | COMMAND_TOOLS | DISCOVERY_TOOLS:
         return message
     try:
         result = json.loads(message["content"])
@@ -76,7 +78,7 @@ def model_observation(message, name):
         result = _command_observation(result)
     elif result.get("ok") is not True:
         return message
-    elif name in EDIT_TOOLS:
+    elif name in ALL_EDIT_TOOLS:
         result.pop("diff", None)
         result.pop("diff_truncated", None)
     else:
@@ -144,17 +146,19 @@ def request_size(messages, schemas, config, *, chars=False):
 
 
 def _edit_diagnostics(result, value, limit):
-    for key in ("path", "hunk", "offending_line", "expected", "actual", "diagnostics_truncated"):
+    for key in ("path", "edit_index", "near_line", "candidate_lines", "hunk", "offending_line",
+                "expected", "actual", "diagnostics_truncated"):
         if key in value:
             result[key] = value[key]
-    for hunk in value.get("failed_hunks", []):
-        kept = result.setdefault("failed_hunks", [])
-        kept.append(hunk)
-        if len(json.dumps(result, ensure_ascii=False)) > limit:
-            kept.pop()
-            result.update(diagnostics_truncated=True,
-                          guidance="Read result_ref with read_tool_result before repairing.")
-            break
+    for field in ("failed_edits", "failed_hunks"):
+        for item in value.get(field, []):
+            kept = result.setdefault(field, [])
+            kept.append(item)
+            if len(json.dumps(result, ensure_ascii=False)) > limit:
+                kept.pop()
+                result.update(diagnostics_truncated=True,
+                              guidance="Read result_ref with read_tool_result before retrying.")
+                break
 
 
 def preview_result(message, limit):

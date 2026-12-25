@@ -22,10 +22,10 @@ class ClarificationTests(unittest.TestCase):
 
     def test_scoped_tools_and_runtime_denial(self):
         tools = InvestigationTools(self.case.workspace, None, None, str, lambda: "read-only")
-        for name in ("run_command", "web_fetch", "read_history", "apply_patch", "create_file"):
+        for name in ("run_command", "web_fetch", "read_history", "edit_file", "write_file"):
             self.assertEqual(tools.execute(name, {})["error_code"], "PERMISSION_DENIED")
         self.assertEqual({t["function"]["name"] for t in tools.schemas}, InvestigationTools.allowed)
-        tools.profile = {"tools": ["search_text", "create_file"]}
+        tools.profile = {"tools": ["search_text", "write_file"]}
         self.assertEqual([t["function"]["name"] for t in tools.schemas], ["search_text"])
 
     def test_read_only_interview_then_normal_task(self):

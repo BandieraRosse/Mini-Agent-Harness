@@ -88,7 +88,7 @@ class LiveTerminalTests(unittest.TestCase):
         self.assertEqual(_copy_transcript_range(text, tabs, 3, 5), ' X')
 
     @contextlib.contextmanager
-    def terminal(self):
+    def terminal(self, timeout=6):
         from prompt_toolkit import PromptSession
         from prompt_toolkit.input import create_pipe_input
         from prompt_toolkit.output import DummyOutput
@@ -130,7 +130,7 @@ class LiveTerminalTests(unittest.TestCase):
                 senders.append(thread)
                 thread.start()
 
-            timer = threading.Timer(6, expire)
+            timer = threading.Timer(timeout, expire)
             timer.daemon = True
             timer.start()
             try:
@@ -1063,9 +1063,9 @@ class LiveTerminalTests(unittest.TestCase):
 
     def test_foreground_command_rolls_output_before_returning(self):
         from miniagent.processes import ProcessManager
-        from tests.test_processes import python_command
+        from tests.test_processes import STARTUP_TIMEOUT, python_command
 
-        with self.terminal() as env, tempfile.TemporaryDirectory() as temp:
+        with self.terminal(timeout=STARTUP_TIMEOUT + 6) as env, tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             frames = []
             def rendered(app, text):
@@ -1085,7 +1085,7 @@ class LiveTerminalTests(unittest.TestCase):
             with ProcessManager(root, lambda *a: True, env.ui.redact) as manager:
                 def run():
                     env.ui.tool('run_command', {'command': 'progress probe'})
-                    result = manager.run(command, timeout=4)
+                    result = manager.run(command, timeout=STARTUP_TIMEOUT)
                     env.ui.result(result)
                     return result
                 result = env.ui.run_action(run, processes=manager)
@@ -1102,9 +1102,9 @@ class LiveTerminalTests(unittest.TestCase):
         from miniagent.tools import ToolRegistry
         from miniagent.ui import TurnPaused
         from tests.test_core import ScriptedClient, call, completion
-        from tests.test_processes import python_command
+        from tests.test_processes import STARTUP_TIMEOUT, python_command
 
-        with self.terminal() as env, tempfile.TemporaryDirectory() as temp:
+        with self.terminal(timeout=STARTUP_TIMEOUT + 10) as env, tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             ui = env.ui
             ready = threading.Event()
@@ -1118,7 +1118,7 @@ class LiveTerminalTests(unittest.TestCase):
                 env.pipe.send_text("\x1b")
             command = python_command("from pathlib import Path;import time;open('once','a').write('x')"
                                      "\nwhile not Path('finish').exists(): time.sleep(.01)\nprint('observed')")
-            launch = call('launch', json.dumps({'command': command, 'timeout': 10}), 'run_command')
+            launch = call('launch', json.dumps({'command': command, 'timeout': max(10, STARTUP_TIMEOUT)}), 'run_command')
             client = ScriptedClient([completion(None, [launch]), completion('verified')])
             session = Session(root, 'custom', 'fake', save=False)
             with ProcessManager(root, lambda *args: True, ui.redact) as manager:
@@ -1143,7 +1143,7 @@ class LiveTerminalTests(unittest.TestCase):
                 self.assertEqual([row['job_id'] for row in manager.list_jobs()], [job['job_id']])
                 self.assertEqual(manager.display_status(job['job_id'])['status'], 'running')
                 (root / 'finish').touch()
-                self.assertTrue(manager.wait_for_job(job['job_id'], 3000))
+                self.assertTrue(manager.wait_for_job(job['job_id'], STARTUP_TIMEOUT * 1000))
                 self.assertTrue(manager.list_jobs()[0]['complete'])
                 self.assertTrue(manager.completion_blockers())
                 self.assertTrue(ui.run_action(lambda: agent.run(interactive=True), processes=manager))

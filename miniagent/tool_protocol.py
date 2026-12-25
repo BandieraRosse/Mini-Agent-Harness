@@ -1,63 +1,27 @@
-"""Translate Responses freeform edits at the API boundary, never in the executor."""
-from functools import lru_cache
-from importlib.resources import files
+"""Translate Responses API tool schemas and legacy custom_tool_call replay items."""
 import json
 import re
 
 
-@lru_cache(maxsize=1)
-def patch_grammar():
-    return files("miniagent").joinpath("assets", "tools", "apply_patch.lark").read_text(encoding="utf-8")
+CUSTOM_TOOLS = {}
 
 
-def create_grammar():
-    return r'''start: "*** Create File: " PATH NEWLINE CONTENT?
-PATH: /[ \t]*[^ \t\r\n][^\r\n]*/
-NEWLINE: /\r?\n/
-CONTENT: /[\s\S]+/
-'''
-
-
-def repair_grammar():
-    return (r'''start: "*** Repair Patch: " ID "\n" patch
-ID: /[0-9a-f]{16}/
-''' + patch_grammar().replace("start:", "patch:", 1))
-
-
-def parse_create(text):
-    header, newline, body = text.partition("\n")
-    path = header.removesuffix("\r").removeprefix("*** Create File: ")
-    if not newline or not header.startswith("*** Create File: ") or not path.strip() or "\r" in path:
-        raise ValueError("Invalid create_file header")
-    return {"path": path, "content": body}
-
-
-def parse_repair(text):
-    header, _, body = text.partition("\n")
-    match = re.fullmatch(r"\*\*\* Repair Patch: ([0-9a-f]{16})", header)
-    if not match or not body:
-        raise ValueError("Invalid repair_patch header or missing patch")
-    return {"patch_id": match[1], "patch": body}
-
-
-PATCH_LINES = (
-    "Requires existing lines. For zero-byte files use replace_text with initialize_empty=true. "
-    "Match uniquely after the optional @@ anchor line. Prefix blank lines too (space, + or -). "
-    "For a final line without LF, follow it with a separate `\\ No newline at end of file` line "
-    "on each affected side."
-)
-
-
-CUSTOM_TOOLS = {
-    "apply_patch": (patch_grammar, lambda text: {"patch": text},
-                    "Edit existing files with a full context patch. Use create_file for new files. " + PATCH_LINES),
-    "create_file": (create_grammar, parse_create,
-                    "Create a new UTF-8 file and parents, including outside workspace. No overwrite. "
-                    "First line: *** Create File: <path> then newline and exact file content. No end marker or + prefix."),
-    "repair_patch": (repair_grammar, parse_repair,
-                     "Only after PATCH_CONTEXT_MISMATCH. First line: *** Repair Patch: <patch_id> then newline "
-                     "and a context patch containing only failed hunks in original order per file."),
-}
+def _legacy_custom_arguments(name, text):
+    """Best-effort conversion for archived Responses custom_tool_call items during resume."""
+    raw = text if isinstance(text, str) else ""
+    if name == "apply_patch":
+        return json.dumps({"patch": raw}, ensure_ascii=False)
+    if name == "create_file":
+        header, newline, body = raw.partition("\n")
+        path = header.removesuffix("\r").removeprefix("*** Create File: ")
+        if newline and header.startswith("*** Create File: ") and path.strip() and "\r" not in path:
+            return json.dumps({"path": path, "content": body}, ensure_ascii=False)
+    if name == "repair_patch":
+        header, _, body = raw.partition("\n")
+        match = re.fullmatch(r"\*\*\* Repair Patch: ([0-9a-f]{16})", header)
+        if match and body:
+            return json.dumps({"patch_id": match[1], "patch": body}, ensure_ascii=False)
+    return json.dumps({"input": raw}, ensure_ascii=False)
 
 
 def response_tool(config, function, grammar):
@@ -83,14 +47,19 @@ def custom_arguments(name, text, *, preview=False):
     return json.dumps(args, ensure_ascii=False)
 
 
-def project_call(item):
+def project_call(item, *, allow_legacy_custom=False):
     kind, call_id, name = item["type"], item.get("call_id"), item.get("name")
     if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
         raise ValueError("Responses API returned incomplete function metadata")
     wire = {"type": kind, "call_id": call_id, "name": name}
     if kind == "custom_tool_call":
-        arguments = custom_arguments(name, item.get("input"))
-        wire["input"] = item["input"]
+        if name in CUSTOM_TOOLS:
+            arguments = custom_arguments(name, item.get("input"))
+        elif allow_legacy_custom:
+            arguments = _legacy_custom_arguments(name, item.get("input"))
+        else:
+            raise ValueError("Invalid custom tool call")
+        wire["input"] = item.get("input", "")
     else:
         arguments = item.get("arguments")
         if isinstance(arguments, dict):
@@ -109,8 +78,12 @@ def replay_items(items, grammar):
             if item["name"] in grammar:
                 custom.add(item["call_id"])
             else:
+                raw = item.get("input")
+                args = (custom_arguments(item["name"], raw)
+                        if item["name"] in CUSTOM_TOOLS and isinstance(raw, str)
+                        else _legacy_custom_arguments(item.get("name"), raw))
                 item = {"type": "function_call", "name": item["name"], "call_id": item["call_id"],
-                        "arguments": custom_arguments(item["name"], item["input"])}
+                        "arguments": args}
         elif item["type"] == "function_call_output" and item["call_id"] in custom:
             item = {**item, "type": "custom_tool_call_output"}
         yield item
