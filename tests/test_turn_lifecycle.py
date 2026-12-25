@@ -10,6 +10,7 @@ from tests.storage_case import StorageCase
 from unittest.mock import Mock, patch
 
 from miniagent.api import APIError
+from miniagent.budget import parse_observation
 from miniagent.core import Agent
 from miniagent.messages import MessageDisplay, classify
 from miniagent.processes import ProcessManager
@@ -292,14 +293,16 @@ class TurnLifecycleTests(StorageCase):
         agent = self.agent(completion(None, [run]), completion("Verification failed"))
         self.assertTrue(agent.run("verify"))
         self.assertEqual(len(agent.client.requests), 2)
-        observed = json.loads(agent.client.requests[1]["messages"][-1]["content"])
+        observed, body = parse_observation(agent.client.requests[1]["messages"][-1]["content"])
+        head, sep, tail = (body or "").partition("\n[... omitted ...]\n")
+        self.assertTrue(sep)
         self.assertTrue(observed["complete"])
         self.assertEqual(observed["exit_code"], 3)
         self.assertEqual(observed["error_code"], "COMMAND_FAILED")
-        self.assertIn("HEADER", observed["output"])
-        self.assertIn("FAILURE", observed["output_tail"])
-        self.assertEqual(len(observed["output"].encode()), 6 * 1024)
-        self.assertEqual(len(observed["output_tail"].encode()), 18 * 1024)
+        self.assertIn("HEADER", head)
+        self.assertIn("FAILURE", tail)
+        self.assertEqual(len(head.encode()), 6 * 1024)
+        self.assertEqual(len(tail.encode()), 18 * 1024)
         self.assertTrue(observed["truncated"])
         self.assertTrue(observed["has_more"])
         self.assertNotIn("cwd", observed)
@@ -497,9 +500,9 @@ class TurnLifecycleTests(StorageCase):
         agent = self.agent(completion(None, [poll]), completion('verified'))
         with patch('miniagent.core.INTERACTIVE_WAIT_MS', 10):
             self.assertTrue(agent.run('wait for the result', interactive=True))
-        result = json.loads(agent.client.requests[-1]['messages'][-1]['content'])
+        result, body = parse_observation(agent.client.requests[-1]['messages'][-1]['content'])
         self.assertTrue(result['complete'])
-        self.assertIn('finished', result['output'])
+        self.assertIn('finished', body or '')
 
     def test_launch_only_can_finish_while_job_is_live(self):
         command = python_command('import time; time.sleep(10)')

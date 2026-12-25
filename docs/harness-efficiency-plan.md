@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
-**状态：P0 与 P1（含 RAG 隔离默认禁用）已实施，P2 规划中。** 本文档记录面向日常通用编码场景的 Harness 工具效率改进路线，目标是在不削弱 MiniAgent 原子写入、跨平台检索、安全边界与审批机制的前提下，降低无效工具调用、减少上下文膨胀和编辑摩擦。
+**状态：P0、P1（含 RAG 隔离默认禁用）与 P2 已全部实施。** 本文档记录面向日常通用编码场景的 Harness 工具效率改进路线，目标是在不削弱 MiniAgent 原子写入、跨平台检索、安全边界与审批机制的前提下，降低无效工具调用、减少上下文膨胀和编辑摩擦。
 
 ## 问题依据（剥离实验干扰后的实测差距）
 
@@ -37,11 +37,12 @@
    - 位置：`miniagent/rag/`（`__init__.py`、`documents.py`、`embedding.py`、`knowledge.py`、`tools.py`、`management.py`）、`miniagent/cli.py`、`miniagent/management.py`、`miniagent/profiles.py`、`pyproject.toml`、`scripts/build_release.py`
    - 落地：语料库、文档解析与向量检索实现整体迁入 `miniagent/rag/`（原顶层模块保留薄兼容别名），默认关闭；需显式传入 `--enable-rag` 或设置 `MINIAGENT_ENABLE_RAG=1` 启用。关闭时不暴露语料工具、不扫描语料库，`/corpus`、`/embedding`、Web `/documents` 与 `/skills link` 均返回明确提示，同时保持 `/skills` 与 `/agent` 正常工作。
 
-### P2：探索性观察格式优化
+### P2：模型侧观察去 JSON 转义（已落地）
 
-6. **评估 `read_file` 与 `run_command` 模型侧观察去 JSON 转义**
+7. **`read_file` 与 `run_command`/`poll_command` 模型侧观察采用轻量纯文本（已完成）**
    - 位置：`miniagent/budget.py`
-   - 方向：评估在 `model_observation()` 中对源码读取与命令输出采用轻量纯文本格式（首行元数据 + 原始正文），避免 `\n` / `\"` / `\\` 二次转义造成的 ~12% 体积膨胀与上下文抄写失真；需验证与日志回放、截断策略及现有测试的兼容性。
+   - 落地：`model_observation()` 对非空 `read_file` 正文与命令 `output`/`output_tail` 输出 `<首行紧凑元数据 JSON>\n<原始正文>`（同时存在首尾时以 `[... omitted ...]` 分隔），消除 `\n`、`\"`、`\\` 二次 JSON 转义；归档 JSON 保持不变，`preview_result()`、`tool_statistics()` 与压缩 `message_detail()` 通过 `parse_observation()` 完整保留运行元数据与精确体积统计。
+   - 离线实测：在 `core.py`/`registry.py`/`budget.py`/`processes.py` 4 个仓库核心文件上，仅字符估算口径即减少 4.0%–5.8%（实际 BPE 对引号/反斜杠/换行丰富的代码收益更高），且模型可直接按原始源码构造 `edit_file`。
 
 ## 保留的 MiniAgent 优势（改版红线）
 

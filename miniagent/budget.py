@@ -64,6 +64,67 @@ def _command_observation(result):
     return {key: result[key] for key in keys if key in result and result[key] is not None}
 
 
+def parse_observation(content):
+    """Parse either a JSON tool observation or a <meta-json>\\n<raw-text> observation."""
+    if not isinstance(content, str):
+        return {}, None
+    try:
+        value = json.loads(content)
+        return (value, None) if isinstance(value, dict) else ({}, None)
+    except ValueError:
+        head, sep, body = content.partition("\n")
+        if not sep:
+            return {}, None
+        try:
+            value = json.loads(head)
+        except ValueError:
+            return {}, None
+        return (value, body) if isinstance(value, dict) else ({}, None)
+
+
+def _format_text_observation(meta, primary=None, tail=None):
+    parts = [part for part in (primary, tail) if isinstance(part, str) and part]
+    if not parts:
+        return json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+    header = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+    body = parts[0] if len(parts) == 1 else parts[0] + "\n[... omitted ...]\n" + parts[1]
+    return header + "\n" + body
+
+
+def _project_command(result):
+    projected = _command_observation(result)
+    if "complete" not in projected:
+        return json.dumps(projected, ensure_ascii=False, separators=(",", ":"))
+    output = projected.get("output")
+    tail = projected.get("output_tail")
+    if not ((isinstance(output, str) and output) or (isinstance(tail, str) and tail)):
+        return json.dumps(projected, ensure_ascii=False, separators=(",", ":"))
+    meta = {k: v for k, v in projected.items() if k not in ("output", "output_tail")}
+    return _format_text_observation(meta, output, tail)
+
+
+def _project_discovery(result, name):
+    if name == "search_text" and "matches" in result:
+        try:
+            result["matches"] = _group_matches(result["matches"])
+        except (KeyError, TypeError):
+            return None
+    if name == "read_file":
+        result.pop("offset", None)
+        if not result.get("next_column"):
+            result.pop("next_column", None)
+    if not result.get("truncated"):
+        result.pop("next_offset", None)
+        result.pop("truncated", None)
+    result.pop("engine", None)
+    for key in ("scan_truncated", "skipped_files", "skipped_directories"):
+        if not result.get(key):
+            result.pop(key, None)
+    if name == "read_file" and isinstance(result.get("content"), str) and result["content"]:
+        return _format_text_observation(result, result.pop("content"))
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+
 def model_observation(message, name):
     """Project the local observation onto the fields needed by the model."""
     if name not in ALL_EDIT_TOOLS | COMMAND_TOOLS | DISCOVERY_TOOLS:
@@ -75,30 +136,15 @@ def model_observation(message, name):
     if not isinstance(result, dict):
         return message
     if name in COMMAND_TOOLS:
-        result = _command_observation(result)
-    elif result.get("ok") is not True:
+        return {**message, "content": _project_command(result)}
+    if result.get("ok") is not True:
         return message
-    elif name in ALL_EDIT_TOOLS:
+    if name in ALL_EDIT_TOOLS:
         result.pop("diff", None)
         result.pop("diff_truncated", None)
-    else:
-        if name == "search_text" and "matches" in result:
-            try:
-                result["matches"] = _group_matches(result["matches"])
-            except (KeyError, TypeError):
-                return message
-        if name == "read_file":
-            result.pop("offset", None)
-            if not result.get("next_column"):
-                result.pop("next_column", None)
-        if not result.get("truncated"):
-            result.pop("next_offset", None)
-            result.pop("truncated", None)
-        result.pop("engine", None)
-        for key in ("scan_truncated", "skipped_files", "skipped_directories"):
-            if not result.get(key):
-                result.pop(key, None)
-    return {**message, "content": json.dumps(result, ensure_ascii=False, separators=(",", ":"))}
+        return {**message, "content": json.dumps(result, ensure_ascii=False, separators=(",", ":"))}
+    projected = _project_discovery(result, name)
+    return message if projected is None else {**message, "content": projected}
 
 
 def estimate_tokens(value) -> int:
@@ -166,10 +212,7 @@ def preview_result(message, limit):
     if message.get("role") != "tool" or len(message["content"]) <= limit:
         return message
     content = message["content"]
-    try:
-        value = json.loads(content)
-    except ValueError:
-        value = {}
+    value, body = parse_observation(content)
     keep = ("ok", "error_code", "error", "retryable", "next_action", "guidance", "recent_editors",
             "exit_code", "status", "complete", "job_id", "purpose",
             "elapsed", "timeout", "remaining",
@@ -182,7 +225,8 @@ def preview_result(message, limit):
     if "recovery" in result:
         _edit_diagnostics(result, value, limit)
     else:
-        result["preview"] = content[:limit // 2] + "\n[... omitted ...]\n" + content[-limit // 2:]
+        source = body if body is not None else content
+        result["preview"] = source[:limit // 2] + "\n[... omitted ...]\n" + source[-limit // 2:]
     bounded = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
     return {**message, "content": bounded} if len(bounded) < len(content) else message
 
@@ -247,9 +291,8 @@ def tool_statistics(messages):
         call = calls[item["tool_call_id"]]
         content = model_observation(item, call["name"])["content"]
         call["result"] = estimate_tokens(content)
-        try:
-            result = json.loads(content)
-        except ValueError:
+        result, _ = parse_observation(item["content"])
+        if not result:
             continue
         if _known_outcome(result):
             call["outcome"] = "failed" if result.get("ok") is False else "ok"
