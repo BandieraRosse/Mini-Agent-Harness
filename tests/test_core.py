@@ -77,6 +77,17 @@ class AgentTests(StorageCase):
         self.assertEqual(agent.request_messages.call_count, 3)
         self.assertEqual(agent.client.requests[-1]["messages"][-1]["content"], "follow up")
 
+    def test_automatic_compaction_respects_experiment_overrides_and_clears_projection(self):
+        agent = self.agent(completion())
+        agent.compact = Mock(return_value=False)
+        self.assertTrue(agent.run("inspect"))
+        agent.compact.assert_called_once_with()
+        self.assertEqual(agent.client.requests[-1]["messages"][-1]["content"], "inspect")
+        agent.compact.side_effect = ValueError("compaction failed")
+        with self.assertRaisesRegex(ValueError, "compaction failed"):
+            agent.run("next")
+        self.assertIsNone(agent._sized_projection)
+
     def test_plan_restore_displays_snapshot_without_executing_steps(self):
         from miniagent.ui import Terminal
         approve = Mock()

@@ -46,6 +46,7 @@ class Agent:
         self.phase_diagnostics = phase_diagnostics
         self.vision = "auto"
         self._usage_cache = None
+        self._sized_projection = None
         self.inbox = SessionChannel(session, ui, tools)
         if hasattr(ui, "inbox"):
             ui.inbox = self.inbox
@@ -120,27 +121,24 @@ class Agent:
             raise
 
     def compact(self, force=False, *, instructions=""):
-        compacted, _ = self._compact(force, instructions)
-        return compacted
-
-    def _compact(self, force, instructions):
-        """Reuse the sized projection only within the current request, before any compaction."""
         instructions = self.session.redact(instructions.strip()) if instructions else ""
         label = '正在手动压缩上下文' if force else '正在压缩上下文'
         if self.context_chars is not None and "context_refs" not in self.session.data:
-            return self._compact_chars(force, instructions, label), None
+            return self._compact_chars(force, instructions, label)
         self.ui.check_cancelled()
         b = self.compaction_budgets
         prefix = self.request_messages(fit=False)
         before = self._request_size(prefix)
         reserve = b.index + b.instructions + b.output + b.margin
         if not force and before < self.compaction_threshold():
-            return False, prefix
+            if self._sized_projection is not None:
+                self._sized_projection.extend(prefix)
+            return False
         started = time.monotonic()
         report = CompactRecord(before, b.target, reserve, force, recent=b.recent, keep=b.keep, instructions=instructions)
         try:
             with phase(self.ui, label):
-                return self._compact_tokens(report, started, prefix), None
+                return self._compact_tokens(report, started, prefix)
         except BaseException as error:
             report.diagnostics.update(status="aborted", error=type(error).__name__)
             self.ui.compaction(report, error=self.session.redact(str(error) or "已中断"),
@@ -492,12 +490,19 @@ class Agent:
         self._sync_vision()
         if images.reserve(self.session) >= self.input_budget:
             raise ValueError("请减少附件数量或增加上下文窗口。")
-        compacted, prefix = self._compact(False, "")
+        # Preserve compact() overrides used by experiment harnesses. A projection
+        # is reusable only for this call, and only when no compaction occurred.
+        self._sized_projection = []
+        try:
+            compacted = self.compact()
+            prefix = self._sized_projection
+        finally:
+            self._sized_projection = None
         # Compression can take minutes. Drain again before building the request,
         # never while the compactor is indexing the original history.
         if compacted and self._append_pending_inputs():
             followup = True
-        return followup, prefix if prefix is not None else self.request_messages()
+        return followup, prefix if prefix and not compacted else self.request_messages()
 
     def _request_reply(self, pending_jobs, number, messages):
         goals.check(self.session)
