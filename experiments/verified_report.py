@@ -35,6 +35,11 @@ def _counts(record):
         if value is not None and (type(value) is not int or value < 0):
             raise ValueError(f"Invalid {field}")
         counts[field] = value
+    if "compactions" in record or "fallbacks" in record:
+        total, failed = record.get("compactions"), record.get("fallbacks")
+        if type(total) is not int or type(failed) is not int or not 0 <= failed <= total:
+            raise ValueError("Invalid compaction counters")
+        counts.update(compactions=total, fallbacks=failed)
     if type(record["seconds"]) not in (float, int) or not 0 <= record["seconds"] < 1e7:
         raise ValueError("Invalid duration")
     counts["seconds"] = record["seconds"]
@@ -88,6 +93,11 @@ def collect(path, control=None):
         data[name] = manifest[name]
     data["goal"] = manifest.get("goal") is True
     data["harness"] = _label(manifest.get("harness", "miniagent"))
+    if "context_tokens" in manifest:
+        window = manifest["context_tokens"]
+        if type(window) is not int or window <= data["max_tokens"] + 4096:
+            raise ValueError("Invalid context_tokens")
+        data["context_tokens"] = window
     if "resume_after" in manifest:
         step = manifest["resume_after"]
         if (not data["goal"] or type(step) is not int or not 0 < step < data["steps"]
@@ -133,6 +143,10 @@ def aggregate(data):
                       check_passed=sum(r["check_passed"] for r in rows))
     if all("control_passed" in r for r in rows):
         totals["control_passed"] = sum(r["control_passed"] for r in rows)
+    if all("compactions" in r for r in rows):
+        totals.update(compactions=sum(r["compactions"] for r in rows),
+                      fallbacks=sum(r["fallbacks"] for r in rows),
+                      compacted_cases=sum(r["compactions"] > 0 for r in rows))
     return {**{name: outcomes[name] for name in OUTCOMES}, **totals, "n": len(rows),
             "mean_tools": mean(sum(r["calls"].values()) for r in rows),
             "mean_requests": mean(r["requests"] for r in rows),
@@ -142,6 +156,8 @@ def aggregate(data):
 
 
 def paired(before, after):
+    if before.get("context_tokens") != after.get("context_tokens"):
+        raise ValueError("Cannot pair different context_tokens settings")
     for key in ("model", "effort", "api", "prompt_sha256", "steps", "max_tokens", "timeout"):
         if before[key] != after[key]:
             raise ValueError(f"Cannot pair different {key} settings")

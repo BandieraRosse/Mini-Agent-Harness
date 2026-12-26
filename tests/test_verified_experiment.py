@@ -89,6 +89,25 @@ class VerifiedReportTests(unittest.TestCase):
         stats = report.aggregate(report.collect(self.run))
         self.assertEqual((stats["restarted"], stats["check_passed"], stats["resolved"]), (2, 2, 1))
 
+    def test_window_override_and_compaction_counters_do_not_change_older_results(self):
+        initial = report.collect(self.run)
+        self.assertNotIn("compactions", report.aggregate(initial))
+        self.save("manifest", dict(self.manifest, context_tokens=32768))
+        for iid in self.ids:
+            self.save(iid, dict(self.row, instance_id=iid, patch_bytes=5 if iid == self.a else 0,
+                                compactions=2 if iid == self.a else 0, fallbacks=int(iid == self.a)))
+        changed = report.collect(self.run)
+        stats = report.aggregate(changed)
+        self.assertEqual((stats["compactions"], stats["fallbacks"], stats["compacted_cases"]), (2, 1, 1))
+        with self.assertRaisesRegex(ValueError, "context_tokens"):
+            report.paired(initial, changed)
+        self.save(self.a, dict(self.row, instance_id=self.a, patch_bytes=5, compactions=0, fallbacks=1))
+        with self.assertRaisesRegex(ValueError, "compaction"):
+            report.collect(self.run)
+        self.save("manifest", dict(self.manifest, context_tokens=100))
+        with self.assertRaisesRegex(ValueError, "context_tokens"):
+            report.collect(self.run)
+
     def test_metrics_count_only_observed_calls_and_do_not_include_command_text(self):
         from tests.test_core import call
         messages = [

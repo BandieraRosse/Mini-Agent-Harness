@@ -104,6 +104,15 @@ def run_agent(box, prompt, config, key, args):
 
     root = box.host_testbed.resolve()
     usage = []
+    compression = Counter(compactions=0, fallbacks=0)
+
+    class MeasuredAgent(Agent):
+        def compact(self, *args, **kwargs):
+            changed = super().compact(*args, **kwargs)
+            if changed:
+                compression["compactions"] += 1
+                compression["fallbacks"] += int(bool(self.session.data.get("context_failure")))
+            return changed
 
     class LocalTools(ToolRegistry):
         def _allowed(self, name):
@@ -149,7 +158,8 @@ def run_agent(box, prompt, config, key, args):
                 fixed = redact.value(fixed_messages(root))
                 fixed[0]["content"] = fixed[0]["content"].split("\n\nWorkspace: ")[0] + (
                     "\n\nWorkspace: /testbed (Linux, Bash, offline). Use repository-relative paths and cwd.")
-                agent = Agent(client, session, tools, fixed, ui, max_rounds=steps)
+                window = {"context_tokens": args.context_tokens} if args.context_tokens else {}
+                agent = MeasuredAgent(client, session, tools, fixed, ui, max_rounds=steps, **window)
                 ui._cancel_event = client.cancel_event = processes.cancel_event = cancel
                 if args.goal:
                     from miniagent.goals import Options, pursue
@@ -189,7 +199,7 @@ def run_agent(box, prompt, config, key, args):
     extra = {}
     if args.resume_after:
         extra = dict(restarted=restarted, check_passed=session.data.get("goal", {}).get("passed") is True)
-    return {"stop": stop, "seconds": round(time.monotonic() - started, 2), **extra,
+    return {"stop": stop, "seconds": round(time.monotonic() - started, 2), **extra, **compression,
             **metrics(session.messages, usage)}
 
 
@@ -284,6 +294,7 @@ def main():
     parser.add_argument("--steps", type=int, default=50)
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--context-tokens", type=int, help="Override MiniAgent's estimated context window")
     parser.add_argument("--ids", nargs="+")
     parser.add_argument("--grade", action="store_true")
     parser.add_argument("--goal", action="store_true", help="Exercise the opt-in goal loop")
@@ -293,8 +304,10 @@ def main():
     args = parser.parse_args()
     if args.resume_after is not None and not (args.goal and 0 < args.resume_after < args.steps):
         parser.error("--resume-after needs --goal and a point inside the round budget")
-    if args.reference and (args.goal or args.api != "responses"):
-        parser.error("the reference adapter requires Responses without goal mode")
+    if args.reference and (args.goal or args.api != "responses" or args.context_tokens is not None):
+        parser.error("the reference adapter requires Responses without goal mode or context overrides")
+    if args.context_tokens is not None and args.context_tokens <= 16384 + 4096:
+        parser.error("the window must leave room for input, 16384 output and 4096 reserved tokens")
     if min(args.steps, args.timeout, args.workers) <= 0:
         parser.error("budgets and workers must be positive")
     os.environ.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1")
@@ -327,6 +340,8 @@ def main():
                         prompt_sha256=hashlib.sha256(suite.TASK_PROMPT_TEMPLATE.encode()).hexdigest())
         if args.goal:
             manifest["goal"] = True
+        if args.context_tokens:
+            manifest["context_tokens"] = args.context_tokens
         if args.resume_after:
             manifest.update(resume_after=args.resume_after, check="git diff --check")
         if args.reference:
