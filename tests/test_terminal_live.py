@@ -1626,13 +1626,29 @@ class LiveTerminalTests(unittest.TestCase):
             names = ['initial', 'up', 'older', 'new_output', 'down', 'end', 'follow']
             reached = {name: threading.Event() for name in names}
             stage, frames = ['initial'], {}
+            processed = set()
+
+            def after_key(_):
+                processed.add(stage[0])
 
             def rendered(app, text):
                 if env.ui.editor.default_buffer.text != 'draft':
                     return
+                # Redraws can happen between the sender announcing a step and
+                # the UI thread actually processing that key or new notice.
+                name = stage[0]
+                if name in frames:
+                    return
+                if name == 'initial':
+                    app.key_processor.after_key_press += after_key
+                elif name == 'new_output':
+                    if 'appended output' not in text:
+                        return
+                elif name not in processed:
+                    return
                 info = app.transcript_window.render_info
-                frames[stage[0]] = (info.visible_line_to_row_col[0][0], info.window_height)
-                reached[stage[0]].set()
+                frames[name] = (info.visible_line_to_row_col[0][0], info.window_height)
+                reached[name].set()
             self.observe(env.ui, rendered)
 
             def keys():

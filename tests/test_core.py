@@ -472,7 +472,9 @@ class AgentTests(StorageCase):
         agent = self.agent(completion(None, [
             call("search", json.dumps({"query": "needle", "files_only": True}), "search_text"),
             call("denied", json.dumps({"path": "new.py", "content": "new"}), "write_file"),
-            call("command", json.dumps({"command": "echo finished", "yield_time_ms": 5000, "max_output_bytes": 256}), "run_command"),
+            # This test asserts a terminal observation in the next request.
+            # Do not ask a slow-starting shell to yield an intermediate job.
+            call("command", json.dumps({"command": "echo finished", "max_output_bytes": 256}), "run_command"),
         ]), completion("done"))
         self.assertTrue(agent.run("inspect and verify"))
         outputs = {m["tool_call_id"]: parse_observation(m["content"]) for m in agent.client.requests[1]["messages"] if m["role"] == "tool"}
