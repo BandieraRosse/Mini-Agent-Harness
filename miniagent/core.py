@@ -503,6 +503,11 @@ class Agent:
         messages = self.request_messages()
         self.inbox.inject(messages, lambda batch: self._request_size(batch) <= self.input_budget)
         inject_sudo_notice(messages, self.tools, lambda batch: self._request_size(batch) <= self.input_budget)
+        original = messages
+        if note := goals.budget_notice(self.session, number, self.max_rounds):
+            candidate = [*messages, {"role": "user", "content": note}]
+            if self._request_size(candidate) <= self.input_budget:
+                messages = candidate
         if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
@@ -518,7 +523,7 @@ class Agent:
             message["completion_deferred"] = True
             final = bool(blockers)
         self.session.data["status"] = "running"
-        if request is messages:
+        if request is original:
             reply = next(model_history([message]))
             self.calibration.observe(messages, self.tools.schemas, self.client.config, response.get("usage"), reply)
             self.session.data["context_measurement"] = self.calibration.measurement

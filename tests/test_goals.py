@@ -167,6 +167,28 @@ class GoalTests(StorageCase):
         self.assertEqual(outcomes, dict(early=False, a=True, write=True, stale=False, b=True, audit=True))
         self.assertTrue(self.session.data["goal"]["passed"])
 
+    def test_limits_are_visible_at_milestones_without_persisting_stale_counts(self):
+        first = self.agent(metered(tools(call("list", "{}", "list_directory"))),
+                           metered(tools(report())), metered(completion()), max_rounds=3)
+        self.assertTrue(self.pursue(first, tokens=60))
+        notices = [r["messages"][-1]["content"] for r in first.client.requests]
+        self.assertIn("3 model replies", notices[0])
+        self.assertIn("60 input + output", notices[0])
+        self.assertIn("separate replies", notices[1])
+        self.assertNotIn("separate replies", notices[2])
+        self.assertFalse(any("Remaining this run" in str(m) for m in self.session.messages))
+        self.assertEqual(goals.budget_notice(self.session, 1, None), "")
+        self.assertEqual(goals.budget_notice(self.session, 5, 50), "")
+        self.assertIn("2 model replies", goals.budget_notice(self.session, 49, 50))
+
+    def test_time_and_token_warnings_respect_remaining_budget(self):
+        self.session.data["goal"] = dict(status="active", audit_from=0, until=2000, tokens=1000, used=840)
+        with patch("miniagent.goals.time.time", return_value=1900):
+            note = goals.budget_notice(self.session, 5, None)
+        self.assertIn("100s until", note)
+        self.assertIn("160 input + output", note)
+        self.assertNotIn("model replies", note)
+
     def test_check_follows_only_matching_task_across_polls(self):
         goal = self.session.data["goal"] = dict(status="active", check="python tests.py")
         self.session.data["active_turn"] = {"jobs": []}

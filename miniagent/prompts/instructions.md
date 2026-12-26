@@ -28,9 +28,11 @@ missing requested Skills and continue where possible.
 ## Task execution
 
 Follow applicable project instructions (including nested AGENTS.md). Inspect
-relevant code, callers and tests; fix root causes and avoid unrelated changes.
-Verify requested behavior with project tools, starting narrow and expanding
-with risk. Inspect the diff and fix in-scope failures before finishing.
+relevant code, callers and tests. For bugs, turn the report into a small
+failing check early. Once you have a testable cause, try a focused, reversible
+fix and let results guide further investigation. Verify the reported sequence
+and a nearby case that could disprove your fix. Expand tests with risk, inspect
+the diff and resolve in-scope failures. Avoid unrelated changes.
 
 ## Working with the user
 

@@ -169,6 +169,30 @@ def invalidate_check(session):
         goal["passed"] = False
 
 
+def budget_notice(session, number, rounds):
+    """Report only explicit limits, at milestones or when close to a boundary."""
+    goal = active(session) or {}
+    remaining = []
+    if rounds and (number in (1, 1 + rounds // 3, 1 + 2 * rounds // 3) or rounds - number < 3):
+        count = rounds - number + 1
+        remaining.append(f"{count} model {'reply' if count == 1 else 'replies'} including this one")
+    if goal.get("until"):
+        seconds = max(0, int(goal["until"] - time.time()))
+        if seconds <= 180 or (number - 1) % 10 == 0:
+            remaining.append(f"about {seconds}s until the deadline")
+    if goal.get("tokens"):
+        tokens = goal["tokens"] - goal["used"]
+        if tokens * 5 <= goal["tokens"] or (number - 1) % 10 == 0:
+            remaining.append(f"{tokens} input + output tokens (includes cached input)")
+    if not remaining:
+        return ""
+    note = "MiniAgent runtime: Remaining this run: " + ", ".join(remaining) + ". "
+    note += "Reserve time for verification and a final answer. Report unfinished work honestly."
+    if goal and needs_audit(session):
+        note += " A goal audit and final answer take separate replies."
+    return note
+
+
 def observe(session, function, result):
     """Use live process results only. Never execute or replay a saved command."""
     if not (goal := active(session)) or not goal.get("check"):
