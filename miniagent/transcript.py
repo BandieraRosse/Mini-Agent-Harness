@@ -69,6 +69,7 @@ class TextRecord:
     body_tokens: int | None = None
     elapsed: float | None = None
     expanded: bool = False
+    interrupted: bool = False
     _rendered_source: tuple | None = field(default=None, init=False, repr=False)
     _rendered: list = field(default_factory=list, init=False, repr=False)
 
@@ -81,6 +82,24 @@ class TextRecord:
         self.text = text
         if not was_long:
             self.expanded = self.long_input()
+
+    def finalize_stream(self, tail):
+        text = tail + '\n\n'
+        self.update_reply(self.text + text)
+        self.body_tokens = estimate_tokens(self.text[:-2])
+        return text
+
+    def finalize_interrupted(self, events):
+        """Preserve already-redacted text without flushing a partial secret tail."""
+        if not self.text.strip():
+            events[:] = [event for event in events if event is not self]
+            return ''
+        suffix = '' if self.text.endswith('\n\n') else ('\n' if self.text.endswith('\n') else '\n\n')
+        if suffix:
+            self.update_reply(self.text + suffix)
+        self.interrupted = True
+        self.body_tokens = estimate_tokens(self.text.strip())
+        return suffix
 
     def has_band(self):
         return self.style == 'user' and self.body_tokens is not None
@@ -288,6 +307,11 @@ class Transcript:
         yield from self._metadata(record, enhanced)
 
     def _metadata(self, record, enhanced):
+        if record.interrupted and (enhanced or self.detailed):
+            time = '' if record.elapsed is None else f'{record.elapsed:.2f}s · '
+            tokens = '' if record.body_tokens is None else f'≈{record.body_tokens:,} tokens · '
+            yield 'class:tool.muted', f'  {time}{tokens}已中断（已保留输出，未写入会话）\n'
+            return
         if record.body_tokens is not None and (enhanced or self.detailed):
             if self.detailed:
                 yield self._body_count(record)
@@ -347,7 +371,8 @@ class Transcript:
             if event is getattr(self, 'stream_record', None):
                 return None
             return ('text', width, self.detailed, event.expanded, enhanced, secrets,
-                    len(event.text), event.elapsed, event.body_tokens, event.style, event.markdown)
+                    len(event.text), event.elapsed, event.body_tokens, event.style, event.markdown,
+                    event.interrupted)
         if isinstance(event, ToolRecord):
             if event.streaming or event.status_provider is not None or event.result is None:
                 return None

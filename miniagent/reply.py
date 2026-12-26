@@ -99,7 +99,9 @@ def discard_reply(ui, config, interrupted):
         ui.finish_summary(interrupted=True)
         ui.end_request()
     ui.discard_tool_stream(interrupted=True)
-    if getattr(config, "uses_responses", False) and _preview_enabled(ui):
+    if interrupted:
+        ui.end_stream(interrupted=True)
+    elif getattr(config, "uses_responses", False) and _preview_enabled(ui):
         ui.reconcile_preview(None)
     else:
         ui.end_stream()

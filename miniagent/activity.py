@@ -15,15 +15,19 @@ class Activity:
         if self._on_change is not None:
             self._on_change()
 
-    def reset(self, phase='', *, sent=0, retry_until=0):
+    def reset(self, phase='', *, sent=0, retry_until=0, reconnecting=False):
         self.started = monotonic()
         self.sent = sent
         self.received = self.units = 0
         self.retry_until = retry_until
+        self.reconnecting = reconnecting
         self.phase = phase
 
-    def attempt(self, sent=0):
-        self.reset('正在等待模型响应', sent=sent)
+    def attempt(self, sent=0, *, reconnect_attempt=0):
+        if reconnect_attempt > 0:
+            self.reset(f'正在重连（第 {reconnect_attempt} 次尝试）', sent=sent, reconnecting=True)
+        else:
+            self.reset('正在等待模型响应', sent=sent)
         self._notify()
 
     def retry(self, number, limit, delay, status=None):
@@ -33,10 +37,28 @@ class Activity:
         self.started = started
         self._notify()
 
+    def reconnect(self, number, delay, reason='网络连接中断'):
+        started = monotonic()
+        self.reset(f'网络波动，持续重连（{reason} · 第 {number} 次）',
+                   retry_until=started + delay, reconnecting=True)
+        self.started = started
+        self._notify()
+
+    def waiting_tail(self):
+        if self.phase != '正在等待响应收尾':
+            self.phase = '正在等待响应收尾'
+            self.reconnecting = False
+            self._notify()
+
     def receive(self, size):
         previous = self.received
         self.received = size
-        if not previous and size:
+        recovered = bool(size and self.reconnecting)
+        if recovered:
+            self.reconnecting = False
+            if self.phase.startswith('正在重连'):
+                self.phase = '正在等待模型响应'
+        if (not previous and size) or recovered:
             self._notify()
 
     def delta(self, kind, part):
@@ -44,6 +66,7 @@ class Activity:
             return
         from .budget import token_units
         previous_phase, previous_units = self.phase, self.units
+        self.reconnecting = False
         self.units += token_units(part)
         self.phase = PHASES[kind]
         if self.phase != previous_phase or not previous_units:
@@ -51,7 +74,10 @@ class Activity:
 
     def label(self):
         if self.retry_until:
-            return f'{self.phase} · {max(0, self.retry_until - monotonic()):.1f}s 后重试 · Esc 暂停'
+            wait = max(0, self.retry_until - monotonic())
+            if self.reconnecting:
+                return f'{self.phase} · {wait:.1f}s 后重试（恢复后自动继续）· Esc 暂停'
+            return f'{self.phase} · {wait:.1f}s 后重试 · Esc 暂停'
         parts = [self.phase, f'{int(monotonic() - self.started)}s']
         if self.sent:
             parts.append('↑ ' + byte_count(self.sent))
@@ -59,6 +85,8 @@ class Activity:
             parts.append('↓ ' + byte_count(self.received))
         if self.units:
             parts.append(f'≈{(self.units + 5) // 6:,} tokens')
+        if self.reconnecting:
+            parts.append('Esc 暂停')
         return ' · '.join(parts)
 
 
@@ -107,6 +135,23 @@ def command_times(result, running, detailed):
         yield f"剩余 {result['remaining']:g}s"
         if result.get("quiet_seconds", 0) >= 30:
             yield f"{result['quiet_seconds']}s 无新输出"
+
+
+def footer_state(ui):
+    if ui._stopping:
+        return '正在停止…'
+    if ui._approval:
+        return '等待审批'
+    if ui._busy and getattr(ui.activity, 'reconnecting', False):
+        return '等待网络恢复（持续重连中）'
+    if ui._busy and ui.activity.phase:
+        return '执行中'
+    if ui._busy:
+        tool = ui.current_tool
+        if tool and tool.name == 'poll_command':
+            return '正在等待后台任务'
+        return '正在执行工具' if tool else '正在请求模型'
+    return '等待输入'
 
 
 def activity_label(ui):

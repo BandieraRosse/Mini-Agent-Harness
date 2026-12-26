@@ -22,7 +22,11 @@ from .config import Config, _clean_key
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_EVENT_BYTES = 1024 * 1024
 KEEPALIVE_TTL = 60.0
+STREAM_TAIL_TIMEOUT = 10.0
+RECONNECT_INITIAL_DELAY = 2.0
+RECONNECT_MAX_DELAY = 60.0
 TRANSIENT_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
+STREAM_NETWORK_ERRORS = (TimeoutError, socket.timeout, urllib.error.URLError, OSError, http.client.HTTPException)
 _ORIG_DO_OPEN = urllib.request.AbstractHTTPHandler.do_open
 
 
@@ -75,6 +79,27 @@ class _ReadSocket:
 
     def __getattr__(self, name):
         return getattr(self._sock, name)
+
+
+def _is_permanent_tls_error(error) -> bool:
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    return isinstance(reason, ssl.SSLCertVerificationError)
+
+
+def _network_failure_label(error) -> str:
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    for kind, label in (
+        (ssl.SSLEOFError, "TLS 连接中断"),
+        (ssl.SSLError, "TLS 握手失败"),
+        (socket.gaierror, "DNS 解析失败"),
+        ((TimeoutError, socket.timeout), "连接超时"),
+        (ConnectionRefusedError, "连接被拒绝"),
+        ((ConnectionResetError, http.client.RemoteDisconnected), "连接被重置"),
+        (http.client.IncompleteRead, "响应流中断"),
+    ):
+        if isinstance(reason, kind):
+            return label
+    return "网络连接失败"
 
 
 def _connection_failure(error):
@@ -177,36 +202,58 @@ def _terminal_event(pending, terminal_events):
     return isinstance(parsed, dict) and (parsed.get("error") or parsed.get("type") in terminal_events)
 
 
-def _events(response: Any, terminal: str = "[DONE]", *, terminal_events=(), activity=None) -> Iterator[str]:
+def _eof_terminal_event(data, terminal, terminal_events, events):
+    # Some compatible gateways close immediately after the terminal
+    # line. Accept only the explicit marker, never an unfinished chunk.
+    pending = "\n".join(data)
+    if pending == terminal:
+        return pending, True
+    if pending and _terminal_event(pending, terminal_events):
+        return pending, False
+    raise _StreamEnded(
+        f"API stream ended before {terminal}; no tool calls were accepted "
+        f"(SSE events={events}, pending event={'yes' if data else 'no'})",
+        retryable=True)
+
+
+def _decode_sse_line(raw):
+    try:
+        return raw.decode("utf-8").rstrip("\r\n")
+    except UnicodeError:
+        raise APIError("API stream contains invalid UTF-8") from None
+
+
+def _read_sse_line(response, data, terminal):
+    try:
+        return response.readline(MAX_EVENT_BYTES + 1)
+    except (TimeoutError, socket.timeout):
+        if terminal == "[DONE]" and data == ["[DONE]"]:
+            return b""
+        raise
+
+
+def _events(response: Any, terminal: str = "[DONE]", *, terminal_events=(), activity=None,
+            on_terminal_line=None) -> Iterator[str]:
     """Parse complete SSE events, including comments and multiline data fields."""
     data: list[str] = []
-    event_bytes = total_bytes = 0
-    events = 0
+    event_bytes = total_bytes = events = 0
     while True:
-        raw = response.readline(MAX_EVENT_BYTES + 1)
+        raw = _read_sse_line(response, data, terminal)
         if not raw:
-            # Some compatible gateways close immediately after the terminal
-            # line. Accept only the explicit marker, never an unfinished chunk.
-            pending = "\n".join(data)
-            if pending == terminal:
-                yield pending
+            pending, done = _eof_terminal_event(data, terminal, terminal_events, events)
+            yield pending
+            if done:
                 return
-            if pending and _terminal_event(pending, terminal_events):
-                yield pending
             raise _StreamEnded(
                 f"API stream ended before {terminal}; no tool calls were accepted "
-                f"(SSE events={events}, pending event={'yes' if data else 'no'})",
-                retryable=True)
+                f"(SSE events={events}, pending event=yes)", retryable=True)
         total_bytes += len(raw)
         if activity:
             activity.receive(total_bytes)
         event_bytes += len(raw)
         if event_bytes > MAX_EVENT_BYTES or total_bytes > MAX_RESPONSE_BYTES:
             raise APIError("API response exceeded the streaming size limit")
-        try:
-            line = raw.decode("utf-8").rstrip("\r\n")
-        except UnicodeError:
-            raise APIError("API stream contains invalid UTF-8") from None
+        line = _decode_sse_line(raw)
         if not line:
             if data:
                 events += 1
@@ -216,15 +263,20 @@ def _events(response: Any, terminal: str = "[DONE]", *, terminal_events=(), acti
         elif line.startswith("data:"):
             value = line[5:]
             data.append(value[1:] if value.startswith(" ") else value)
+            if on_terminal_line and terminal == "[DONE]" and data == ["[DONE]"]:
+                on_terminal_line()
         # SSE comments, event names, IDs, and retry fields carry no completion data.
 
 
 class Transport:
+    persistent_reconnect: bool = False
+
     def __init__(self, config: Config, api_key: str):
         self.config = config
         self._api_key = _clean_key(api_key)
         self.cancel_event: threading.Event | None = None
         self._active_socket = None
+        self._stream_timeout: float | None = None
         self._socket_lock = threading.Lock()
         self._pool = None
         self._pool_lock = threading.Lock()
@@ -257,7 +309,11 @@ class Transport:
                 except OSError:
                     pass
 
+    def set_stream_timeout(self, seconds: float | None) -> None:
+        self._stream_timeout = seconds
+
     def _release_socket(self):
+        self._stream_timeout = None
         with self._socket_lock:
             active, self._active_socket = self._active_socket, None
             if active is not None:
@@ -406,6 +462,9 @@ class Transport:
                     # is shut down. Bound each readiness wait instead. Do not use
                     # short socket timeouts: they poison buffered HTTP readers.
                     timeout = sock.gettimeout()
+                    override = connection._owner._stream_timeout
+                    if override is not None:
+                        timeout = override if timeout is None else min(timeout, override)
                     deadline = None if timeout is None else time.monotonic() + timeout
                     while True:
                         connection._owner.check_cancelled()
@@ -456,7 +515,27 @@ class Transport:
                 return self.redact(value)
         return None
 
-    def wait_retry(self, failure, attempt, progress, request_id, retry_after):
+    def _sleep_retry(self, delay: float) -> None:
+        if self.cancel_event is not None:
+            self.cancel_event.wait(delay)
+        else:
+            time.sleep(delay)
+
+    def wait_retry(self, failure, attempt, progress, request_id, retry_after, *, reconnect_attempts=0):
+        if (not progress["generated"]
+                and getattr(failure, "network_error", False)
+                and self.persistent_reconnect and self.config.max_retries > 0):
+            reconnect_attempts += 1
+            delay = max(retry_after, min(RECONNECT_INITIAL_DELAY * 2 ** (reconnect_attempts - 1),
+                                         RECONNECT_MAX_DELAY))
+            reason = getattr(failure, "retry_reason", "网络中断")
+            if activity := progress.get("activity"):
+                activity.reconnect(reconnect_attempts, delay, reason)
+            elif (reconnect_attempts == 1 or reconnect_attempts % 5 == 0) and hasattr(self, "notice"):
+                self.notice(f"网络连接中断（{reason}），第 {reconnect_attempts} 次重连将在 {delay:g}s 后进行；"
+                            "网络恢复后自动继续，按 Ctrl+C 可终止。")
+            self._sleep_retry(delay)
+            return attempt, reconnect_attempts
         if (progress["generated"]
                 or not failure.retryable or attempt >= self.config.max_retries):
             failure.request_id = failure.request_id or request_id
@@ -464,7 +543,5 @@ class Transport:
         delay = max(retry_after, min(0.5 * 2 ** attempt, 4.0))
         if activity := progress.get("activity"):
             activity.retry(attempt + 1, self.config.max_retries, delay, failure.status)
-        if self.cancel_event is not None:
-            self.cancel_event.wait(delay)
-        else:
-            time.sleep(delay)
+        self._sleep_retry(delay)
+        return attempt + 1, reconnect_attempts

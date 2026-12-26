@@ -15,7 +15,8 @@ from dataclasses import replace
 from . import __version__
 from . import capabilities, chat, native_search, responses
 from .protocol import Callbacks, _validate_completion
-from .transport import (Transport, APIError, _connection_failure, _events as _events,
+from .transport import (Transport, APIError, _StreamEnded, _connection_failure,
+                        _events as _events, _is_permanent_tls_error, _network_failure_label,
                         MAX_RESPONSE_BYTES, TRANSIENT_STATUSES, _retry_after)
 
 MISSING_REASONING = re.compile(
@@ -255,18 +256,52 @@ class ChatClient(Transport):
             finally:
                 self.record_traffic(len(request.data), body.received)
 
-    def _start_attempt(self, stream, sent):
+    def _start_attempt(self, stream, sent, *, reconnect_attempt=0):
         activity = self.activity if stream else None
         if activity:
-            activity.attempt(sent)
+            if reconnect_attempt > 0 and hasattr(activity, "attempt"):
+                try:
+                    activity.attempt(sent, reconnect_attempt=reconnect_attempt)
+                except TypeError:
+                    activity.attempt(sent)
+            else:
+                activity.attempt(sent)
         return {"generated": False, "activity": activity}
+
+    def _classify_failure(self, error, body_len, status, request_id, progress):
+        retry_after = 0
+        if isinstance(error, urllib.error.HTTPError):
+            failure, request_id, retry_after, missing = self._http_failure(error, body_len)
+            failure.http_rejection = not progress["generated"]
+            failure.missing_reasoning = missing
+            return failure, request_id, retry_after
+        if isinstance(error, (TimeoutError, socket.timeout)):
+            failure = APIError("API request timed out; try again or increase --timeout",
+                               status=status, retryable=True)
+            failure.network_error = True
+            failure.retry_reason = "响应超时" if status is not None else "连接超时"
+            failure.stream_started = progress["generated"] or status is not None
+            return failure, request_id, retry_after
+        if isinstance(error, (urllib.error.URLError, OSError, http.client.HTTPException)):
+            retryable = not _is_permanent_tls_error(error)
+            failure = APIError("API connection failed: " + _connection_failure(error),
+                               status=status, retryable=retryable)
+            failure.network_error = retryable
+            failure.retry_reason = _network_failure_label(error)
+            failure.stream_started = progress["generated"] or status is not None
+            return failure, request_id, retry_after
+        error.status = error.status or status
+        if isinstance(error, _StreamEnded) and not progress["generated"]:
+            error.network_error = True
+            error.retry_reason = "连接提前断开"
+        return error, request_id, retry_after
 
     def _send(self, config, body, callbacks, stream, diagnostics, once):
         decoder = responses if config.uses_responses else chat
-        for attempt in range(self.config.max_retries + 1):
+        attempt = reconnect_attempts = 0
+        while True:
             self.check_cancelled()
-            progress = self._start_attempt(stream, len(body))
-            retry_after = 0
+            progress = self._start_attempt(stream, len(body), reconnect_attempt=reconnect_attempts)
             request_id = status = None
             phase_fields = set() if diagnostics else None
             request = urllib.request.Request(
@@ -282,28 +317,24 @@ class ChatClient(Transport):
                     status = getattr(response, "status", None)
                     request_id = self._response_request_id(response)
                     self.check_cancelled()
-                    if stream:
-                        return decoder.stream(self, response, callbacks, progress, phase_fields)
-                    return self._read_json(response, phase_fields, progress, callbacks.text, decoder)
-            except urllib.error.HTTPError as error:
-                failure, request_id, retry_after, missing = self._http_failure(error, len(body))
-                failure.http_rejection = not progress["generated"]
-                failure.missing_reasoning = missing
-            except (TimeoutError, socket.timeout):
-                failure = APIError("API request timed out; try again or increase --timeout", retryable=True)
-            except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
-                failure = APIError("API connection failed: " + _connection_failure(error), retryable=True)
-            except APIError as error:
-                failure = error
-                failure.status = failure.status or status
+                    result = (decoder.stream(self, response, callbacks, progress, phase_fields) if stream
+                              else self._read_json(response, phase_fields, progress, callbacks.text, decoder))
+                    if reconnect_attempts > 0:
+                        self.notice(f"网络已恢复（第 {reconnect_attempts} 次重连成功），继续执行。")
+                    return result
+            except (urllib.error.HTTPError, TimeoutError, socket.timeout,
+                    urllib.error.URLError, OSError, http.client.HTTPException, APIError) as error:
+                failure, request_id, retry_after = self._classify_failure(
+                    error, len(body), status, request_id, progress)
             finally:
                 self._release_socket()
             self.check_cancelled()
             if once:
                 failure.request_id = failure.request_id or request_id
                 raise failure from None
-            self.wait_retry(failure, attempt, progress, request_id, retry_after)
-        raise AssertionError("unreachable")
+            attempt, reconnect_attempts = self.wait_retry(
+                failure, attempt, progress, request_id, retry_after,
+                reconnect_attempts=reconnect_attempts)
 
     def native_web_search(self, query: str, *, domains=None, max_results: int = 5, category: str = "auto") -> dict | None:
         """Run an isolated Responses web_search request for Gemini models without function tools."""

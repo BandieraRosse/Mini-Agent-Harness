@@ -24,7 +24,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
 from .terminal_runtime import ensure_app, request_input
-from .activity import activity_label, bind_activity
+from .activity import activity_label, bind_activity, footer_state
 from .compact_display import CompactMessage
 from .composer import (PasteStore, handle_composer_selection_key, paste_highlight_processor,
                        pending_preview_fragments, register_composer_bindings, selection_footer)
@@ -106,8 +106,10 @@ def _menu_pane(terminal, menu_window, frame):
 
 def _composer_pane(terminal, composer, activity, show_follow_control, last, get_columns, frame):
     not_choosing = ~Condition(frame.choosing)
-    progress = Window(FormattedTextControl(lambda: ' • ' + frame.activity()),
-                      height=1, style='class:compact', wrap_lines=False)
+    progress = Window(FormattedTextControl(
+        lambda: ([('class:reconnect', ' ! ' + frame.activity())] if frame.reconnecting()
+                 else [('class:compact', ' • ' + frame.activity())])),
+        height=1, wrap_lines=False)
     pending = Window(FormattedTextControl(lambda: pending_preview_fragments(terminal, get_columns())),
                      height=Dimension(max=6), dont_extend_height=True, wrap_lines=False)
     return (ConditionalContainer(progress, filter=not_choosing & Condition(lambda: bool(frame.activity()))),
@@ -661,18 +663,7 @@ def build_app(terminal, styles):
             return hint
         if hint := menu_hint(frame.menu_request() or terminal._request, frame.choosing(), frame.live_card()):
             return hint
-        if terminal._stopping:
-            state = '正在停止…'
-        elif terminal._approval:
-            state = '等待审批'
-        elif terminal._busy and terminal.activity.phase:
-            state = '执行中'
-        elif terminal._busy:
-            tool = terminal.current_tool
-            state = '正在等待后台任务' if tool and tool.name == 'poll_command' else (
-                '正在执行工具' if tool else '正在请求模型')
-        else:
-            state = '等待输入'
+        state = footer_state(terminal)
         rendered_seconds, rendered_task_seconds = _timing_state(terminal)
         state += _timing_suffix(rendered_seconds, rendered_task_seconds)
         queued = f' · 已排队 {len(terminal._pending_inputs)} 条' if terminal._pending_inputs else ''

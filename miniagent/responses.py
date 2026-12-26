@@ -12,7 +12,8 @@ from .capabilities import ENCRYPTED_REASONING, grammar_tools, replayable
 from .config import DEEPSEEK_OFFICIAL_BASES
 from .tool_protocol import CUSTOM_TOOLS, custom_arguments, project_call, replay_items, response_tool
 from .protocol import _phase_fields, _validate_completion
-from .transport import APIError, OutputLimitError, _events
+from .transport import (APIError, OutputLimitError, STREAM_NETWORK_ERRORS, STREAM_TAIL_TIMEOUT,
+                        _StreamEnded, _events)
 
 
 PHASE_INSTRUCTION = (
@@ -398,6 +399,68 @@ def update_part(kind, chunk, parts, callback):
         callback(("\n" if first and len(parts) > 1 else "") + current[len(previous):])
 
 
+def _completed_message_ready(item) -> bool:
+    if not isinstance(item, dict) or item.get("type") != "message":
+        return False
+    if item.get("status") not in (None, "completed") or item.get("phase") == "commentary":
+        return False
+    items = item.get("content")
+    if not isinstance(items, list):
+        return False
+    return any(isinstance(part, dict) and (
+        (part.get("type") == "output_text" and isinstance(part.get("text"), str) and part["text"].strip())
+        or (part.get("type") == "refusal" and isinstance(part.get("refusal"), str) and part["refusal"].strip())
+    ) for part in items)
+
+
+class _ResponseTail:
+    """Track completed items so pure-text replies survive tail stalls without accepting tools."""
+
+    def __init__(self):
+        self.open_items: set[int] = set()
+        self.completed: dict[int, dict] = {}
+        self.extra: list[dict] = []
+        self.has_tool = False
+
+    def observe(self, kind: str, chunk: dict) -> None:
+        item = chunk.get("item")
+        if not isinstance(item, dict):
+            return
+        index = chunk.get("output_index")
+        if item.get("type") in ("function_call", "custom_tool_call"):
+            self.has_tool = True
+        if kind == "response.output_item.added" and type(index) is int:
+            self.open_items.add(index)
+        elif kind == "response.output_item.done":
+            if type(index) is int:
+                self.open_items.discard(index)
+                self.completed[index] = item
+            else:
+                self.extra.append(item)
+
+    def items(self) -> list[dict]:
+        return [self.completed[index] for index in sorted(self.completed)] + list(self.extra)
+
+    def ready(self, previews: dict) -> bool:
+        if self.open_items or self.has_tool or previews:
+            return False
+        return any(_completed_message_ready(item) for item in self.items())
+
+
+def _set_tail_timeout(client, seconds):
+    if hasattr(client, "set_stream_timeout"):
+        client.set_stream_timeout(seconds)
+
+
+def _sync_tail_timeout(client, activity, ready, kind):
+    if ready:
+        _set_tail_timeout(client, STREAM_TAIL_TIMEOUT)
+        if activity and hasattr(activity, "waiting_tail"):
+            activity.waiting_tail()
+    elif kind == "response.output_item.added":
+        _set_tail_timeout(client, None)
+
+
 def stream(client, response, callbacks, progress, phase_fields):
     on_text, on_tool = callbacks.text, callbacks.tool
     on_summary, on_thinking, on_reasoning = callbacks.summary, callbacks.thinking, callbacks.reasoning
@@ -407,9 +470,11 @@ def stream(client, response, callbacks, progress, phase_fields):
     summary_parts = {}
     reasoning_parts = {}
     searches = Trace()
+    tail = _ResponseTail()
     text_key = None
     preview_enabled = on_text is not None
-    terminal = ("response.completed", "response.incomplete", "response.failed", "error")
+    terminal = ("response.completed", "response.incomplete", "response.failed",
+                "response.cancelled", "response.canceled", "error")
 
     def parse_event(event):
         client.check_cancelled()
@@ -547,15 +612,7 @@ def stream(client, response, callbacks, progress, phase_fields):
         text_key = key
         on_text(separator + part)
 
-    activity = progress.get("activity")
-    for event in _events(response, "a Responses terminal event", terminal_events=terminal, activity=activity):
-        kind, chunk = parse_event(event)
-        searches.event(kind, chunk)
-        if activity and kind.endswith(".delta"):
-            activity.delta(kind, chunk.get("delta"))
-        update_thinking(kind, chunk)
-        if kind in terminal:
-            return finish(kind, chunk)
+    def handle_non_terminal(kind, chunk):
         if kind.startswith(("response.output_item.", "response.web_search_call.")) or kind.endswith((".delta", ".done")):
             progress["generated"] = True
         if kind in ("response.reasoning_text.delta", "response.reasoning_text.done"):
@@ -564,9 +621,34 @@ def stream(client, response, callbacks, progress, phase_fields):
             update_part(kind, chunk, summary_parts, on_summary)
         if kind.startswith("response.output_item."):
             update_item(kind, chunk)
+            tail.observe(kind, chunk)
         update_tools(kind, chunk)
         if kind in ("response.output_text.delta", "response.output_text.done"):
             update_text(kind, chunk)
+        _sync_tail_timeout(client, activity, tail.ready(previews), kind)
+
+    activity = progress.get("activity")
+    try:
+        for event in _events(response, "a Responses terminal event", terminal_events=terminal, activity=activity):
+            kind, chunk = parse_event(event)
+            searches.event(kind, chunk)
+            if activity and kind.endswith(".delta"):
+                activity.delta(kind, chunk.get("delta"))
+            update_thinking(kind, chunk)
+            if kind in terminal:
+                return finish(kind, chunk)
+            handle_non_terminal(kind, chunk)
+    except (*STREAM_NETWORK_ERRORS, _StreamEnded):
+        if not tail.ready(previews):
+            raise
+        if thinking and on_thinking:
+            on_thinking(False)
+            thinking = False
+        result = finish("response.completed", {"response": {"status": "completed", "output": tail.items()}})
+        client.notice("模型回复已接收完成（未收到服务端结束确认，已保留完整回复）。")
+        return result
+    finally:
+        _set_tail_timeout(client, None)
     raise AssertionError("SSE parser returned without a Responses terminal event")
 
 

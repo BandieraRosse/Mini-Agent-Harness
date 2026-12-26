@@ -34,7 +34,7 @@ STYLES = {
     'input': 'bg:#34373d #e5e7eb', 'input.paste': 'bg:#34373d ansicyan', 'input.prompt': 'ansicyan bold',
     'pending.title': 'ansiyellow', 'pending': '#a1a8b3',
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
-    'compact': '#8da8cc bold', 'usage': 'ansibrightblack', 'stats': 'ansicyan',
+    'compact': '#8da8cc bold', 'reconnect': '#e5c07b bold', 'usage': 'ansibrightblack', 'stats': 'ansicyan',
     'update.box': 'bg:#34373d #e5e7eb', 'update.border': 'bg:#34373d #6b7888', 'update.title': 'bg:#34373d #9adcec bold', 'update.version': 'bg:#34373d #e5e7eb bold',
     'update.stage': 'bg:#34373d #e5e7eb bold', 'update.accent': 'bg:#34373d #7dcfff bold', 'update.bar.fill': 'bg:#34373d #7dcfff', 'update.bar.done': 'bg:#34373d #a6e3a1',
     'update.bar.warn': 'bg:#34373d #e5c07b', 'update.bar.track': 'bg:#34373d #525866', 'update.pct': 'bg:#34373d #9adcec bold', 'update.muted': 'bg:#34373d #9aa3b2',
@@ -50,7 +50,7 @@ ANSI = {'tool.running': '33', 'tool.success': '32', 'tool.error': '31',
         'notice': '2', 'error': '31', 'heading': '1', 'path': '36',
         'md.code': '36', 'md.link': '4;34', 'md.header': '1',
         'md.h1': '1;33', 'md.h2': '1;33', 'md.h3': '1;33',
-        'md.strong': '1;91', 'md.lead': '1;33', 'md.emphasis': '3;35', 'md.list': '33'}
+        'md.strong': '1;91', 'md.lead': '1;33', 'md.emphasis': '3;35', 'md.list': '33', 'reconnect': '1;33'}
 
 
 class Terminal(Transcript):
@@ -375,17 +375,16 @@ class Terminal(Transcript):
                 self.stream(content)
                 self.end_stream()
 
-    def end_stream(self):
+    def end_stream(self, *, interrupted=False):
         with self._lock:
             if not self.streaming:
                 return
-            text = self._safe(self.stream_redactor.feed('', final=True)) + '\n\n'
-            self.stream_record.update_reply(self.stream_record.text + text)
             record = self.stream_record
-            record.body_tokens = estimate_tokens(record.text[:-2])
+            text = (record.finalize_interrupted(self.events) if interrupted
+                    else record.finalize_stream(self._safe(self.stream_redactor.feed('', final=True))))
             self.streaming, self.stream_redactor, self.stream_record = False, None, None
             self._changed()
-        if self.editor is None:
+        if self.editor is None and text:
             self._write([('', text)])
             if self.detailed:
                 self._write([self._body_count(record)])

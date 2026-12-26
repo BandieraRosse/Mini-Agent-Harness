@@ -571,6 +571,7 @@ class Agent:
                 'error_type': type(error).__name__, 'time': now(),
                 'request_id': getattr(error, 'request_id', None), 'http_status': getattr(error, 'status', None),
                 'error': self.session.redact(' '.join(detail.split()))[:1000],
+                **({'stream_started': True} if getattr(error, 'stream_started', False) else {}),
                 **({'transport': 'chat/sse', 'stream': error.stream} if hasattr(error, 'stream') else {}),
             })
             self.session.data['last_failure'] = diagnostic

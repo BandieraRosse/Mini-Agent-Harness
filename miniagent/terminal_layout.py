@@ -40,6 +40,7 @@ class FrameState:
             header = self.terminal._header is not None
             self._snapshot = {
                 'activity': self.get_activity(self.terminal),
+                'reconnecting': getattr(self.terminal.activity, 'reconnecting', False),
                 'has_pending': self.terminal.has_pending_inputs(),
                 'live_card': getattr(self.terminal, 'live_card', None),
                 'menu_request': request,
@@ -60,6 +61,11 @@ class FrameState:
 
     def activity(self):
         return self._snapshot['activity'] if self._snapshot is not None else self.get_activity(self.terminal)
+
+    def reconnecting(self):
+        if self._snapshot is not None:
+            return self._snapshot['reconnecting']
+        return getattr(self.terminal.activity, 'reconnecting', False)
 
     def has_pending(self):
         return self._snapshot['has_pending'] if self._snapshot is not None else self.terminal.has_pending_inputs()

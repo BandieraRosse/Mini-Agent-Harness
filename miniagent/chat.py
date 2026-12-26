@@ -5,7 +5,8 @@ from .images import parts
 from .inline_markup import sanitize_for_replay
 from .capabilities import replayable
 from .protocol import _phase_fields, _validate_completion
-from .transport import APIError, _events, _StreamEnded
+from .transport import (APIError, STREAM_NETWORK_ERRORS, STREAM_TAIL_TIMEOUT,
+                        _StreamEnded, _events)
 
 
 CHAT_PHASE_INSTRUCTION = (
@@ -150,6 +151,22 @@ def stream(client, response, callbacks, progress, phase_fields):
         raise
 
 
+def _set_stream_timeout(client, seconds):
+    if hasattr(client, "set_stream_timeout"):
+        client.set_stream_timeout(seconds)
+
+
+def _enter_chat_tail(client, activity):
+    _set_stream_timeout(client, STREAM_TAIL_TIMEOUT)
+    if activity and hasattr(activity, "waiting_tail"):
+        activity.waiting_tail()
+
+
+def _chat_tail_ready(finish, calls, native_finish, content, refusal):
+    return (finish == "stop" and not calls and native_finish in (None, "stop")
+            and bool("".join(content).strip() or "".join(refusal).strip()))
+
+
 def _assemble(client, response, callbacks, progress, phase_fields, trace):
     on_text, on_tool = callbacks.text, callbacks.tool
     on_summary, on_thinking, on_reasoning = callbacks.summary, callbacks.thinking, callbacks.reasoning
@@ -165,11 +182,13 @@ def _assemble(client, response, callbacks, progress, phase_fields, trace):
 
     def events():
         try:
-            yield from _events(response, activity=progress.get("activity"))
+            yield from _events(
+                response, activity=progress.get("activity"),
+                on_terminal_line=lambda: _set_stream_timeout(client, 0.05))
         except _StreamEnded as error:
             # Report enough to distinguish pre-output EOF from a lost final
             # marker without logging response text or tool arguments.
-            raise APIError(
+            raise _StreamEnded(
                 f"{error}; finish_reason={finish if finish in ('stop', 'tool_calls', 'length', 'max_tokens', 'content_filter') else 'missing/unknown'}, "
                 f"tool calls={len(calls)}, generated={'yes' if progress['generated'] else 'no'}",
                 retryable=True) from None
@@ -300,24 +319,34 @@ def _assemble(client, response, callbacks, progress, phase_fields, trace):
                                                  "end_turn": end_turn}], "usage": usage},
                                     phase_fields=phase_fields, transport="chat/sse")
 
-    for event in events():
-        client.check_cancelled()
-        if event == "[DONE]":
-            trace["received_done"] = True
-            break
-        trace["event_count"] += 1
-        for choice in parse_event(event):
-            delta = parse_choice(choice)
-            append_text(delta)
-            append_tools(delta)
-            trace["tool_calls"] = len(calls)
-            if choice.get("finish_reason") is not None:
-                finish = choice["finish_reason"]
-                trace["finish_reason"] = _safe_reason(finish)
-            if choice.get("native_finish_reason") is not None:
-                if native_finish is not None and native_finish != choice["native_finish_reason"]:
-                    raise APIError("API stream changed native finish reason")
-                native_finish = choice["native_finish_reason"]
+    activity = progress.get("activity")
+    try:
+        for event in events():
+            client.check_cancelled()
+            if event == "[DONE]":
+                trace["received_done"] = True
+                break
+            trace["event_count"] += 1
+            for choice in parse_event(event):
+                delta = parse_choice(choice)
+                append_text(delta)
+                append_tools(delta)
+                trace["tool_calls"] = len(calls)
+                if choice.get("finish_reason") is not None:
+                    finish = choice["finish_reason"]
+                    trace["finish_reason"] = _safe_reason(finish)
+                if choice.get("native_finish_reason") is not None:
+                    if native_finish is not None and native_finish != choice["native_finish_reason"]:
+                        raise APIError("API stream changed native finish reason")
+                    native_finish = choice["native_finish_reason"]
+            if _chat_tail_ready(finish, calls, native_finish, content, refusal):
+                _enter_chat_tail(client, activity)
+    except STREAM_NETWORK_ERRORS:
+        if not _chat_tail_ready(finish, calls, native_finish, content, refusal):
+            raise
+        client.notice("模型回复已接收完成（未收到服务端结束确认，已保留完整回复）。")
+    finally:
+        _set_stream_timeout(client, None)
     return finish_message()
 
 

@@ -144,7 +144,7 @@ class AgentTests(StorageCase):
             self.assertEqual(shown.count("public"), 1)
             self.assertLess(shown.index("public"), shown.index("confirmed"))
 
-    def test_responses_interruption_removes_provisional_answer_without_tools(self):
+    def test_responses_interruption_preserves_streamed_text_without_accepting_tools(self):
         from miniagent.ui import Terminal
         for exception in (APIError("EOF"), KeyboardInterrupt()):
             ui = self.ui = Terminal(Redactor(), plain=True)
@@ -159,11 +159,31 @@ class AgentTests(StorageCase):
             with self.assertRaises(type(exception)):
                 agent.run("work")
             shown = "".join(t for _, t in ui.fragments())
-            self.assertNotIn("provisional", shown)
-            self.assertIn("已中断", shown)
+            self.assertIn("provisional", shown)
+            self.assertIn("已中断（已保留输出，未写入会话）", shown)
             self.assertFalse(ui.streaming)
             self.assertNotIn("provisional", str(self.session.messages))
             self.tools.execute.assert_not_called()
+
+    def test_interrupted_stream_preserves_text_without_flushing_partial_secret(self):
+        from miniagent.ui import Terminal
+        redactor = Redactor()
+        redactor.add("sk-secret-token-12345")
+        ui = self.ui = Terminal(redactor, plain=True)
+        ui.editor = object()
+        agent = self.agent()
+        agent.client.config.uses_responses = True
+        def request(*args, on_text, **kwargs):
+            on_text("visible reply ")
+            on_text("sk-secret")
+            raise APIError("API request timed out; try again or increase --timeout")
+        agent.client.complete = request
+        with self.assertRaises(APIError):
+            agent.run("work")
+        shown = "".join(t for _, t in ui.fragments())
+        self.assertIn("visible reply", shown)
+        self.assertNotIn("sk-secret", shown)
+        self.assertIn("已中断（已保留输出，未写入会话）", shown)
 
     def test_native_pending_job_blocks_preview_and_validated_final(self):
         from miniagent.ui import Terminal

@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from miniagent.activity import Activity, activity_label, bind_activity
+from miniagent.activity import Activity, activity_label, bind_activity, footer_state
 from miniagent.change_tracker import ChangeTracker
 from miniagent.commands import info_panel
 from miniagent.panels import Panel
@@ -39,6 +39,23 @@ class ActivityDisplayTests(unittest.TestCase):
         self.assertEqual(activity_label(self.ui), '')
         self.assertEqual(progress.units, 0)
         self.assertIsInstance(progress, Activity)
+
+    def test_reconnect_activity_and_footer_state_lifecycle(self):
+        self.ui._busy = True
+        progress = self.ui.activity
+        progress.reconnect(2, 4.0, '连接超时')
+        self.assertTrue(progress.reconnecting)
+        self.assertEqual(footer_state(self.ui), '等待网络恢复（持续重连中）')
+        self.assertIn('网络波动，持续重连（连接超时 · 第 2 次）', activity_label(self.ui))
+        self.assertIn('恢复后自动继续', activity_label(self.ui))
+        progress.attempt(128, reconnect_attempt=2)
+        self.assertTrue(progress.reconnecting)
+        self.assertIn('正在重连（第 2 次尝试）', activity_label(self.ui))
+        progress.receive(64)
+        self.assertFalse(progress.reconnecting)
+        self.assertEqual(footer_state(self.ui), '执行中')
+        progress.waiting_tail()
+        self.assertIn('正在等待响应收尾', activity_label(self.ui))
 
     def test_group_preserves_details_wall_time_round_and_restore(self):
         calls = []
