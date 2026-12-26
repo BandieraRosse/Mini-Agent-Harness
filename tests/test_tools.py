@@ -144,17 +144,79 @@ class ToolTests(StorageCase):
         self.assertFalse(second["truncated"])
         self.assertEqual(first["content"][3:] + second["content"][3:], content)
 
-    def test_read_file_default_window_is_600_lines_and_allows_2000(self):
+    def test_read_file_default_window_is_250_lines_and_allows_2000(self):
         self.write("many_lines.txt", "".join(f"line-{i}\n" for i in range(1, 701)))
         first = self.call("read_file", path="many_lines.txt")
         self.assertTrue(first["ok"])
         self.assertTrue(first["truncated"])
+        self.assertEqual(READ_FILE_DEFAULT_LIMIT, 250)
         self.assertEqual(len(first["content"].splitlines()), READ_FILE_DEFAULT_LIMIT)
         self.assertEqual(first["next_offset"], READ_FILE_DEFAULT_LIMIT + 1)
         full = self.call("read_file", path="many_lines.txt", limit=2000)
         self.assertFalse(full["truncated"])
         self.assertEqual(len(full["content"].splitlines()), 700)
         self.assertEqual(self.call("read_file", path="many_lines.txt", limit=2001)["error_code"], "INVALID_ARGUMENT")
+
+    def test_read_file_token_budget_caps_cjk_and_lists_remaining_markdown_headings(self):
+        from miniagent.budget import estimate_tokens
+        from miniagent.tools.files import READ_FILE_DEFAULT_MAX_TOKENS, READ_FILE_EXPLICIT_MAX_TOKENS
+        body_line = "这是一段密集的中文文档说明内容用于验证阅读令牌预算控制效果并测试分页边界行为。" * 2
+        lines = ["# 总体指南", "## 1. 概述"]
+        lines.extend(body_line for _ in range(90))
+        lines.extend(["```python", "# fenced_comment_not_heading", "```", "## 2. 发布更新", "### 2.1 标签核对"])
+        lines.extend(body_line for _ in range(90))
+        lines.append("## 3. 故障排查")
+        self.write("docs.md", "\n".join(lines) + "\n")
+        self.write("code.py", "\n".join(f"# {body_line}" for _ in range(180)) + "\n")
+
+        default_md = self.call("read_file", path="docs.md")
+        self.assertTrue(default_md["ok"])
+        self.assertTrue(default_md["truncated"])
+        self.assertEqual(default_md["next_column"], 0)
+        self.assertLessEqual(estimate_tokens(default_md["content"]), READ_FILE_DEFAULT_MAX_TOKENS + 20)
+        headings = default_md.get("remaining_headings", [])
+        self.assertTrue(any("## 2. 发布更新" in h for h in headings))
+        self.assertTrue(any("### 2.1 标签核对" in h for h in headings))
+        self.assertTrue(any("## 3. 故障排查" in h for h in headings))
+        self.assertFalse(any("fenced_comment_not_heading" in h for h in headings))
+
+        explicit_md = self.call("read_file", path="docs.md", limit=250)
+        self.assertTrue(explicit_md["ok"])
+        self.assertGreater(len(explicit_md["content"].splitlines()), len(default_md["content"].splitlines()))
+        self.assertLessEqual(estimate_tokens(explicit_md["content"]), READ_FILE_EXPLICIT_MAX_TOKENS + 20)
+
+        default_py = self.call("read_file", path="code.py")
+        self.assertTrue(default_py["truncated"])
+        self.assertNotIn("remaining_headings", default_py)
+
+    def test_search_text_token_budget_default_limit_and_top_files(self):
+        from contextlib import nullcontext
+        from miniagent.budget import estimate_tokens
+        from miniagent.tools.rg_search import SEARCH_DEFAULT_LIMIT, SEARCH_MAX_OUTPUT_TOKENS
+        self.write("many_ascii.py", "".join(f"hit_token_{i}\n" for i in range(70)))
+        dense = "中文命中行内容用于测试搜索令牌预算上限避免单次返回过多上下文内容" * 4
+        self.write("doc_a.md", "".join(f"{dense} {i}\n" for i in range(40)))
+        self.write("doc_b.md", "".join(f"{dense} {i}\n" for i in range(40)))
+
+        for use_rg in (True, False):
+            patcher = mock.patch("miniagent.tools.search.detect_rg", return_value=None) if not use_rg else nullcontext()
+            with patcher, self.subTest(use_rg=use_rg):
+                ascii_res = self.call("search_text", query="hit_token_")
+                self.assertTrue(ascii_res["truncated"])
+                self.assertEqual(len(ascii_res["matches"]), SEARCH_DEFAULT_LIMIT)
+                self.assertEqual(ascii_res["top_files"], {"many_ascii.py": SEARCH_DEFAULT_LIMIT})
+
+                cjk_res = self.call("search_text", query="中文命中行")
+                self.assertTrue(cjk_res["truncated"])
+                self.assertLess(len(cjk_res["matches"]), SEARCH_DEFAULT_LIMIT)
+                returned_text = "\n".join(f"{m['path']}:{m['text']}" for m in cjk_res["matches"])
+                self.assertLessEqual(estimate_tokens(returned_text), SEARCH_MAX_OUTPUT_TOKENS + 100)
+                self.assertIn("top_files", cjk_res)
+                self.assertEqual(sum(cjk_res["top_files"].values()), len(cjk_res["matches"]))
+
+                exact_res = self.call("search_text", query="hit_token_0")
+                self.assertFalse(exact_res["truncated"])
+                self.assertNotIn("top_files", exact_res)
 
     def test_redaction_happens_before_page_and_search_excerpt_boundaries(self):
         self.write("read.txt", "a" * (READ_FILE_MAX_OUTPUT_CHARS - 6) + "SECRET")

@@ -46,7 +46,7 @@ inference.
 
 ## Tool usage
 
-Use only available tools. Prefer dedicated tools, targeted reads (`offset` + bounded `limit` for known regions) and batched searches. Parallelize independent read-only calls; combine related read-only shell checks into one compound command instead of sequential micro-commands; order edits and stateful commands. Reuse current snapshots until state changes. On non-retryable failure, read error_code and next_action, fix the cause or pick another permitted path.
+Use only available tools. Prefer dedicated tools and batched searches; for large files or long docs, locate lines or headings with search_text first, then read bounded slices (`offset` + `limit`). Parallelize independent read-only calls; combine related read-only shell checks into one compound command instead of sequential micro-commands; order edits and stateful commands. Reuse current snapshots until state changes. On non-retryable failure, read error_code and next_action, fix the cause or pick another permitted path.
 
 ## Permissions
 

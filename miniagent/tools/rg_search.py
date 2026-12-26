@@ -11,11 +11,43 @@ import shutil
 import subprocess
 import threading
 
+from ..budget import token_units
 from ..tool_errors import ToolError
 from .files import (
     MAX_FILE_BYTES, MAX_OUTPUT_CHARS, _bounded_text, _credential_directories,
     _in_credential_directory, _protected,
 )
+
+
+SEARCH_DEFAULT_LIMIT = 50
+SEARCH_MAX_OUTPUT_CHARS = 14_000
+SEARCH_MAX_OUTPUT_TOKENS = 3_500
+SEARCH_MAX_OUTPUT_UNITS = SEARCH_MAX_OUTPUT_TOKENS * 6
+SEARCH_TOP_FILES_LIMIT = 8
+
+
+def search_item_cost(item, *, files_only: bool) -> tuple[int, int]:
+    if files_only:
+        return len(item), token_units(item) + 2
+    chars = len(item["path"]) + len(item["text"])
+    units = token_units(item["path"]) + token_units(item["text"]) + 6
+    for row in item.get("context", ()):
+        chars += len(row["text"])
+        units += token_units(row["text"]) + 4
+    return chars, units
+
+
+def summarize_top_files(matches: list, *, truncated: bool, files_only: bool) -> dict[str, int] | None:
+    if not truncated or files_only or not matches:
+        return None
+    counts: dict[str, int] = {}
+    for item in matches:
+        path = item["path"]
+        counts[path] = counts.get(path, 0) + 1
+    if len(counts) == 1 and next(iter(counts.values())) < 10:
+        return None
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:SEARCH_TOP_FILES_LIMIT]
+    return dict(top)
 
 
 @dataclass(frozen=True)
@@ -406,6 +438,7 @@ class _RgMatchCollector:
         self.matches: list = []
         self.count = 0
         self.chars = 0
+        self.units = 0
         self.more = False
         self.file_rel: str | None = None
         self.skip_file = True
@@ -464,11 +497,15 @@ class _RgMatchCollector:
         self.count += 1
         if self.count <= self.params.offset:
             return False
-        if len(self.matches) >= self.params.limit or self.chars + len(self.file_rel) > MAX_OUTPUT_CHARS:
+        size, units = search_item_cost(self.file_rel, files_only=True)
+        if len(self.matches) >= self.params.limit or (
+            self.matches and (self.chars + size > SEARCH_MAX_OUTPUT_CHARS or self.units + units > SEARCH_MAX_OUTPUT_UNITS)
+        ):
             self.more = True
             return True
         self.matches.append(self.file_rel)
-        self.chars += len(self.file_rel)
+        self.chars += size
+        self.units += units
         return False
 
     def _excerpt(self, line_no: int, line_text: str) -> dict:
@@ -487,7 +524,6 @@ class _RgMatchCollector:
                 self.more = True
                 return True
             item = {"path": self.file_rel, **self._excerpt(line_no, line_text)}
-            size = len(self.file_rel) + len(item["text"])
             if ctx_radius:
                 ctx = [
                     self._excerpt(n, self.file_context[n])
@@ -495,12 +531,15 @@ class _RgMatchCollector:
                     if n != line_no and n in self.file_context
                 ]
                 item["context"] = ctx
-                size += sum(len(row["text"]) for row in ctx)
-            if self.chars + size > MAX_OUTPUT_CHARS:
+            size, units = search_item_cost(item, files_only=False)
+            if self.matches and (
+                self.chars + size > SEARCH_MAX_OUTPUT_CHARS or self.units + units > SEARCH_MAX_OUTPUT_UNITS
+            ):
                 self.more = True
                 return True
             self.matches.append(item)
             self.chars += size
+            self.units += units
         return False
 
 
@@ -574,7 +613,7 @@ def rg_search_text(ctx: RgContext, base: Path, params, terms: list[str], *,
         command = _build_rg_search_command(ctx, target, terms, params, regex, use_pcre2=True)
         code, stderr = _run_rg_json(ctx, run_root, command, collector)
     _check_rg_error(code, stderr, regex=regex, more=collector.more)
-    return {
+    result = {
         "ok": True,
         "files" if params.files_only else "matches": collector.matches,
         "next_offset": params.offset + len(collector.matches),
@@ -584,3 +623,7 @@ def rg_search_text(ctx: RgContext, base: Path, params, terms: list[str], *,
         "skipped_directories": 0,
         "engine": "rg",
     }
+    top_files = summarize_top_files(collector.matches, truncated=collector.more, files_only=params.files_only)
+    if top_files:
+        result["top_files"] = top_files
+    return result

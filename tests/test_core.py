@@ -612,6 +612,48 @@ class AgentTests(StorageCase):
         self.assertIn("result_ref", json.loads(previewed[1]["content"]))
         self.assertNotIn("unchanged_since", previewed[3]["content"])
 
+    def test_model_history_deduplicates_unchanged_read_file_subsets_and_preserves_metadata(self):
+        from miniagent.budget import model_history, model_observation
+        full_lines = [f"{i}: line content number {i:03d}" for i in range(1, 41)]
+        subset_body = "\n".join(full_lines[9:25])
+        edited_subset = "\n".join([*full_lines[9:15], "16: edited line content 016", *full_lines[16:25]])
+        full_raw = json.dumps({"ok": True, "path": "demo.py", "offset": 1, "total_lines": 40,
+                               "content": "\n".join(full_lines)})
+        subset_raw = json.dumps({"ok": True, "path": "demo.py", "offset": 10, "total_lines": 40,
+                                 "next_offset": 26, "truncated": True, "content": subset_body})
+        edited_raw = json.dumps({"ok": True, "path": "demo.py", "offset": 10, "total_lines": 40,
+                                 "content": edited_subset})
+        history = [
+            {"role": "assistant", "content": None, "tool_calls": [call("r1", '{"path":"demo.py"}', "read_file")]},
+            {"role": "tool", "tool_call_id": "r1", "content": full_raw},
+            {"role": "assistant", "content": None, "tool_calls": [call("r2", '{"path":"demo.py","offset":10,"limit":16}', "read_file")]},
+            {"role": "tool", "tool_call_id": "r2", "content": subset_raw},
+            {"role": "assistant", "content": None, "tool_calls": [call("r3", '{"path":"demo.py","offset":10,"limit":16}', "read_file")]},
+            {"role": "tool", "tool_call_id": "r3", "content": edited_raw},
+        ]
+        projected = list(model_history(history))
+        sub = json.loads(projected[3]["content"])
+        self.assertEqual(sub["unchanged_since"], "r1")
+        self.assertEqual(sub["lines"], [10, 25])
+        _, edited_body = parse_observation(projected[5]["content"])
+        self.assertIn("16: edited line content 016", edited_body)
+
+        # Verify remaining_headings and top_files survive model_observation projection.
+        md_obs = model_observation({"role": "tool", "tool_call_id": "m1", "content": json.dumps({
+            "ok": True, "path": "docs/distribution.md", "offset": 1, "total_lines": 249,
+            "next_offset": 120, "truncated": True, "content": "1: # Title",
+            "remaining_headings": ["162: ## 4. 发布更新"],
+        })}, "read_file")
+        md_meta, _ = parse_observation(md_obs["content"])
+        self.assertEqual(md_meta["remaining_headings"], ["162: ## 4. 发布更新"])
+
+        search_obs = model_observation({"role": "tool", "tool_call_id": "s1", "content": json.dumps({
+            "ok": True, "matches": [{"path": "a.py", "line": 1, "text": "hit"}],
+            "next_offset": 1, "truncated": True, "top_files": {"a.py": 10},
+        })}, "search_text")
+        search_meta, _ = parse_observation(search_obs["content"])
+        self.assertEqual(search_meta["top_files"], {"a.py": 10})
+
     def test_sudo_notice_does_not_mutate_schemas_and_uses_tail_message(self):
         from types import SimpleNamespace
         with ProcessManager(self.workspace, self.ui.approve, self.session.redact) as manager:

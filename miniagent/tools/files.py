@@ -5,9 +5,11 @@ import difflib
 import errno
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 
+from ..budget import token_units
 from ..locks import acquire_lock
 from .. import config
 from ..storage import workspace_root
@@ -20,9 +22,16 @@ from .edits import apply_edits, validate_edits
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_OUTPUT_CHARS = 24_000
-READ_FILE_MAX_OUTPUT_CHARS = 48_000
-READ_FILE_DEFAULT_LIMIT = 600
+READ_FILE_DEFAULT_LIMIT = 250
 READ_FILE_MAX_LIMIT = 2000
+READ_FILE_DEFAULT_MAX_TOKENS = 4_000
+READ_FILE_DEFAULT_MAX_CHARS = 12_000
+READ_FILE_EXPLICIT_MAX_TOKENS = 8_000
+READ_FILE_EXPLICIT_MAX_CHARS = 24_000
+READ_FILE_MAX_OUTPUT_CHARS = READ_FILE_DEFAULT_MAX_CHARS
+_MD_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
+_MD_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_MAX_REMAINING_HEADINGS = 20
 _REPARSE_NAME_SURROGATE = 0x20000000
 
 
@@ -74,6 +83,47 @@ def _bounded_text(value: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     if len(value) <= limit:
         return value
     return value[:limit] + "\n[truncated]"
+
+
+def _fit_line_fragment(text: str, max_chars: int, max_units: int) -> str:
+    if max_chars <= 0 or max_units <= 0 or not text:
+        return ""
+    candidate = text[:max_chars]
+    if token_units(candidate) <= max_units:
+        return candidate
+    lo, hi = 0, len(candidate)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if token_units(candidate[:mid]) <= max_units:
+            lo = mid
+        else:
+            hi = mid - 1
+    return candidate[:lo]
+
+
+def _remaining_markdown_headings(lines: list[str], start_index: int) -> list[str]:
+    in_fence = False
+    for prior in lines[:start_index]:
+        if _MD_FENCE_RE.match(prior):
+            in_fence = not in_fence
+    headings = []
+    for lineno, raw in enumerate(lines[start_index:], start_index + 1):
+        line = raw.rstrip("\r\n")
+        if _MD_FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = _MD_HEADING_RE.match(line)
+        if not match:
+            continue
+        title = match.group(2).strip()
+        if len(title) > 80:
+            title = title[:77] + "..."
+        headings.append(f"{lineno}: {match.group(1)} {title}")
+        if len(headings) >= _MAX_REMAINING_HEADINGS:
+            break
+    return headings
 
 
 class FileTools:
@@ -172,7 +222,7 @@ class FileTools:
         data, text, _ = self._read_with_stat(path)
         return data, text
 
-    def _read_file(self, path: str, offset: int = 1, limit: int = READ_FILE_DEFAULT_LIMIT, column: int = 0) -> dict:
+    def _read_file(self, path: str, offset: int = 1, limit: int | None = None, column: int = 0) -> dict:
         target = self._path(path, read_only=True)
         _, content, mtime_ns = self._read_with_stat(target)
         # Redact before paging so a key split across two pages cannot be reconstructed.
@@ -183,28 +233,52 @@ class FileTools:
         index = offset - 1
         if column and (index >= len(lines) or column >= len(lines[index].rstrip("\r\n"))):
             raise ToolError("column exceeds the selected line.")
+        explicit = limit is not None
+        max_lines = limit if explicit else READ_FILE_DEFAULT_LIMIT
+        char_cap = READ_FILE_EXPLICIT_MAX_CHARS if explicit else READ_FILE_DEFAULT_MAX_CHARS
+        unit_cap = (READ_FILE_EXPLICIT_MAX_TOKENS if explicit else READ_FILE_DEFAULT_MAX_TOKENS) * 6
+        output, index, next_column = self._slice_lines(lines, index, max_lines, column, char_cap, unit_cap)
+        truncated = index < len(lines)
+        result = {"ok": True, "path": self._relative(target),
+                  "content": "\n".join(output), "total_lines": len(lines), "offset": offset,
+                  "next_offset": index + 1, "next_column": next_column, "truncated": truncated,
+                  "mtime_ns": mtime_ns}
+        if truncated and next_column == 0 and target.suffix.lower() in {".md", ".markdown"}:
+            headings = _remaining_markdown_headings(lines, index)
+            if headings:
+                result["remaining_headings"] = headings
+        return result
+
+    @staticmethod
+    def _slice_lines(lines: list[str], index: int, max_lines: int, column: int,
+                     char_cap: int, unit_cap: int) -> tuple[list[str], int, int]:
         output = []
-        used = consumed = 0
+        used_chars = used_units = consumed = 0
         next_column = column
-        while index < len(lines) and consumed < limit:
+        while index < len(lines) and consumed < max_lines:
             line = lines[index].rstrip("\r\n")
             prefix = f"{index + 1}: "
-            available = READ_FILE_MAX_OUTPUT_CHARS - used - len(prefix) - 1
-            if available <= 0:
+            avail_chars = char_cap - used_chars - len(prefix) - 1
+            avail_units = unit_cap - used_units - token_units(prefix) - 2
+            if avail_chars <= 0 or avail_units <= 0:
                 break
-            fragment = line[next_column:next_column + available]
-            output.append(prefix + fragment)
-            used += len(prefix) + len(fragment) + 1
-            if next_column + len(fragment) < len(line):
+            rest = line[next_column:]
+            fragment = _fit_line_fragment(rest, avail_chars, avail_units)
+            if len(fragment) < len(rest):
+                if output and next_column == 0:
+                    break
+                if not fragment and rest:
+                    fragment = rest[0]
+                output.append(prefix + fragment)
                 next_column += len(fragment)
                 break
+            output.append(prefix + fragment)
+            used_chars += len(prefix) + len(fragment) + 1
+            used_units += token_units(prefix) + token_units(fragment) + 2
             index += 1
             consumed += 1
             next_column = 0
-        return {"ok": True, "path": self._relative(target),
-                "content": "\n".join(output), "total_lines": len(lines), "offset": offset,
-                "next_offset": index + 1, "next_column": next_column, "truncated": index < len(lines),
-                "mtime_ns": mtime_ns}
+        return output, index, next_column
 
     def _diff(self, path: Path, before: str, after: str, *, created: bool = False) -> str:
         name = self._relative(path)

@@ -14,7 +14,11 @@ from .files import (
     _bounded_text, _protected, _credential_directories, _in_credential_directory,
     MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE,
 )
-from .rg_search import GitIgnore, RgContext, detect_rg, rg_find_files, rg_search_text
+from .rg_search import (
+    GitIgnore, RgContext, SEARCH_DEFAULT_LIMIT, SEARCH_MAX_OUTPUT_CHARS,
+    SEARCH_MAX_OUTPUT_UNITS, detect_rg, rg_find_files, rg_search_text,
+    search_item_cost, summarize_top_files,
+)
 
 
 MAX_SCAN_FILES = 10_000
@@ -105,7 +109,7 @@ class _SearchOptions:
     path: str = "."
     case_sensitive: bool = True
     offset: int = 0
-    limit: int = 100
+    limit: int = SEARCH_DEFAULT_LIMIT
     include_glob: str = "*"
     exclude_glob: str = ""
     context_lines: int = 0
@@ -118,6 +122,7 @@ class _SearchPage:
     matches: list = field(default_factory=list)
     count: int = 0
     chars: int = 0
+    units: int = 0
     skipped: int = 0
 
     def regex_hits(self, worker, content):
@@ -324,10 +329,15 @@ class SearchTools:
             if self._page_full(page, entry, relative, hits, check):
                 more = True
                 break
-        return {"ok": True, "files" if params.files_only else "matches": page.matches,
-                "next_offset": params.offset + len(page.matches), "truncated": more or scan.truncated,
-                "scan_truncated": scan.truncated, "skipped_files": page.skipped,
-                "skipped_directories": scan.skipped_directories, "engine": "py"}
+        truncated = more or scan.truncated
+        result = {"ok": True, "files" if params.files_only else "matches": page.matches,
+                  "next_offset": params.offset + len(page.matches), "truncated": truncated,
+                  "scan_truncated": scan.truncated, "skipped_files": page.skipped,
+                  "skipped_directories": scan.skipped_directories, "engine": "py"}
+        top_files = summarize_top_files(page.matches, truncated=truncated, files_only=params.files_only)
+        if top_files:
+            result["top_files"] = top_files
+        return result
 
     def _search_files(self, base, page, scan, check):
         include_glob, exclude_glob = page.options.include_glob, page.options.exclude_glob
@@ -364,13 +374,15 @@ class SearchTools:
                 return True
             if relative is None:
                 relative = self._relative(entry)
-            item, size = relative, len(relative)
+            item = relative
             if not params.files_only:
-                item, size = self._search_excerpt(relative, number, line, lines, params.context_lines, excerpts)
-            if page.chars + size > MAX_OUTPUT_CHARS:
+                item = self._search_excerpt(relative, number, line, lines, params.context_lines, excerpts)
+            size, units = search_item_cost(item, files_only=params.files_only)
+            if page.matches and (page.chars + size > SEARCH_MAX_OUTPUT_CHARS or page.units + units > SEARCH_MAX_OUTPUT_UNITS):
                 return True
             page.matches.append(item)
             page.chars += size
+            page.units += units
             if params.files_only:
                 break
         return False
@@ -394,14 +406,11 @@ class SearchTools:
             return excerpts[index]
 
         item = {"path": relative, **excerpt_for(number - 1, line)}
-        size = len(relative) + len(item["text"])
         if context_lines:
-            context = [excerpt_for(index, lines[index])
-                       for index in range(max(0, number - 1 - context_lines), min(len(lines), number + context_lines))
-                       if index != number - 1]
-            item["context"] = context
-            size += sum(len(row["text"]) for row in context)
-        return item, size
+            item["context"] = [excerpt_for(index, lines[index])
+                               for index in range(max(0, number - 1 - context_lines), min(len(lines), number + context_lines))
+                               if index != number - 1]
+        return item
 
     def _matching_lines(self, lines: list[str], needles: set[str], case_sensitive: bool):
         for number, line in enumerate(lines, 1):

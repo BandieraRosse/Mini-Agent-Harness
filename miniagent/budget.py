@@ -428,6 +428,27 @@ def _read_line_span(body):
     return None
 
 
+def _parse_numbered_lines(body):
+    lines = {}
+    for raw in body.splitlines():
+        head, sep, rest = raw.partition(": ")
+        if not sep or not head.isdigit():
+            return None
+        lines[int(head)] = rest
+    return lines or None
+
+
+def _matching_read_snapshot(seen_reads, path, digest, current_lines):
+    for prev_id, prev_digest, prev_lines in seen_reads.get(path, ()):
+        if prev_digest == digest:
+            return prev_id
+        if current_lines and prev_lines and all(
+            no in prev_lines and prev_lines[no] == text for no, text in current_lines.items()
+        ):
+            return prev_id
+    return None
+
+
 def _dedup_read_file(projected, seen_reads, truncated):
     meta, body = parse_observation(projected["content"])
     if (meta.get("ok") is not True or meta.get("next_column")
@@ -437,20 +458,20 @@ def _dedup_read_file(projected, seen_reads, truncated):
     if not isinstance(path, str) or not path:
         return projected
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    key = (path, digest)
-    previous = seen_reads.get(key)
-    if previous is not None:
-        prev_id, span = previous
+    current_lines = _parse_numbered_lines(body)
+    prev_id = _matching_read_snapshot(seen_reads, path, digest, current_lines)
+    if prev_id is not None:
         pointer = {"ok": True, "path": path, "unchanged_since": prev_id,
                    "note": "Identical to earlier read in active context; reuse that snapshot."}
+        span = _read_line_span(body)
         if span:
             pointer["lines"] = span
-        for field in ("total_lines", "next_offset", "truncated"):
+        for field in ("total_lines", "next_offset", "truncated", "remaining_headings"):
             if field in meta:
                 pointer[field] = meta[field]
         return {**projected, "content": json.dumps(pointer, ensure_ascii=False, separators=(",", ":"))}
     if not truncated:
-        seen_reads[key] = (projected["tool_call_id"], _read_line_span(body))
+        seen_reads.setdefault(path, []).append((projected["tool_call_id"], digest, current_lines))
     return projected
 
 

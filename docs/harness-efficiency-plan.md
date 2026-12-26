@@ -91,6 +91,13 @@
     - 落地：
       - `normalize_arguments()` 对可选目录/过滤参数空串（`path`/`cwd`/`pattern`/`include_glob`）回落默认值，对 `search_text` 的超界 `context_lines`/`limit` 温和钳制至上限，并宽容处理 `pattern` 别名、字符串化 JSON `queries` 与空 `query` 搭配 `queries`，保持必填路径、正则单 `query` 约束与安全边界不变；
       - 结合实测（359 次真实大仓库工具调用中 `list_symbols` 调用 0 次）与主流 Harness 趋势，彻底退役 `list_symbols` 的 schema 与执行实现（删除 `miniagent/tools/symbols.py`），核心纯编码工具收拢至 **9 个**；按旧会话最小兼容准则，仅在 `budget.py`、`presentation.py`、`tool_groups.py` 保留历史只读展示与观察投影兼容。
+19. **原生跨平台“定位—切片”工作流与 Token 感知预算升级（已完成）**
+    - 位置：`miniagent/tools/files.py`、`miniagent/tools/rg_search.py`、`miniagent/tools/search.py`、`miniagent/budget.py`、`miniagent/tools/registry.py`、`miniagent/prompts/instructions.md`、`docs/tools.md`
+    - 落地：
+      - `read_file` 引入基于 `token_units()` 的 CJK 感知双预算（默认 250 行 / 4,000 est_tok / 12,000 字符；显式 `limit` 放宽至 8,000 est_tok / 24,000 字符），多行文件严格按整行边界截断；长 Markdown 截断时自动附带未读区段的 `remaining_headings`（最多 20 条，跳过代码块）便于直接跳转目标章节；
+      - `search_text`（`rg` 与纯 Python 引擎同步）默认 `limit` 回调至 50 并引入 3,500 est_tok / 14,000 字符双上限，截断时附带 `top_files` 命中分布摘要；
+      - `budget.py:_dedup_read_file()` 保持 KV Cache 安全（绝不改写早先历史），升级为按行校验的同窗口严格子区间去重，消除未编辑文件的子区间重复读档开销；
+      - `instructions.md` 与工具 Schema 轻量引导“先 `search_text` 定位行号/标题，再并行 `read_file` 区间切片”，保持 9 个核心纯编码工具不变。
 
 ## 保留的 MiniAgent 优势（改版红线）
 

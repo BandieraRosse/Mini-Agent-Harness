@@ -60,12 +60,12 @@
 | `read_skill(name, path="SKILL.md", offset=0)` | 只读工具，按当前任务目录检查名称，返回正文或 `references/`、`scripts/`、`assets/`、`templates/` 内 UTF-8 文本。`Available Skills` 元数据目录按压缩窗口冻结（中途 `/skills` 刷新不影响当前前缀缓存），显式点名的 `$skill` 元数据持久附着在对应用户消息上不抽走。单份最多 64 KB，每页 8000 字符，按 `truncated` 和 `next_offset` 续读。不跟随符号链接。 |
 | `list_directory(path=".", offset=0, limit=100)` | 列出目录，目录优先。`entries` 含 `path`、`type`；用 `next_offset` 翻页。 |
 | `find_files(pattern="*", path=".", offset=0, limit=100)` | 对工作区内（或外部搜索根目录内）相对路径做 glob 匹配，无斜杠的模式匹配文件名。`**` 可匹配零级或多级目录，`*?[]` 不跨目录；返回 `files`（工作区外返回实际路径），用 `next_offset` 翻页。 |
-| `search_text(query 或 queries, regex=false, path=".", case_sensitive=true, offset=0, limit=100, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录（含工作区外绝对路径、`~/` 与 `..`）。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次。 |
-| `read_file(path, offset=1, limit=600, column=0)` | 返回带行号的 `content`（支持绝对路径、`~/` 与 `..`）。`offset` 从第 1 行起，`column` 从第 0 个字符起。 |
+| `search_text(query 或 queries, regex=false, path=".", case_sensitive=true, offset=0, limit=50, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录（含工作区外绝对路径、`~/` 与 `..`）。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次；截断时附带 `top_files` 命中分布摘要。 |
+| `read_file(path, offset=1, limit=250, column=0)` | 返回带行号的 `content`（支持绝对路径、`~/` 与 `..`）。`offset` 从第 1 行起，`column` 从第 0 个字符起；按行数与估算 token 预算双上限分页，长 Markdown 截断时附带 `remaining_headings`。 |
 | `view_image(path, detail="high")` | 只读可并行看图工具，读取本地 PNG/JPEG/WebP 图像（支持绝对路径、`~/` 与 `..`）供模型查看。仅在当前模型支持视觉且未设置 `--vision off` 时暴露。`detail` 支持 `high`（默认，最长边 2048 px / 2500 patches）或 `original`（最长边 6000 px / 10000 patches）。单文件上限 20 MiB、解码像素上限 10.24M。 |
 | `read_tool_result(tool_call_id, offset=0, limit=8000)` | 读取当前会话归档中的完整工具结果，不重新执行（有会话且白名单允许时固定暴露 schema，避免中途截断破坏前缀缓存）。偏移按序列化结果的字符计数；`limit` 为 1–24,000；返回 `content`、`next_offset`、`truncated`、`total_chars`。 |
 
-目录、查找和搜索的 `limit` 范围为 1–200（`search_text` 超出上限的 `limit` 与 `context_lines` 会在规范化时自动钳制至上限），输出上限约 24,000 字符；`read_file` 的 `limit` 范围为 1–2000（默认 600），单次读取输出最多约 48,000 个文本字符。若返回非零 `next_column`，应连同 `next_offset` 继续读取同一行。`truncated` 表示还有结果，`scan_truncated` 表示需要缩小扫描范围。模型侧只在还有结果时提供下一页偏移。密钥在分页前脱敏，字符偏移对应脱敏后的文本。
+目录、查找的默认 `limit` 为 100（范围 1–200），输出上限约 24,000 字符；`search_text` 默认 `limit` 为 50（范围 1–200，超出上限的 `limit` 与 `context_lines` 在规范化时自动钳制），按约 3,500 估算 token / 14,000 字符双上限截断，并在多文件或高频单文件截断时附带 `top_files` 分布。`read_file` 的 `limit` 范围为 1–2000（默认 250），省略 `limit` 时按约 4,000 估算 token / 12,000 字符双上限分页，显式传入 `limit` 时放宽至约 8,000 估算 token / 24,000 字符；长 Markdown 发生按行截断时附带剩余未读部分的 `remaining_headings`（最多 20 条，跳过代码块）。若返回非零 `next_column`，应连同 `next_offset` 继续读取同一行。`truncated` 表示还有结果，`scan_truncated` 表示需要缩小扫描范围。模型侧只在还有结果时提供下一页偏移。密钥在分页前脱敏，字符偏移对应脱敏后的文本。
 
 默认按非空、单行字面文本搜索。`queries` 中每项最多 4,096 字符。`include_glob` / `exclude_glob` 使用与 `find_files` 相同的 glob 规则，始终匹配工作区相对路径，排除优先。`context_lines` 为 0–5。模型侧 `matches` 按 `path` 分组，`lines` 和可选的 `context` 均使用 `[行号, 文本]`，同一页的重叠上下文只发送一次。`truncated_lines` 列出文本被缩短的行号。`files_only=true` 返回去重的 `files`，此时偏移计数匹配文件；默认模式计数匹配行。使用标准库搜索并支持取消，翻页仍会重新扫描。
 
