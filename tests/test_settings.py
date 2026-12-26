@@ -7,8 +7,8 @@ from unittest.mock import Mock, patch
 
 from miniagent.api import APIError
 from miniagent.cli import main
-from miniagent.model_menu import (KNOWN, MODEL_GROUPS, NEW, choose_model, model_families,
-                                  model_menu, pick_model, resolve_model_argument)
+from miniagent.model_menu import (KNOWN, MODEL_GROUPS, NEW, choose_effort, choose_model, effort_levels,
+                                  model_families, model_menu, pick_model, resolve_model_argument)
 from miniagent.config import Config, Preferences, key_path, save_api_key
 from miniagent.security import Redactor
 from miniagent.settings import credentials, select_source
@@ -217,6 +217,69 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(resolve_model_argument(config, menu, "claude-opus-5-5", "low"), ("claude-opus-5-5-low", "auto"))
         self.assertEqual(resolve_model_argument(config, menu, "claude-opus-5-5-high", ""), ("claude-opus-5-5-high", "auto"))
         self.assertEqual(resolve_model_argument(config, menu, "gpt-6.3-astra", "high"), ("gpt-6.3-astra", "high"))
+        self.assertEqual(resolve_model_argument(config, menu, "gpt-6.3-astra", "max"), ("gpt-6.3-astra", "max"))
+
+    def test_effort_levels_max_and_auto_annotations(self):
+        # DeepSeek: native 4 levels + auto (default high)
+        ds_ui = Mock()
+        ds_ui.choose.return_value = "max"
+        self.assertEqual(choose_effort(ds_ui, Config(provider="deepseek"), "deepseek-flash", "auto"), "max")
+        ds_options = dict(ds_ui.choose.call_args.args[1])
+        self.assertEqual(list(ds_options), ["auto", "none", "low", "high", "max"])
+        self.assertIn("默认 high", ds_options["auto"])
+        self.assertIn("耗时/消耗高", ds_options["max"])
+
+        # Known always-reasoning GPT-6: Responses includes max and hides none; Chat hides max too.
+        resp_cfg = Config(provider="openai", model="gpt-6.3-astra")
+        chat_cfg = Config(provider="openai", model="gpt-6.3-astra", api_mode="chat")
+        self.assertEqual(effort_levels(resp_cfg, "gpt-6.3-astra"), ("auto", "low", "medium", "high", "xhigh", "max"))
+        self.assertEqual(effort_levels(chat_cfg, "gpt-6.3-astra"), ("auto", "low", "medium", "high", "xhigh"))
+        self.assertEqual(effort_levels(resp_cfg, "gpt-6.2-sol"), ("auto", "low", "medium", "high", "xhigh", "max"))
+        gpt_ui = Mock()
+        gpt_ui.choose.return_value = "max"
+        self.assertEqual(choose_effort(gpt_ui, resp_cfg, "gpt-6.3-astra", "none"), "max")
+        gpt_options = dict(gpt_ui.choose.call_args.args[1])
+        self.assertIn("默认 medium", gpt_options["auto"])
+        self.assertEqual(gpt_ui.choose.call_args.kwargs["default"], "auto")
+
+        # Known optional-reasoning GPT-6 (Luna / Sol): keeps none; Responses includes max, Chat hides max.
+        self.assertEqual(effort_levels(resp_cfg, "gpt-6-luna"),
+                         ("auto", "none", "low", "medium", "high", "xhigh", "max"))
+        self.assertEqual(effort_levels(chat_cfg, "gpt-6-luna"),
+                         ("auto", "none", "low", "medium", "high", "xhigh"))
+
+        # Unknown / custom OpenAI-compatible model falls back to the full effort set without guessing auto default.
+        custom_cfg = Config(provider="openai", base_url="https://example.org/v1", model="custom-reasoning")
+        self.assertEqual(effort_levels(custom_cfg, "custom-reasoning"),
+                         ("auto", "none", "low", "medium", "high", "xhigh", "max"))
+        custom_ui = Mock()
+        custom_ui.choose.return_value = "auto"
+        choose_effort(custom_ui, custom_cfg, "custom-reasoning", "auto")
+        self.assertEqual(dict(custom_ui.choose.call_args.args[1])["auto"], "跟随模型默认 · auto")
+
+        # Gateway suffix folding supports -max and annotates known Gemini auto defaults without guessing Claude.
+        available = [
+            "gemini-4-neon-max", "gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon",
+            "gemini-4-carbon-high", "gemini-4-carbon",
+            "claude-opus-5-5-high", "claude-opus-5-5",
+        ]
+        menu = model_menu(resp_cfg, available)
+        self.assertEqual(resolve_model_argument(resp_cfg, menu, "gemini-4-neon", "max"), ("gemini-4-neon-max", "auto"))
+        for base, expected_levels, note in (
+            ("gemini-4-neon", ["auto", "high", "xhigh", "max"], "通常 high"),
+            ("gemini-4-carbon", ["auto", "high"], "通常 medium"),
+            ("claude-opus-5-5", ["auto", "high"], ""),
+        ):
+            ui = Mock()
+            ui.choose.side_effect = [base, expected_levels[-1]]
+            picked = pick_model(ui, resp_cfg, menu, lambda _: "auto")
+            self.assertEqual(picked, (f"{base}-{expected_levels[-1]}", "auto"))
+            opts = dict(ui.choose.call_args_list[1].args[1])
+            self.assertEqual(list(opts), expected_levels)
+            if note:
+                self.assertIn(note, opts["auto"])
+            else:
+                self.assertEqual(opts["auto"], "跟随模型默认 · auto")
 
     def test_fixed_groups_and_new_ids(self):
         self.assertEqual(len(KNOWN), sum(len(names) for _, names in MODEL_GROUPS))

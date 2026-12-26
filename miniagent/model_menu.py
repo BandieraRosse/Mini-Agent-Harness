@@ -4,8 +4,23 @@ from .config import (CLIPROXY_OPUS_MODEL, CLIPROXY_SONNET_MODEL,
                      GEMINI_MODELS, GPT_MODELS, LEGACY_GEMINI_MODELS, PROVIDERS)
 
 NEW = "新增模型"
-EFFORT_SUFFIXES = ("low", "medium", "high", "xhigh")
+EFFORT_SUFFIXES = ("low", "medium", "high", "xhigh", "max")
 EFFORT_ORDER = ("auto", *EFFORT_SUFFIXES)
+EFFORT_LABELS = {
+    "auto": "跟随模型默认",
+    "none": "关闭",
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "xhigh": "超高",
+    "max": "最高（耗时/消耗高）",
+}
+DEEPSEEK_EFFORTS = ("auto", "none", "low", "high", "max")
+OPENAI_ALL_EFFORTS = ("auto", "none", "low", "medium", "high", "xhigh", "max")
+GPT_REASONING_MODELS = frozenset({"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra"})
+GPT_OPTIONAL_REASONING_MODELS = frozenset({"gpt-6-sol", "gpt-6-luna"})
+GEMINI_HIGH_DEFAULT_PREFIXES = ("gemini-4-neon", "gemini-helium", "gemini-4-hydrogen")
+GEMINI_MEDIUM_DEFAULT_PREFIXES = ("gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash")
 FIXED_GROUPS = frozenset({"专用模型", "已下线"})
 DISCOVERY_ONLY = {"gemini-4-argon-high", "gemini-3.8-flash-high"}
 OFFLINE_GEMINI = tuple(name for name in GEMINI_MODELS if name not in DISCOVERY_ONLY)
@@ -179,14 +194,43 @@ def _model_list(ui, config, menu, families, back, selected):
     return choice, manual
 
 
+def effort_levels(config, model):
+    """Return interactive effort choices for parameter-controlled models."""
+    if config.provider == "deepseek":
+        return DEEPSEEK_EFFORTS
+    lower = model.lower()
+    if lower in GPT_REASONING_MODELS:
+        levels = ("auto", "low", "medium", "high", "xhigh", "max")
+        return levels if config.uses_responses else levels[:-1]
+    if lower in GPT_OPTIONAL_REASONING_MODELS:
+        return OPENAI_ALL_EFFORTS if config.uses_responses else OPENAI_ALL_EFFORTS[:-1]
+    return OPENAI_ALL_EFFORTS
+
+
+def _auto_effort_note(config, model):
+    if config.provider == "deepseek":
+        return "默认 high"
+    lower = model.lower()
+    if lower in GPT_REASONING_MODELS or lower in GPT_OPTIONAL_REASONING_MODELS:
+        return "默认 medium"
+    if lower.startswith(GEMINI_HIGH_DEFAULT_PREFIXES):
+        return "通常 high"
+    if lower.startswith(GEMINI_MEDIUM_DEFAULT_PREFIXES):
+        return "通常 medium"
+    return ""
+
+
 def choose_effort(ui, config, model, current, *, levels=None):
-    labels = {"auto": "跟随模型默认", "none": "关闭", "low": "低", "medium": "中",
-              "high": "高", "xhigh": "超高", "max": "最高"}
     explicit = levels is not None
     if not explicit:
-        levels = (("auto", "none", "low", "high", "max") if config.provider == "deepseek"
-                  else ("auto", "none", "low", "medium", "high", "xhigh"))
-    options = [(value, f"{labels[value]} · {value}") for value in levels]
+        levels = effort_levels(config, model)
+    auto_note = _auto_effort_note(config, model)
+    options = []
+    for value in levels:
+        label = EFFORT_LABELS[value]
+        if value == "auto" and auto_note:
+            label = f"{label}（{auto_note}）"
+        options.append((value, f"{label} · {value}"))
     title = f"思考档位 · {model}" if explicit else f"思考档位 · {model}（实际支持取决于接口）"
     default = current if current in levels else ("auto" if "auto" in levels else levels[0])
     return ui.choose(title, options, default=default, back=True)
