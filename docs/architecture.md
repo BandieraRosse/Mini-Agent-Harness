@@ -227,6 +227,8 @@ python -m compileall -q miniagent agent.py
 
 协议由服务前缀和显式选择决定。官方 DeepSeek、OpenAI 和内置 8443 默认使用 Responses。其他网关默认使用 Chat。两条路径复用工具执行、审批和进程管理。压缩被明确拒绝强制工具选择时，去掉强制选择和关闭推理参数，只提供压缩函数并继续校验唯一结构化调用。只有生成前的明确 HTTP 拒绝才会触发兼容重试。
 
+非 DeepSeek 官方 Responses 请求默认声明 `include: ["reasoning.encrypted_content"]`（压缩请求省略；若上游明确拒绝则按客户端回退并记住）。投影阶段在 `responses_items` 中按原顺序保留带 `encrypted_content` 或明文 `content` 的 `reasoning` 项（含 `id`、`summary`），并在 `reasoning_source` 绑定当前 `(provider, api_base, model)`：同模型多轮续聊与工具调用时原样回放加密推理状态/签名，切换模型或端点时自动剥离。会话脱敏对 `reasoning.encrypted_content` 仅擦除已知凭据，避免通用模式误伤密文。
+
 ## 归档结构与执行记录
 
 现有归档为 Session.messages，追加后使用 JSONL 日志或原子检查点持久化。用户和模型正文位于 content，模型工具调用参数位于 tool_calls，结果通过 tool_call_id 配对。SSE 在 API 层组装完成后才进入会话。命令和轮询在工具层分页，预算层另有面向模型的结果投影。旧压缩器先预览旧结果，再摘要较早前缀并保留最近消息。

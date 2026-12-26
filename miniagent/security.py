@@ -13,11 +13,14 @@ class Redactor:
         self.secrets = tuple(sorted(set(self.secrets).union(s for s in secrets if isinstance(s, str) and s),
                                     key=len, reverse=True))
 
-    def __call__(self, text):
+    def _redact_known(self, text):
         text = str(text)
         for secret in self.secrets:
             text = text.replace(secret, "[REDACTED]")
-        return re.sub(r"\bsk-[A-Za-z0-9_-]{16,}\b", "[REDACTED]", text)
+        return text
+
+    def __call__(self, text):
+        return re.sub(r"\bsk-[A-Za-z0-9_-]{16,}\b", "[REDACTED]", self._redact_known(text))
 
     def value(self, value):
         if isinstance(value, str):
@@ -25,7 +28,15 @@ class Redactor:
         if isinstance(value, list):
             return [self.value(item) for item in value]
         if isinstance(value, dict):
-            return {self(str(key)): self.value(item) for key, item in value.items()}
+            encrypted_reasoning = value.get("type") == "reasoning"
+            return {
+                self(str(key)): (
+                    self._redact_known(item)
+                    if encrypted_reasoning and key == "encrypted_content" and isinstance(item, str)
+                    else self.value(item)
+                )
+                for key, item in value.items()
+            }
         return value
 
 

@@ -105,11 +105,14 @@ class Events(StorageCase):
         self.assertEqual(msg["native_search"]["actions"], [])
 
     def test_opt_in(self):
-        self.assertNotIn("include", self.client._payload([], SEARCH, True))
+        self.assertEqual(self.client._payload([], SEARCH, True).get("include"), ["reasoning.encrypted_content"])
         with patch.dict(os.environ, MINIAGENT_SEARCH_SOURCES_BASE=self.config.api_base):
             for stream in (True, False):
-                self.assertEqual(self.client._payload([], SEARCH, stream)["include"], ["web_search_call.action.sources"])
-            self.assertNotIn("include", self.client._payload([], [], True))
+                self.assertEqual(
+                    self.client._payload([], SEARCH, stream)["include"],
+                    ["reasoning.encrypted_content", "web_search_call.action.sources"],
+                )
+            self.assertEqual(self.client._payload([], [], True).get("include"), ["reasoning.encrypted_content"])
             payload = {"tools": [{"type": "web_search"}], "include": ["other"]}
             for _ in range(2):
                 include_sources(payload, self.config.api_base)

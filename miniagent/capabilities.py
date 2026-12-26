@@ -1,5 +1,6 @@
 """Request-local protocol compatibility. Only explicit HTTP rejections can retry."""
 import hashlib
+import re
 from dataclasses import replace
 
 from .config import DEEPSEEK_OFFICIAL_BASES, PROVIDERS
@@ -8,7 +9,28 @@ from .transport import APIError
 from .native_search import OPTION
 
 
+ENCRYPTED_REASONING = "reasoning.encrypted_content"
 VERIFIED_GRAMMAR = {("openai", PROVIDERS["openai"][0], "gpt-6.3-astra")}
+_REJECTS_INCLUDE = re.compile(
+    r"(?:['\"`]include['\"`]|(?:\.|:\s*|\b(?:parameter|field|property|argument)\s+)include\b)"
+    r"|\binclude(?:\s*[:\[]|\s+(?:is\s+(?:not|unsupported|unknown|unrecognized|invalid)|not\s+(?:supported|allowed)))"
+)
+
+
+def _drop_include(payload, option):
+    if "include" not in payload:
+        return
+    kept = [item for item in payload["include"] if item != option]
+    if kept:
+        payload["include"] = kept
+    else:
+        payload.pop("include", None)
+
+
+def _rejects_encrypted_reasoning(detail, payload):
+    if ENCRYPTED_REASONING not in payload.get("include", ()):
+        return False
+    return "encrypted_content" in detail or bool(_REJECTS_INCLUDE.search(detail))
 
 
 def grammar_tools(config):
@@ -88,6 +110,7 @@ def compact(payload, name, limit):
     if "input" in payload:
         payload["tool_choice"] = {"type": "function", **tool}
         payload["reasoning"] = {"effort": "none"}
+        _drop_include(payload, ENCRYPTED_REASONING)
     else:
         payload["tool_choice"] = {"type": "function", "function": tool}
         payload.pop("reasoning_effort", None)
@@ -139,6 +162,8 @@ def rejected_option(detail, payload, config, compacting):
     if ("web_search" in detail and config.search_mode == "auto"
             and {"type": config.native_search_tool} in payload.get("tools", ())):
         return "bing"
+    if _rejects_encrypted_reasoning(detail, payload):
+        return "encrypted_reasoning"
     return None
 
 
@@ -147,6 +172,8 @@ def adapt(payload, disabled):
         payload["reasoning"].pop("summary", None)
         if not payload["reasoning"]:
             del payload["reasoning"]
+    if "encrypted_reasoning" in disabled:
+        _drop_include(payload, ENCRYPTED_REASONING)
     if "choice" in disabled:
         payload.pop("tool_choice", None)
     if "reasoning" in disabled or "choice" in disabled:
@@ -155,10 +182,13 @@ def adapt(payload, disabled):
 
 def check_message(message, payload, config):
     declared = {t["name"] for t in payload.get("tools", ()) if t.get("type") == "custom"}
+    has_reasoning = bool(message.get("reasoning_content"))
     for item in message.get("responses_items", ()):
         if item.get("type") == "custom_tool_call" and item["name"] not in declared:
             raise APIError("Received an undeclared custom tool call. No tools executed.")
-    if message.get("reasoning_content"):
+        if item.get("type") == "reasoning":
+            has_reasoning = True
+    if has_reasoning:
         message["reasoning_source"] = source(config)
     if {"type": config.native_search_tool} in payload.get("tools", ()) and any(
             call["function"]["name"] == "web_search" for call in message.get("tool_calls", ())):

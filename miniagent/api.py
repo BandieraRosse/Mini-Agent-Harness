@@ -193,7 +193,7 @@ class ChatClient(Transport):
                 payload = self._payload(messages, tools, stream, config)
                 if compacting:
                     capabilities.compact(payload, tools[0]["function"]["name"], compaction_limit)
-                capabilities.adapt(payload, disabled if compacting else disabled & {"summary"})
+                capabilities.adapt(payload, disabled if compacting else disabled & {"summary", "encrypted_reasoning"})
                 if "history" in disabled and config.uses_responses:
                     payload["reasoning"] = {"effort": "none"}
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
