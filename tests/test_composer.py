@@ -169,13 +169,14 @@ class PasteStoreAndVisualJumpTests(unittest.TestCase):
             client = ScriptedClient([completion("done")])
             agent = Agent(client, session, tools, [], ui)
 
-            def compact():
+            def compact(*args):
                 ui._pending_queue.enqueue("压缩期间补充", delay=0.1)
                 self.assertTrue(agent._has_followup())
                 self.assertFalse(ui.has_ready_pending_inputs())
                 return True
 
-            with patch.object(agent, "compact", compact), contextlib.redirect_stdout(io.StringIO()):
+            with (patch.object(agent, "compaction_threshold", return_value=0),
+                  patch.object(agent, "_compact_tokens", compact), contextlib.redirect_stdout(io.StringIO())):
                 self.assertTrue(agent.run("start"))
             self.assertEqual(client.requests[0]["messages"][-1], {"role": "user", "content": "压缩期间补充"})
 

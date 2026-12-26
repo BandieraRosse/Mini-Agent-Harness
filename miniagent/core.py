@@ -82,9 +82,10 @@ class Agent:
         return tool_statistics(self.session.messages)
 
     def _request_size(self, messages, *, tokens=False):
-        size = request_size(messages, self.tools.schemas, self.client.config, chars=not tokens and self.context_chars is not None)
+        schemas = self.tools.schemas
+        size = request_size(messages, schemas, self.client.config, chars=not tokens and self.context_chars is not None)
         if self.context_chars is None and not images.reserve(self.session):
-            size = self.calibration.adjust(size, messages, self.client.config, self.tools.schemas)
+            size = self.calibration.adjust(size, messages, self.client.config, schemas)
         return size + images.reserve(self.session)
 
     def _preview_count(self, until, start):
@@ -119,22 +120,27 @@ class Agent:
             raise
 
     def compact(self, force=False, *, instructions=""):
+        compacted, _ = self._compact(force, instructions)
+        return compacted
+
+    def _compact(self, force, instructions):
+        """Reuse the sized projection only within the current request, before any compaction."""
         instructions = self.session.redact(instructions.strip()) if instructions else ""
         label = '正在手动压缩上下文' if force else '正在压缩上下文'
         if self.context_chars is not None and "context_refs" not in self.session.data:
-            return self._compact_chars(force, instructions, label)
+            return self._compact_chars(force, instructions, label), None
         self.ui.check_cancelled()
         b = self.compaction_budgets
         prefix = self.request_messages(fit=False)
         before = self._request_size(prefix)
         reserve = b.index + b.instructions + b.output + b.margin
         if not force and before < self.compaction_threshold():
-            return False
+            return False, prefix
         started = time.monotonic()
         report = CompactRecord(before, b.target, reserve, force, recent=b.recent, keep=b.keep, instructions=instructions)
         try:
             with phase(self.ui, label):
-                return self._compact_tokens(report, started, prefix)
+                return self._compact_tokens(report, started, prefix), None
         except BaseException as error:
             report.diagnostics.update(status="aborted", error=type(error).__name__)
             self.ui.compaction(report, error=self.session.redact(str(error) or "已中断"),
@@ -486,21 +492,20 @@ class Agent:
         self._sync_vision()
         if images.reserve(self.session) >= self.input_budget:
             raise ValueError("请减少附件数量或增加上下文窗口。")
-        compacted = self.compact()
+        compacted, prefix = self._compact(False, "")
         # Compression can take minutes. Drain again before building the request,
         # never while the compactor is indexing the original history.
         if compacted and self._append_pending_inputs():
-            return True
-        return followup
+            followup = True
+        return followup, prefix if prefix is not None else self.request_messages()
 
-    def _request_reply(self, pending_jobs, number):
+    def _request_reply(self, pending_jobs, number, messages):
         goals.check(self.session)
         audit = goals.needs_audit(self.session)
         display = ReplyDisplay(self.ui, self.client.config, pending_jobs or audit)
         callbacks = display.callbacks()
         if self.phase_diagnostics:
             callbacks["phase_diagnostics"] = True
-        messages = self.request_messages()
         self.inbox.inject(messages, lambda batch: self._request_size(batch) <= self.input_budget)
         inject_sudo_notice(messages, self.tools, lambda batch: self._request_size(batch) <= self.input_budget)
         original = messages
@@ -512,7 +517,8 @@ class Agent:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
         request = images.attach_tool_images(request, self.session, self.client.config, self.vision)
-        response = self.client.complete(request, self.tools.schemas, **callbacks)
+        schemas = self.tools.schemas
+        response = self.client.complete(request, schemas, **callbacks)
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
         message, calls, final, ids = validate_reply(response["choices"][0], self.session.messages)
@@ -525,7 +531,7 @@ class Agent:
         self.session.data["status"] = "running"
         if request is original:
             reply = next(model_history([message]))
-            self.calibration.observe(messages, self.tools.schemas, self.client.config, response.get("usage"), reply)
+            self.calibration.observe(messages, schemas, self.client.config, response.get("usage"), reply)
             self.session.data["context_measurement"] = self.calibration.measurement
         self._record_reply(message, response, display, blockers, number)
         return message, calls, final, blockers, response.get("usage") or {}
@@ -632,10 +638,11 @@ class Agent:
                 stage = "waiting_jobs"
                 pending, followup = self._prepare_request(managed_wait, wait_before_request, prompt is None)
                 stage = "model_request"
-                if self._prepare_context(followup):
+                followup, prefix = self._prepare_context(followup)
+                if followup:
                     commentary_rounds = 0
                 try:
-                    message, calls, final, blockers, usage = self._request_reply(pending, number)
+                    message, calls, final, blockers, usage = self._request_reply(pending, number, prefix)
                 except OutputLimitError:
                     if retried_output or not self._has_more_rounds(number):
                         raise

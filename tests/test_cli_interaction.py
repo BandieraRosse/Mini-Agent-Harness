@@ -226,8 +226,12 @@ class CLIInteractionTests(StorageCase):
             [create_call("once", "once.txt"), completion()], ["--max-rounds", "1"])
         self.assertEqual(status, 0)
         self.assertEqual(len(requests), 2)
-        self.assertEqual(requests[1]["messages"][:-2], requests[0]["messages"])
-        result = requests[1]["messages"][-1]
+        first, resumed = (r["messages"] for r in requests)
+        self.assertIn("1 model reply including this one", first[-1]["content"])
+        self.assertEqual(first[-1], resumed[-1])
+        self.assertEqual(resumed[:-3], first[:-1])
+        self.assertEqual(resumed[-3]["tool_calls"][0]["id"], "once")
+        result = resumed[-2]
         self.assertEqual(result["tool_call_id"], "once")
         self.assertTrue(json.loads(result["content"])["ok"])
 

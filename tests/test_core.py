@@ -64,6 +64,19 @@ class AgentTests(StorageCase):
         client = ScriptedClient(responses)
         return Agent(client, self.session, self.tools, [], self.ui, **kwargs)
 
+    def test_project_history_once_per_request_and_refresh_after_tool_observation(self):
+        agent = self.agent(completion(None, [call("inspect")]), completion(), completion())
+        agent.request_messages = Mock(wraps=agent.request_messages)
+        self.assertTrue(agent.run("first"))
+        self.assertEqual(agent.request_messages.call_count, 2)
+        first, second = agent.client.requests
+        self.assertEqual(first["messages"], [{"role": "user", "content": "first"}])
+        self.assertEqual(second["messages"][-1]["tool_call_id"], "inspect")
+        self.assertEqual(json.loads(second["messages"][-1]["content"]), {"ok": True})
+        self.assertTrue(agent.run("follow up"))
+        self.assertEqual(agent.request_messages.call_count, 3)
+        self.assertEqual(agent.client.requests[-1]["messages"][-1]["content"], "follow up")
+
     def test_plan_restore_displays_snapshot_without_executing_steps(self):
         from miniagent.ui import Terminal
         approve = Mock()
