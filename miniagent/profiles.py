@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from . import images, knowledge, skills
+from . import images, rag, skills
+from .rag import knowledge
 from .config import write_private
 from .skill_admin import _name, validate
 from .storage import checked
@@ -21,9 +22,10 @@ def bind(app):
     profile = None
     if knowledge.location(app.workspace).is_file():
         with knowledge.connect(app.workspace) as db:
-            tools.has_corpus = bool(db.libraries())
+            rag_enabled = bool(getattr(tools, "rag_enabled", False))
+            tools.has_corpus = bool(db.libraries()) if rag_enabled else False
             app.skills.disabled = {"workspace:" + x for x in db.configs("disabled")}
-            tools.links = db.configs("links")
+            tools.links = db.configs("links") if rag_enabled else {}
             profile = db.configs("agent").get(name)
     if name and profile is None:
         app.ui.notice("原 Agent 已删除，工具暂停使用。请 /agent off 或重新选择。")
@@ -194,6 +196,8 @@ def manage_skill(app, db, op, args):
     elif op == "enable":
         db.forget("disabled", args[0])
     elif op == "link":
+        if not getattr(app.agent.tools, "rag_enabled", False):
+            raise ValueError(rag.DISABLED_MESSAGE)
         db.save("links", args[0], [db.require(c) for c in args[1].split(",")] if args[1] != "-" else [])
     if op == "delete":
         db.forget("links", args[0])

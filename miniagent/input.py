@@ -47,8 +47,8 @@ COMMANDS = (
     Command("archive", "归档会话", "[ID]"),
     Command("api", "查看或选择协议", "[auto|responses|chat]", ("auto", "responses", "chat")),
     Command("thinking", "设置思考显示", "[auto|full|summary|off]", ("auto", "full", "summary", "off")),
-    Command("corpus", "语料库与检索", "[操作]", ("list", "create", "add", "docs", "read", "search", "index", "export", "embedding", "help")),
-    Command("embedding", "向量服务", "[操作]", ("list", "set", "key", "delete", "help")),
+    Command("corpus", "语料库与检索（可选，需 --enable-rag）", "[操作]", ("list", "create", "add", "docs", "read", "search", "index", "export", "embedding", "help")),
+    Command("embedding", "向量服务（可选，需 --enable-rag）", "[操作]", ("list", "set", "key", "delete", "help")),
     Command("agent", "工作区配置预设（兼容）", "[操作]", ("list", "create", "edit", "copy", "use", "off", "delete", "help")),
     Command("skills", "刷新或管理 Skill", "[操作]"),
     Command("search", "查看或保存联网搜索和网页读取开关", "[auto|native|bing|exa|off]", ("auto", "native", "bing", "exa", "off", "on")),
@@ -78,7 +78,7 @@ COMMANDS = (
 def help_text():
     lines = ["常用命令"]
     for section, names in (("", COMMON), ("按需显示", {"continue", "jobs", "takeover"}),
-                           ("高级命令（输入前缀补全）", {"media", "usage", "corpus", "send"})):
+                           ("高级命令（输入前缀补全）", {"media", "usage", "send"})):
         if section:
             lines.extend(["", section])
         for command in COMMANDS:
@@ -88,7 +88,7 @@ def help_text():
             lines.append(f"{usage:<27} {command.description}")
     lines.extend(["/resume manage 管理归档与工作区；/settings 设置来源、协议与思考显示。",
                   "/usage summary 精确用量；/usage logs 压缩诊断；/cancel JOB_ID 停止进程。",
-                  "/skills help、/corpus help、/corpus embedding help 查看管理操作。",
+                  "/skills help 查看 Skill 管理；可选 RAG 需 --enable-rag（/corpus help）。",
                   "兼容命令：/exit、/approval、/sessions、/save、/image、/agent（配置预设）。"])
     lines.extend([
         "",
@@ -260,7 +260,9 @@ class TaskMenu:
     def handle_key(self, buffer, ctrl_c):
         ui = self.terminal
         with ui._lock:
-            if self.active():
+            if ui.live_card is not None and ui._cancel:
+                ui._cancel()
+            elif self.active():
                 self.pending = None
             elif ctrl_c and buffer.text:
                 buffer.reset()
@@ -292,7 +294,9 @@ class TaskMenu:
             ui._changed()
 
 
-def menu_hint(request, choosing):
+def menu_hint(request, choosing, live_card=None):
+    if live_card is not None:
+        return live_card.footer()
     if request and 'panel' in request:
         return ' ↑↓ 滚动 · PgUp/PgDn 翻页 · Home/End 首尾 · Enter / Esc 关闭'
     if request and request.get("picker"):

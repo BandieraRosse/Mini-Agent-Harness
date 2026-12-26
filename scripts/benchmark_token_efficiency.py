@@ -73,8 +73,8 @@ class ScriptedBuildTask:
         assert result["ok"], result
         if self.requests == 3:
             assert "1: def old_result():" in result["content"]
-            return self.calls(("replace_text", {"path": "sample.py", "old_text": self.old_text,
-                                                "new_text": self.new_text}))
+            return self.calls(("edit_file", {"path": "sample.py",
+                                             "edits": [{"old_text": self.old_text, "new_text": self.new_text}]}))
         if self.requests == 4:
             assert result["changed"] and result["files"] == [{"path": "sample.py"}]
             return self.calls(("run_command", {"command": self.command, "yield_time_ms": 0,

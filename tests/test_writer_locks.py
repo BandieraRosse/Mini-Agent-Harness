@@ -29,7 +29,7 @@ def update_file(workspace, send, release):
         replace(source, target)
 
     with patch("miniagent.tools.files.os.replace", paused_replace):
-        result = registry.execute("replace_text", dict(path="代码.txt", old_text="a=0", new_text="a=1"))
+        result = registry.execute("edit_file", dict(path="代码.txt", edits=[{"old_text": "a=0", "new_text": "a=1"}]))
     send.send(result)
 
 
@@ -98,19 +98,19 @@ class WriterLockTests(StorageCase):
             self.assertEqual(process.exitcode, 0)
 
         registry = ToolRegistry(self.workspace, None, lambda *_: True, str)
-        args = dict(path=target.name, old_text="b=0", new_text="b=1")
+        args = dict(path=target.name, edits=[{"old_text": "b=0", "new_text": "b=1"}])
         with patch("miniagent.locks.time.sleep", side_effect=finish_first_edit) as wait:
-            conflict = registry.execute("replace_text", args)
+            conflict = registry.execute("edit_file", args)
         wait.assert_called_once()
         self.assertEqual(conflict["error_code"], "EDIT_CONFLICT", conflict)
         self.assertIn(target.name, conflict["error"])
-        self.assertTrue(registry.execute("replace_text", args)["ok"])
+        self.assertTrue(registry.execute("edit_file", args)["ok"])
         self.assertEqual(target.read_bytes(), b"a=1\r\nb=1\r\n")
 
     def test_cancel_while_create_is_waiting_leaves_no_file(self):
         registry = ToolRegistry(self.workspace, None, lambda *_: True, str)
         with acquire_lock(self.workspace, "workspace.lock"):
             with patch("miniagent.locks.time.sleep", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-                registry.execute("create_file", {"path": "new.txt", "content": "new"})
+                registry.execute("write_file", {"path": "new.txt", "content": "new"})
         self.assertFalse((self.workspace / "new.txt").exists())
-        self.assertTrue(registry.execute("create_file", {"path": "new.txt", "content": "new"})["ok"])
+        self.assertTrue(registry.execute("write_file", {"path": "new.txt", "content": "new"})["ok"])

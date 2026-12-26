@@ -107,14 +107,17 @@ class Events(StorageCase):
 
     def test_default_and_scope(self):
         with patch.dict(os.environ, MINIAGENT_SEARCH_SOURCES_BASE="0"):
-            self.assertNotIn("include", self.client._payload([], SEARCH, True))
+            self.assertEqual(self.client._payload([], SEARCH, True)["include"], ["reasoning.encrypted_content"])
             msg = self.stream([], [dict(type="web_search_call"), CLAUDE_MESSAGE])
             self.assertEqual(msg["native_search"]["source_request"], "disabled")
-        self.assertIn("include", self.client._payload([], SEARCH, True))
+        self.assertIn("web_search_call.action.sources", self.client._payload([], SEARCH, True)["include"])
         with patch.dict(os.environ, MINIAGENT_SEARCH_SOURCES_BASE=self.config.api_base):
             for stream in (True, False):
-                self.assertEqual(self.client._payload([], SEARCH, stream)["include"], ["web_search_call.action.sources"])
-            self.assertNotIn("include", self.client._payload([], [], True))
+                self.assertEqual(
+                    self.client._payload([], SEARCH, stream)["include"],
+                    ["reasoning.encrypted_content", "web_search_call.action.sources"],
+                )
+            self.assertEqual(self.client._payload([], [], True).get("include"), ["reasoning.encrypted_content"])
             payload = {"tools": [{"type": "web_search"}], "include": ["other"]}
             for _ in range(2):
                 include_sources(payload, self.config.api_base)
@@ -123,6 +126,7 @@ class Events(StorageCase):
     def test_source_fallback(self):
         for status, detail in [(400, "unsupported web_search_call.action.sources"),
                                (400, "Invalid value: 'web_search_call.action.sources'"),
+                               (400, "Unsupported parameter: 'include[1]'"),
                                (422, "Unknown parameter: 'include'")]:
             client = ChatClient(self.config, "synthetic-key")
             client.notice = Mock()
@@ -136,7 +140,11 @@ class Events(StorageCase):
                     self.assertEqual(msg["native_search"]["source_request"], "unsupported")
                     self.assertIn("接口不支持", search_records(msg, str, 1)[0].result["native_detail"])
             first, second, third = [json.loads(c.args[0].data) for c in send.call_args_list]
-            self.assertEqual(first.pop("include"), ["web_search_call.action.sources"])
+            self.assertEqual(first["include"], ["reasoning.encrypted_content", "web_search_call.action.sources"])
+            if detail == "Unknown parameter: 'include'":
+                del first["include"]
+            else:
+                first["include"].remove("web_search_call.action.sources")
             self.assertEqual(first, second)
             self.assertEqual(second, third)
             client.notice.assert_called_once()

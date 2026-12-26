@@ -2,6 +2,7 @@
 import json
 
 from .images import parts
+from .inline_markup import sanitize_for_replay
 from .capabilities import replayable
 from .protocol import _phase_fields, _validate_completion
 from .transport import APIError, _events, _StreamEnded
@@ -47,6 +48,8 @@ def _clean_message(message, config):
     if clean.pop("completion_deferred", False):
         phase = "commentary"
         clean["content"] = "Unaccepted draft; required job results were still pending:\n" + (clean.get("content") or "")
+    if clean.get("role") == "assistant" and isinstance(clean.get("content"), str):
+        clean["content"] = sanitize_for_replay(clean["content"])
     if phase and isinstance(clean.get("content"), str):
         clean["content"] = f"[{phase}]\n" + clean["content"]
     if not replay_chat(message, config):

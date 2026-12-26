@@ -1,13 +1,17 @@
 """Public web tools. Only the fixed Exa endpoint receives credentials."""
+import base64
 import http.client
 import ipaddress
 import json
 import re
 import socket
+import ssl
 import time
+import urllib.request
 from datetime import datetime
 from html.parser import HTMLParser
-from urllib.parse import quote, urljoin, urlsplit
+from typing import NamedTuple
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from ..tool_errors import ToolError
 from ..transport import APIError
@@ -15,6 +19,24 @@ from . import bing, search_quality
 
 MAX_BYTES = 2 * 1024 * 1024
 EXA = "https://api.exa.ai/search"
+REQUEST_TIMEOUT = 15
+PROXY_CONNECT_TIMEOUT = 8
+PROXY_FALLBACK_STATUSES = {407, 502, 503, 504}
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+_NUMERIC_LABEL = re.compile(r"(?:0[xX][0-9a-fA-F]+|[0-9]+)")
+
+
+class _ProxyFallback(Exception):
+    """Signal that a proxied request failed and may safely fall back to direct."""
+
+
+class _Spec(NamedTuple):
+    url: str
+    host: str
+    port: int
+    path: str
+    headers: dict
+    payload: dict | None
 
 
 def _target(url):
@@ -27,6 +49,14 @@ def _target(url):
     host = parts.hostname.encode("idna").decode("ascii")
     if "%" in host or ("." not in host and ":" not in host) or host.rstrip(".").lower().endswith((".local", ".localhost")):
         raise ToolError("Local addresses are unavailable.", "WEB_DENIED")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if _NUMERIC_LABEL.fullmatch(host.rstrip(".").rsplit(".", 1)[-1]):
+            raise ToolError("Only public internet addresses are allowed.", "WEB_DENIED")
+    else:
+        if not _public(str(ip)):
+            raise ToolError("Only public internet addresses are allowed.", "WEB_DENIED")
     return parts, host, port
 
 
@@ -73,33 +103,153 @@ def _read(response, check, deadline):
             raise ToolError("Web response exceeds 2 MiB.", "WEB_ERROR")
 
 
-def _request(url, check, *, payload=None, key=None):
-    parts, host, port = _target(url)
-    kind = http.client.HTTPSConnection if port == 443 else http.client.HTTPConnection
-    connection = kind(host, port, timeout=15)
-    connection._create_connection = _connect
+def _request_path(parts):
     path = quote(parts.path or "/", safe="/%:@!$&'()*+,;=-._~")
     if parts.query:
         path += "?" + quote(parts.query, safe="/?%:@!$&'()*+,;=-._~")
+    return path
+
+
+def _proxy_for(scheme, host):
+    try:
+        if urllib.request.proxy_bypass(host):
+            return None
+        proxies = urllib.request.getproxies()
+    except OSError:
+        return None
+    raw = (proxies.get(scheme) or proxies.get("all") or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = "http://" + raw
+    try:
+        parts = urlsplit(raw)
+        port = parts.port or 80
+    except ValueError:
+        return None
+    if parts.scheme.lower() != "http" or not parts.hostname:
+        return None
+    auth = None
+    if parts.username is not None:
+        creds = f"{unquote(parts.username)}:{unquote(parts.password or '')}".encode("utf-8")
+        auth = "Basic " + base64.b64encode(creds).decode("ascii")
+    return parts.hostname, port, auth
+
+
+def _check_proxy_dns(host, port):
+    try:
+        ipaddress.ip_address(host)
+        return
+    except ValueError:
+        pass
+    try:
+        answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return
+    for row in answers:
+        addr = row[4][0]
+        if not _public(addr) and ipaddress.ip_address(addr) not in _FAKE_IP_NET:
+            raise ToolError("Only public internet addresses are allowed.", "WEB_DENIED")
+
+
+def _web_error(exc, *, fallback=False):
+    prefix = "Web request failed (proxy fallback to direct also failed)" if fallback else "Web request failed"
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return ToolError(f"{prefix}: connection timed out.", "WEB_ERROR")
+    if isinstance(exc, ssl.SSLError):
+        return ToolError(f"{prefix}: TLS handshake or certificate error.", "WEB_ERROR")
+    if isinstance(exc, socket.gaierror):
+        return ToolError(f"{prefix}: DNS lookup failed.", "WEB_ERROR")
+    if isinstance(exc, ConnectionRefusedError):
+        return ToolError(f"{prefix}: connection refused.", "WEB_ERROR")
+    return ToolError(f"{prefix}: network error.", "WEB_ERROR")
+
+
+def _handle_response(response, url, payload, check, deadline):
+    if not payload and response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
+        return urljoin(url, response.getheader("Location")), None, None
+    if response.status != 200:
+        raise ToolError(f"HTTP {response.status}", "WEB_ERROR")
+    data = _read(response, check, deadline)
+    return None, response.headers.get_content_type(), data.decode("utf-8-sig", "replace")
+
+
+def _proxy_connection(spec, proxy):
+    proxy_host, proxy_port, auth = proxy
+    if spec.port == 443:
+        connection = http.client.HTTPSConnection(proxy_host, proxy_port, timeout=PROXY_CONNECT_TIMEOUT)
+        tunnel_headers = {"Proxy-Authorization": auth} if auth else None
+        connection.set_tunnel(spec.host, spec.port, headers=tunnel_headers)
+        return connection, spec.path, dict(spec.headers)
+    connection = http.client.HTTPConnection(proxy_host, proxy_port, timeout=PROXY_CONNECT_TIMEOUT)
+    authority = f"[{spec.host}]" if ":" in spec.host else spec.host
+    req_headers = {"Host": authority, **spec.headers}
+    if auth:
+        req_headers["Proxy-Authorization"] = auth
+    return connection, f"http://{authority}{spec.path}", req_headers
+
+
+def _send_proxy(spec, check, proxy):
+    _check_proxy_dns(spec.host, spec.port)
+    check()
+    connection, target, req_headers = _proxy_connection(spec, proxy)
+    deadline = time.monotonic() + REQUEST_TIMEOUT
+    sent = False
+    try:
+        connection.connect()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        if connection.sock is not None:
+            connection.sock.settimeout(remaining)
+        sent = True
+        body = json.dumps(spec.payload) if spec.payload else None
+        connection.request("POST" if spec.payload else "GET", target, body, req_headers)
+        with connection.getresponse() as response:
+            if not spec.payload and response.status in PROXY_FALLBACK_STATUSES:
+                raise _ProxyFallback()
+            return _handle_response(response, spec.url, spec.payload, check, deadline)
+    except (OSError, http.client.HTTPException) as exc:
+        if not sent or spec.payload is None:
+            raise _ProxyFallback() from None
+        raise _web_error(exc) from None
+    finally:
+        connection.close()
+
+
+def _send_direct(spec, check, *, fallback=False):
+    kind = http.client.HTTPSConnection if spec.port == 443 else http.client.HTTPConnection
+    connection = kind(spec.host, spec.port, timeout=REQUEST_TIMEOUT)
+    connection._create_connection = _connect
+    deadline = time.monotonic() + REQUEST_TIMEOUT
+    try:
+        body = json.dumps(spec.payload) if spec.payload else None
+        connection.request("POST" if spec.payload else "GET", spec.path, body, spec.headers)
+        with connection.getresponse() as response:
+            return _handle_response(response, spec.url, spec.payload, check, deadline)
+    except (OSError, http.client.HTTPException) as exc:
+        raise _web_error(exc, fallback=fallback) from None
+    finally:
+        connection.close()
+
+
+def _request(url, check, *, payload=None, key=None):
+    parts, host, port = _target(url)
     headers = {"User-Agent": "MiniAgent/1.0"}
     if payload is not None:
         if url != EXA:
             raise ToolError("Invalid search endpoint.", "WEB_DENIED")
         headers.update({"Content-Type": "application/json", "x-api-key": key})
-    deadline = time.monotonic() + 15
-    try:
-        connection.request("POST" if payload else "GET", path, json.dumps(payload) if payload else None, headers)
-        with connection.getresponse() as response:
-            if not payload and response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
-                return urljoin(url, response.getheader("Location")), None, None
-            if response.status != 200:
-                raise ToolError(f"HTTP {response.status}", "WEB_ERROR")
-            data = _read(response, check, deadline)
-            return None, response.headers.get_content_type(), data.decode("utf-8-sig", "replace")
-    except (OSError, http.client.HTTPException):
-        raise ToolError("Web request failed or timed out.", "WEB_ERROR") from None
-    finally:
-        connection.close()
+    spec = _Spec(url, host, port, _request_path(parts), headers, payload)
+    proxy = _proxy_for(parts.scheme, host)
+    fallback = False
+    if proxy is not None:
+        try:
+            return _send_proxy(spec, check, proxy)
+        except _ProxyFallback:
+            check()
+            fallback = True
+    return _send_direct(spec, check, fallback=fallback)
 
 
 class _Page(HTMLParser):

@@ -85,23 +85,26 @@ class Agent:
     def _preview_count(self, until, start):
         return max(0, until - start) + bool(self.session.data["summary"])
 
+    def _fixed_messages(self):
+        fixed = active_instructions(self.fixed, self.tools.schemas)
+        if getattr(self.tools, "skills", None) and (catalog := self.tools.skill_catalog()):
+            fixed.append({"role": "system", "content": "Available Skills (metadata only): " + catalog})
+        return fixed
+
     def request_messages(self, active=None, *, preview_count=None, fit=True):
         if active is None:
             active = self.session.active_messages()
             if preview_count is None:
-                preview_count = self._preview_count(self.session.data["context_preview_until"],
-                                                    self.session.data["context_start"])
+                preview_count = self._preview_count(self.session.data["context_preview_until"], self.session.data["context_start"])
         preview_count = preview_count or 0
-        fixed = active_instructions(self.fixed, self.tools.schemas)
-        if getattr(self.tools, "skills", None):
-            catalog = self.tools.skill_catalog()
-            if catalog:
-                fixed.append({"role": "system", "content": "Available Skills (metadata only): " + catalog})
+        fixed = self._fixed_messages()
         messages = [*fixed, *model_history(active, preview_count)]
         if not fit or self._request_size(messages) <= self.input_budget:
             return messages
-        # Full observations stay in the archive. Bound the batch as a whole,
-        # retaining call pairing and a reference for on-demand result reads.
+        # Keep full observations in the archive; expose read_tool_result once truncated.
+        if callable(getattr(self.tools, "expose_tool_results", None)):
+            self.tools.expose_tool_results()
+            fixed = self._fixed_messages()
         for limit in (16000, 8000, 4000, 2000, 1000, 512):
             bounded = [*fixed, *model_history(active, preview_count, limit)]
             if self._request_size(bounded) <= self.input_budget:
@@ -599,8 +602,6 @@ class Agent:
         if prompt is not None or getattr(self, "_edit_turn", None) != key:
             self._edit_turn = key
             self._edit_recovery = EditRecovery()
-            if hasattr(self.tools, "reset_patch_state"):
-                self.tools.reset_patch_state()
             if hasattr(self.tools, "changes"):
                 self.tools.changes = ChangeTracker()
         self._turn_base_elapsed = float(turn.get("elapsed_seconds") or 0.0)

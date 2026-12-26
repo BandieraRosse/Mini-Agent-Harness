@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import difflib
 import errno
-import hashlib
 import os
 from pathlib import Path
 import stat
@@ -16,15 +15,15 @@ from ..sessions import COMPACT_LOG, safe_compact_log
 from ..tool_errors import ToolError, tool_failure
 
 
-from .patch import _newline, _apply_hunks, _parse_patch
-from .context_patch import PatchSyntax, parse_context
-from .patch_match import locate
-from .patch_retry import mismatch
+from .edits import apply_edits, validate_edits
 from .symbols import PYTHON_SUFFIXES, is_supported_path, list_c_symbols, list_python_symbols
 
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_OUTPUT_CHARS = 24_000
+READ_FILE_MAX_OUTPUT_CHARS = 48_000
+READ_FILE_DEFAULT_LIMIT = 600
+READ_FILE_MAX_LIMIT = 2000
 _REPARSE_NAME_SURROGATE = 0x20000000
 
 
@@ -122,7 +121,7 @@ class FileTools:
         except (OSError, RuntimeError, ValueError) as exc:
             raise ToolError("Cannot resolve creation path or invalid symlink.", "PATH_DENIED") from exc
         if candidate.is_symlink():
-            raise ToolError("Destination symlink already exists.", "FILE_EXISTS")
+            raise ToolError("Refusing to write through a symlink.", "PATH_DENIED")
         for path in (candidate, target):
             if _protected(path.parts) or any(":" in part for part in path.parts[1:]):
                 raise ToolError("Protected file or alternate data stream.", "PATH_DENIED")
@@ -146,7 +145,7 @@ class FileTools:
             raise ToolError(f"File exceeds {MAX_FILE_BYTES} bytes; use a bounded shell read.", "UNSUPPORTED_FILE")
         return data, _text(data)
 
-    def _read_file(self, path: str, offset: int = 1, limit: int = 200, column: int = 0) -> dict:
+    def _read_file(self, path: str, offset: int = 1, limit: int = READ_FILE_DEFAULT_LIMIT, column: int = 0) -> dict:
         target = self._path(path, read_only=True)
         _, content = self._read(target)
         # Redact before paging so a key split across two pages cannot be reconstructed.
@@ -163,7 +162,7 @@ class FileTools:
         while index < len(lines) and consumed < limit:
             line = lines[index].rstrip("\r\n")
             prefix = f"{index + 1}: "
-            available = MAX_OUTPUT_CHARS - used - len(prefix) - 1
+            available = READ_FILE_MAX_OUTPUT_CHARS - used - len(prefix) - 1
             if available <= 0:
                 break
             fragment = line[next_column:next_column + available]
@@ -199,10 +198,11 @@ class FileTools:
             result["next_offset"] = offset + len(symbols)
         return result
 
-    def _diff(self, path: Path, before: str, after: str) -> str:
+    def _diff(self, path: Path, before: str, after: str, *, created: bool = False) -> str:
         name = self._relative(path)
+        fromfile = "/dev/null" if created else "a/" + name
         parts = difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
-                                    fromfile="a/" + name, tofile="b/" + name)
+                                     fromfile=fromfile, tofile="b/" + name)
         return self.redact("".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
                                   for line in parts))
 
@@ -221,26 +221,52 @@ class FileTools:
             temporary.unlink(missing_ok=True)
             raise
 
-    def _create_file(self, path: str, content: str) -> dict:
+    def _write_file(self, path: str, content: str) -> dict:
         target = self._creation_path(path)
-        if target.exists():
-            raise ToolError("File already exists; use replace_text or apply_patch.", "FILE_EXISTS")
         data = content.encode("utf-8")
         if len(data) > MAX_FILE_BYTES:
-            raise ToolError("New file exceeds the file size limit.")
+            raise ToolError("File exceeds the file size limit.")
         _text(data)
-        self.changes.prepare(self._relative(target), None, data)
-        diff = self._diff(target, "", content)
-        label = "Create" if target.is_relative_to(self.workspace) else "Create outside workspace"
-        if not self._approve_file(f"{label} {self._relative(target)}\n{diff}"):
-            return tool_failure("APPROVAL_DENIED", "User declined file creation.", declined=True)
+        rel = self._relative(target)
+        if target.exists():
+            return self._overwrite_file(path, target, rel, content, data)
+        self.changes.prepare(rel, None, data)
+        diff = self._diff(target, "", content, created=True)
+        label = "Write" if target.is_relative_to(self.workspace) else "Write outside workspace"
+        if not self._approve_file(f"{label} {rel}\n{diff}"):
+            return tool_failure("APPROVAL_DENIED", "User declined file write.", declined=True, files_modified=False)
         with self._write_lock():
-            if self._creation_path(path) != target:
+            if self._creation_path(path) != target or target.exists():
                 raise ToolError("Path changed while awaiting approval; retry after reading the workspace.", "EDIT_CONFLICT")
             target.parent.mkdir(parents=True, exist_ok=True)
             self._publish_new_file(target, data)
-            self.changes.applied(self._relative(target))
-        return {"ok": True, "path": self._relative(target),
+            self.changes.applied(rel)
+        return {"ok": True, "path": rel, "changed": True, "created": True,
+                "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
+
+    def _overwrite_file(self, path: str, target: Path, rel: str, content: str, data: bytes) -> dict:
+        original, before = self._read(target)
+        mode = stat.S_IMODE(target.stat().st_mode)
+        self.changes.prepare(rel, original, data)
+        if original == data:
+            return {"ok": True, "path": rel, "changed": False, "created": False, "diff": ""}
+        diff = self._diff(target, before, content)
+        label = "Write" if target.is_relative_to(self.workspace) else "Write outside workspace"
+        if not self._approve_file(f"{label} {rel}\n{diff}"):
+            return tool_failure("APPROVAL_DENIED", "User declined file write.", declined=True, files_modified=False)
+        temporary: Path | None = None
+        try:
+            with self._write_lock():
+                if self._creation_path(path) != target or not target.exists() or self._read(target)[0] != original:
+                    raise ToolError(f"File changed since write preparation: {rel}", "EDIT_CONFLICT")
+                temporary = self._stage(target, data, mode)
+                os.replace(temporary, target)
+                temporary = None
+                self.changes.applied(rel)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return {"ok": True, "path": rel, "changed": True, "created": False,
                 "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
 
     def _write_lock(self):
@@ -277,51 +303,37 @@ class FileTools:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def _replace_text(self, path: str, old_text: str, new_text: str, initialize_empty=False) -> dict:
+    def _edit_file(self, path: str, edits: list) -> dict:
         target = self._path(path)
-        if initialize_empty:
-            if old_text or not new_text:
-                raise ToolError("Initialization requires empty old_text and nonempty new_text.")
-            if self.workspace / path != target:
-                raise ToolError("Initialization cannot follow links.", "PATH_DENIED")
-            identity = target.lstat()
-            original, _ = self._read(target)
-            if original or not stat.S_ISREG(identity.st_mode) or identity.st_nlink != 1:
-                raise ToolError("Expected an empty, unlinked regular file.", "EDIT_CONFLICT")
-            updated = new_text.encode("utf-8")
-            self.changes.prepare(self._relative(target), original, updated)
-            return self._commit([(target, original, updated)], identity)
+        parsed = validate_edits(edits, MAX_FILE_BYTES)
         original, before = self._read(target)
-        if not old_text:
-            raise ToolError("old_text must not be empty.")
-        # Prefer the literal match; allow LF input against a CRLF file as a convenience.
-        if old_text not in before:
-            old_text = old_text.replace("\r\n", "\n").replace("\n", _newline(before))
-        newline = _newline(old_text) if "\n" in old_text else _newline(before)
-        new_text = new_text.replace("\r\n", "\n").replace("\n", newline)
-        first = before.find(old_text)
-        if first < 0:
-            raise ToolError("old_text matched 0 times; exactly one match is required.", "EDIT_CONFLICT")
-        if before.find(old_text, first + 1) >= 0:
-            raise ToolError("old_text matched at least 2 times; exactly one match is required.", "EDIT_CONFLICT")
-        after = before.replace(old_text, new_text, 1)
+        rel = self._relative(target)
+        after, failure = apply_edits(before, rel, parsed, self.redact)
+        if failure is not None:
+            return failure
         updated = after.encode("utf-8")
-        self.changes.prepare(self._relative(target), original, updated)
-        return self._commit([(target, original, updated)])
+        self.changes.prepare(rel, original, updated)
+        result = self._commit([(target, original, updated)], path=rel)
+        if result.get("ok") and result.get("changed"):
+            result["edits_applied"] = len(parsed)
+        return result
 
     def _stage_edit(self, target, original, updated):
         if self._path(str(target)) != target or self._read(target)[0] != original:
             raise ToolError(f"File changed since edit preparation: {self._relative(target)}", "EDIT_CONFLICT")
         return self._stage(target, updated, stat.S_IMODE(target.stat().st_mode))
 
-    def _commit(self, changes: list[tuple[Path, bytes, bytes]], empty_identity=None) -> dict:
+    def _commit(self, changes: list[tuple[Path, bytes, bytes]], *, path: str | None = None) -> dict:
         for _, _, data in changes:
             if len(data) > MAX_FILE_BYTES:
                 raise ToolError("Result exceeds the file size limit.")
             _text(data)
         changes = [change for change in changes if change[1] != change[2]]
         if not changes:
-            return {"ok": True, "changed": False, "files": [], "diff": ""}
+            res = {"ok": True, "changed": False, "files": [], "diff": ""}
+            if path is not None:
+                res["path"] = path
+            return res
         diff = "\n".join(self._diff(path, _text(before), _text(after)) for path, before, after in changes)
         if not self._approve_file(diff):
             return tool_failure("APPROVAL_DENIED", "User declined file changes.", declined=True, files_modified=False)
@@ -332,10 +344,7 @@ class FileTools:
                 for target, original, updated in changes:
                     staged.append((target, self._stage_edit(target, original, updated)))
                 for target, temporary in staged:
-                    if empty_identity is not None:
-                        self._check_empty(target, empty_identity)
                     os.replace(temporary, target)
-                    self._patch_attempts.pop(target, None)
                     applied.append(self._relative(target))
                     self.changes.applied(applied[-1])
         except OSError as exc:
@@ -345,86 +354,9 @@ class FileTools:
         finally:
             for _, temporary in staged:
                 temporary.unlink(missing_ok=True)
-        return {"ok": True, "changed": True,
-                "files": [{"path": self._relative(path)} for path, _, _ in changes],
-                "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
-
-    def _check_empty(self, target, identity):
-        current = target.lstat()
-        if (not os.path.samestat(identity, current) or current.st_ctime_ns != identity.st_ctime_ns
-                or current.st_size or current.st_nlink != 1 or self._path(str(target)) != target):
-            raise ToolError("Empty file changed before initialization.", "EDIT_CONFLICT")
-
-    def reset_patch_state(self):
-        self._pending_patch = None
-        self._patch_attempts = {}
-
-    def _repair_patch(self, patch_id: str, patch: str):
-        if not patch_id.strip():
-            raise ToolError("Expected a nonblank repair ID.", "PATCH_ID_INVALID")
-        return self._apply_patch(patch, patch_id)
-
-    def _apply_patch(self, patch: str, patch_id: str | None = None) -> dict:
-        if isinstance(patch_id, str) and not patch_id.strip():
-            patch_id = None
-        if patch_id is None:
-            self._pending_patch = None
-        try:
-            if patch_id is not None or patch.lstrip().startswith("***"):
-                pending = self._pending_patch
-                if patch_id is not None:
-                    if not pending:
-                        raise ToolError("No pending edit in this live session.", "PATCH_NOT_PENDING")
-                    pending.validate_id(patch_id)
-                sections = parse_context(patch)
-                if pending:
-                    sections = pending.repair(sections)
-                    self._pending_patch = None
-                return self._prepare_edits(sections.items(), True, pending)
-            return self._prepare_edits(_parse_patch(patch), False, None)
-        except PatchSyntax as exc:
-            exc.result["offending_line"] = self.redact(exc.result["offending_line"])[:180]
-            if patch_id is not None:
-                exc.result.update(patch_id=patch_id, next_action="Fix the failed hunks and retry repair_patch with this ID.")
-            return exc.result
-        except ToolError as exc:
-            if exc.code == "PATCH_EXPIRED":
-                self._pending_patch = None
-            return tool_failure(exc.code, str(exc)[:2000], files_modified=False)
-
-    def _prepare_edits(self, sections, context, pending):
-        changes, failures, fingerprints = [], [], {}
-        missed = 0
-        for name, hunks in sections:
-            target = self._path(name)
-            if target in fingerprints:
-                raise ToolError("A patch must contain only one section per file.")
-            original, content = self._read(target)
-            fingerprints[target] = hashlib.sha256(original).digest()
-            if pending and pending.fingerprints.get(target) != fingerprints[target]:
-                self._pending_patch = None
-                raise ToolError(f"{name} changed since preflight. Send a fresh full patch.", "EDIT_CONFLICT")
-            if context:
-                if not original:
-                    return tool_failure("PATCH_EMPTY_FILE", f"{name}: no existing lines.", path=name, files_modified=False)
-                found = locate(content, name, hunks, failures)
-                missed += len(hunks) - len(found)
-                if len(found) != len(hunks):
-                    continue
-                hunks = found
-            updated = _apply_hunks(content, hunks)
-            data = updated.encode("utf-8")
-            self.changes.prepare(self._relative(target), original, data)
-            changes.append((target, original, data))
-        if missed:
-            attempts = []
-            for failure in failures:
-                path = self._path(failure["path"])
-                counts = self._patch_attempts.setdefault(path, {})
-                key = fingerprints[path], failure["hunk"], failure["reason"]
-                counts[key] = min(3, counts.get(key, 0) + 1)
-                attempts.append(counts[key])
-            self._pending_patch, result = mismatch(dict(sections), fingerprints, failures, missed, self.redact, max(attempts))
-            return result
-        self._pending_patch = None
-        return self._commit(changes)
+        res = {"ok": True, "changed": True,
+               "files": [{"path": self._relative(item)} for item, _, _ in changes],
+               "diff": _bounded_text(diff), "diff_truncated": len(diff) > MAX_OUTPUT_CHARS}
+        if path is not None:
+            res["path"] = path
+        return res

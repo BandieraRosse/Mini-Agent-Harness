@@ -127,7 +127,14 @@ class BrowserChecks(StorageCase):
     def test_web_and_dispatch(self):
         (self.root / "a b.md").write_text("asyncio document", encoding="utf-8")
         with patch("miniagent.cli.load_saved_api_key", return_value=None):
-            web = Workspace(parse_options(["-C", str(self.root), "--no-save", "--trust", "--search"]))
+            default_web = Workspace(parse_options(["-C", str(self.root), "--no-save", "--trust", "--search"]))
+            self.addCleanup(default_web.close)
+            default_session = default_web.app.session.data["id"]
+            default_info = default_web.request("/management", dict(session=default_session))
+            self.assertFalse(default_info["rag_enabled"])
+            with self.assertRaisesRegex(ValueError, "--enable-rag"):
+                default_web.request("/documents", dict(session=default_session, corpus="demo"))
+            web = Workspace(parse_options(["-C", str(self.root), "--no-save", "--trust", "--search", "--enable-rag"]))
         self.addCleanup(web.close)
         session = web.app.session.data["id"]
         web.request("/run", dict(session=session, text='/corpus ["create","demo"]'))

@@ -10,6 +10,7 @@ from tests.storage_case import StorageCase
 from unittest.mock import Mock, patch
 
 from miniagent.api import APIError
+from miniagent.budget import parse_observation
 from miniagent.core import Agent
 from miniagent.messages import MessageDisplay, classify
 from miniagent.processes import ProcessManager
@@ -38,22 +39,28 @@ class TurnLifecycleTests(StorageCase):
         from scripts.analyze_tool_traces import analyze
         path = Path(__file__).parent / "fixtures" / "tool_traces" / "patch_empty_id.json"
         trace = json.loads(path.read_text(encoding="utf-8"))
+        legacy_report = analyze([trace])
+        self.assertEqual(legacy_report["recovery_rate"], 1)
+        self.assertEqual(legacy_report["syntax_errors"], 1)
+        self.assertEqual(legacy_report["first_success_rate"], 0)
         target = self.root / "ui.py"
         target.write_bytes(b"old\n")
-        responses = [completion(None, item["tool_calls"]) for item in trace["messages"] if "tool_calls" in item]
+        responses = [
+            completion(None, [call("call_0", json.dumps({"path": "ui.py", "edits": [{"old_text": "stale", "new_text": "new"}]}), "edit_file")]),
+            completion(None, [call("call_1", json.dumps({"path": "ui.py", "edits": [{"old_text": "old", "new_text": "new"}]}), "edit_file")]),
+        ]
         agent = self.agent(*responses, completion(), completion())
         self.assertTrue(agent.run("Update ui.py"))
         self.assertEqual(target.read_bytes(), b"new\n")
-        self.assertEqual(analyze([self.session.data]), analyze([trace]))
-        report = analyze([trace])
+        report = analyze([self.session.data])
         self.assertEqual(report["recovery_rate"], 1)
-        self.assertEqual(report["syntax_errors"], 1)
+        self.assertEqual(report["mismatches"], 1)
         self.assertEqual(report["first_success_rate"], 0)
         sent = agent.client.requests[1]["messages"]
         first = json.loads(next(m["content"] for m in sent if m["role"] == "tool"))
-        self.assertEqual(first["recovery"]["action"], "resubmit_full")
+        self.assertEqual(first["error_code"], "EDIT_CONFLICT")
         change, = self.tools.changes.records
-        self.assertEqual((change.tool, change.path, change.status), ("apply_patch", "ui.py", "applied"))
+        self.assertEqual((change.tool, change.path, change.status), ("edit_file", "ui.py", "applied"))
         self.assertNotEqual(change.before_hash, change.after_hash)
 
         def read(path):
@@ -286,20 +293,29 @@ class TurnLifecycleTests(StorageCase):
         agent = self.agent(completion(None, [run]), completion("Verification failed"))
         self.assertTrue(agent.run("verify"))
         self.assertEqual(len(agent.client.requests), 2)
-        observed = json.loads(agent.client.requests[1]["messages"][-1]["content"])
+        observed, body = parse_observation(agent.client.requests[1]["messages"][-1]["content"])
+        head, sep, tail = (body or "").partition("\n[... omitted ...]\n")
+        self.assertTrue(sep)
         self.assertTrue(observed["complete"])
         self.assertEqual(observed["exit_code"], 3)
         self.assertEqual(observed["error_code"], "COMMAND_FAILED")
-        self.assertIn("HEADER", observed["output"])
-        self.assertIn("FAILURE", observed["output_tail"])
-        self.assertEqual(len(observed["output"].encode()), 2 * 1024)
-        self.assertEqual(len(observed["output_tail"].encode()), 6 * 1024)
+        self.assertIn("HEADER", head)
+        self.assertIn("FAILURE", tail)
+        self.assertEqual(len(head.encode()), 6 * 1024)
+        self.assertEqual(len(tail.encode()), 18 * 1024)
         self.assertTrue(observed["truncated"])
         self.assertTrue(observed["has_more"])
         self.assertNotIn("cwd", observed)
         self.assertNotIn("elapsed", observed)
         self.assertNotIn("captured_bytes", observed)
-        archived = json.loads(self.tools.execute("read_tool_result", {"tool_call_id": "run", "limit": 12000})["content"])
+        chunks, offset = [], 0
+        while True:
+            page = self.tools.execute("read_tool_result", {"tool_call_id": "run", "offset": offset, "limit": 24000})
+            chunks.append(page["content"])
+            if not page.get("truncated"):
+                break
+            offset = page["next_offset"]
+        archived = json.loads("".join(chunks))
         self.assertEqual(archived["job_id"], observed["job_id"])
         self.assertEqual(archived["next_offset"], observed["next_offset"])
         self.assertIn("cwd", archived)
@@ -484,9 +500,9 @@ class TurnLifecycleTests(StorageCase):
         agent = self.agent(completion(None, [poll]), completion('verified'))
         with patch('miniagent.core.INTERACTIVE_WAIT_MS', 10):
             self.assertTrue(agent.run('wait for the result', interactive=True))
-        result = json.loads(agent.client.requests[-1]['messages'][-1]['content'])
+        result, body = parse_observation(agent.client.requests[-1]['messages'][-1]['content'])
         self.assertTrue(result['complete'])
-        self.assertIn('finished', result['output'])
+        self.assertIn('finished', body or '')
 
     def test_launch_only_can_finish_while_job_is_live(self):
         command = python_command('import time; time.sleep(10)')
@@ -626,7 +642,7 @@ class TurnLifecycleTests(StorageCase):
             return {"ok": True, "path": path}
 
         calls = [call("a", '{"path":"a"}', "read_file"), call("b", '{"path":"b"}', "read_file"),
-                 call("write", '{"path":"out","content":"ok"}', "create_file")]
+                 call("write", '{"path":"out","content":"ok"}', "write_file")]
         self.tools.approve = lambda *args: len(events) == 2 and threading.get_ident() == main_thread
         with patch.object(self.tools, "_read_file", side_effect=read):
             self.assertTrue(self.agent(completion(None, calls), completion("done")).run("work"))
@@ -640,7 +656,8 @@ class TurnLifecycleTests(StorageCase):
         self.assertIn('poll_command', names)
         self.assertNotIn('run_command', names)
         for name, args in [('run_command', {'command': 'echo forbidden'}),
-                           ('create_file', {'path': 'forbidden', 'content': 'bad'})]:
+                           ('write_file', {'path': 'forbidden', 'content': 'bad'}),
+                           ('edit_file', {'path': 'forbidden', 'edits': [{'old_text': 'a', 'new_text': 'b'}]})]:
             result = self.tools.execute(name, args)
             self.assertEqual(result['error_code'], 'PERMISSION_DENIED')
         self.assertFalse((self.root / 'forbidden').exists())

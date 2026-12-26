@@ -22,7 +22,7 @@ def fixture():
     yield completion("", [action("read_file", path=k) for k in bench.INITIAL])
     yield completion(" ".join(bench.INITIAL.values()))
     yield completion("", [call("before", '{"command":"verify"}', "run_command")])
-    yield completion("", [action("replace_text", path=k, old_text=v, new_text=bench.EXPECTED[k])
+    yield completion("", [action("edit_file", path=k, edits=[{"old_text": v, "new_text": bench.EXPECTED[k]}])
                           for k, v in bench.INITIAL.items()])
     yield completion("", [call("after", '{"command":"verify"}', "run_command")])
     yield completion("PASSED")
@@ -79,7 +79,7 @@ class PromptBenchmark(StorageCase):
         args = SimpleNamespace(provider="deepseek", model=None, max_total_tokens=200000, pairs=1, extended=True)
         base = list(fixture())
         responses = iter(base + [completion("", [call("stale", json.dumps(dict(
-            path="pages.txt", old_text="page_size=999", new_text="page_size=50")), "replace_text")]),
+            path="pages.txt", edits=[{"old_text": "page_size=999", "new_text": "page_size=50"}])), "edit_file")]),
             base[1], base[4], base[5], completion("PASSED"), completion("PASSED")])
 
         def send(*args, **kwargs):

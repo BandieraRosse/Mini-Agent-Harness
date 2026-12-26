@@ -127,7 +127,7 @@ class CLITests(StorageCase):
         close.assert_called_once()  # Final exit cleanup only.
 
     def test_noninteractive_denies_mutation_and_shell_but_returns_observations(self):
-        calls = [{"id": "file", "type": "function", "function": {"name": "create_file", "arguments": '{"path":"new.txt","content":"data"}'}},
+        calls = [{"id": "file", "type": "function", "function": {"name": "write_file", "arguments": '{"path":"new.txt","content":"data"}'}},
                  {"id": "shell", "type": "function", "function": {"name": "run_command", "arguments": '{"command":"echo should-not-run"}'}}]
         code, _, requests, _ = self.invoke(["--ask", "--no-save", "do work"], [completion(None, calls), completion("permission needed")])
         self.assertEqual(code, 0)
@@ -138,7 +138,7 @@ class CLITests(StorageCase):
         self.assertTrue(results[1]["denied"])
 
     def test_default_trust_authorizes_reviewed_file_creation(self):
-        calls = [{"id": "file", "type": "function", "function": {"name": "create_file", "arguments": '{"path":"new.txt","content":"data"}'}}]
+        calls = [{"id": "file", "type": "function", "function": {"name": "write_file", "arguments": '{"path":"new.txt","content":"data"}'}}]
         code, output, _, _ = self.invoke(["--no-save", "write file"], [completion(None, calls), completion("created")])
         self.assertEqual(code, 0)
         self.assertEqual((self.workspace / "new.txt").read_text(encoding="utf-8"), "data")
@@ -160,7 +160,7 @@ class CLITests(StorageCase):
         saved = Session(self.workspace, "deepseek", "fake-model")
         saved.append({"role": "user", "content": "old work"})
         saved.append({"role": "assistant", "content": None, "tool_calls": [
-            {"id": "old-call", "type": "function", "function": {"name": "create_file", "arguments": '{"path":"must-not-replay.txt","content":"no"}'}}]})
+            {"id": "old-call", "type": "function", "function": {"name": "write_file", "arguments": '{"path":"must-not-replay.txt","content":"no"}'}}]})
         saved.close()
         code, _, requests, _ = self.invoke(["--resume", saved.data["id"]], stdin="/exit\n")
         self.assertEqual(code, 0)

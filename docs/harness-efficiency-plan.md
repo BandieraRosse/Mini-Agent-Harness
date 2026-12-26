@@ -1,0 +1,71 @@
+# 通用编码工具效率改进计划
+
+[文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
+
+**状态：P0、P1（含 RAG 隔离默认禁用）与 P2 已全部实施。** 本文档记录面向日常通用编码场景的 Harness 工具效率改进路线，目标是在不削弱 MiniAgent 原子写入、跨平台检索、安全边界与审批机制的前提下，降低无效工具调用、减少上下文膨胀和编辑摩擦。
+
+## 问题依据（剥离实验干扰后的实测差距）
+
+在同模型（`gpt-5.6-luna` / `high` / `16384`）36 道配对任务的本地数据中，即便只看零澄清的纯编码模式（`Direct-066`），MiniAgent 相比 Pi（`v0.73.1`）在工具调用密度和固定上下文体积上仍存在明显摩擦：
+
+- **调用密度**：纯编码 `Direct-066` 平均每题需 **16.58 次 LLM 请求、31.33 次工具调用**（`tools/req = 1.91`，单次请求平均 Prompt 14,353 token）；Pi 编码阶段平均仅 **6.31 次请求**，即便合并澄清与编码两阶段，全部工作区读写改调用合计也仅 **11.81 次**（扣除 Pi 透传观察缓存与无检索工具的实验差异后，MiniAgent 工具调用密度仍是 Pi 的约 2 倍）。
+- **固定上下文开销**：实测 MiniAgent 默认全量（25 工具）固定前缀达 **~7,017 est_tok**（`instructions.md` ~1,955 tok + schemas ~5,062 tok），核心编码集（14 工具）仍需 **~4,746 est_tok**；Pi 默认核心（4 工具 `read/bash/edit/write`）仅 **~900 est_tok**。尽管 MiniAgent 已通过 `active_instructions()` 按工具裁剪段落且长会话有 Prompt Cache（约 89% 命中），但过宽的工具表面积和细碎的防御性规范增加了模型选工具的决策税与触发 Harness 校验错误的概率。
+
+## 改进路线图
+
+### P0：直接减少无效轮次与编辑重试（已落地）
+
+1. **提高 `read_file` 单次读取吞吐（已完成）**
+   - 位置：`miniagent/tools/files.py`、`miniagent/tools/registry.py`
+   - 落地：默认 `limit` 从 `200` 提升至 `600`（上限 `2000`），`read_file` 字符上限从 `24,000` 放宽至 `48,000`（其他检索工具保持 `24,000` 安全上限）。
+2. **重构并精简文件编辑工具集（已完成，4 → 2）**
+   - 位置：`miniagent/tools/files.py`、`miniagent/tools/edits.py`、`registry.py`、`tool_protocol.py`、`edit_recovery.py`、`tool_errors.py`
+   - 落地：收拢为 `write_file(path, content)` 与 `edit_file(path, edits)`，退役 `create_file`/`replace_text`/`apply_patch`/`repair_patch` 及 Lark 语法与补丁状态机；最小旧会话兼容准则已写入 `AGENTS.md`。
+3. **放宽 `run_command` 默认输出预算（已完成）**
+   - 位置：`miniagent/tools/registry.py`、`miniagent/processes.py`
+   - 落地：默认输出上限从 `success 4096 B / failure 8192 B` 放宽至 `success 16384 B / failure 24576 B`（保留尾部优先策略）。
+
+### P1：收紧工具表面积、指令瘦身与 RAG 隔离（已落地）
+
+4. **会话级条件工具按需暴露（已完成）**
+   - 位置：`miniagent/tools/registry.py`、`miniagent/tools/messaging.py`、`miniagent/core.py`、`miniagent/prompts.py`
+   - 落地：单会话纯编码场景下仅暴露 **10 个核心工具**（`list_directory`、`find_files`、`search_text`、`read_file`、`list_symbols`、`write_file`、`edit_file`、`run_command`、`poll_command`、`cancel_command`）；`list_sessions`/`send_message` 仅在同工作区存在其他活跃会话、待处理邮件、历史协作记录或配置显式指定时暴露；`read_history` 仅在存在压缩历史或配置显式指定时暴露；`read_tool_result` 仅在发生结果截断/压缩或配置显式指定时暴露；`Context and recovery` 指令段同步纳入按工具筛选。
+5. **瘦身 `instructions.md` 与 schema 描述（已完成）**
+   - 位置：`miniagent/prompts/instructions.md`、`miniagent/tools/registry.py`
+   - 落地：全量 `instructions.md` 从 `~1,910 est_tok` 降至 `1,448 est_tok`（单会话纯编码裁剪后 `999 est_tok`）；单会话纯编码固定前缀（指令 + 10 个核心 schema）从优化前 `~4,746 est_tok` 降至 **`3,275 est_tok`**（指令 `999` + schemas `2,276`）。
+6. **RAG / 文档库代码隔离与默认禁用（已完成）**
+   - 位置：`miniagent/rag/`（`__init__.py`、`documents.py`、`embedding.py`、`knowledge.py`、`tools.py`、`management.py`）、`miniagent/cli.py`、`miniagent/management.py`、`miniagent/profiles.py`、`pyproject.toml`、`scripts/build_release.py`
+   - 落地：语料库、文档解析与向量检索实现整体迁入 `miniagent/rag/`（原顶层模块保留薄兼容别名），默认关闭；需显式传入 `--enable-rag` 或设置 `MINIAGENT_ENABLE_RAG=1` 启用。关闭时不暴露语料工具、不扫描语料库，`/corpus`、`/embedding`、Web `/documents` 与 `/skills link` 均返回明确提示，同时保持 `/skills` 与 `/agent` 正常工作。
+
+### P2：模型侧观察去 JSON 转义（已落地）
+
+7. **`read_file` 与 `run_command`/`poll_command` 模型侧观察采用轻量纯文本（已完成）**
+   - 位置：`miniagent/budget.py`
+   - 落地：`model_observation()` 对非空 `read_file` 正文与命令 `output`/`output_tail` 输出 `<首行紧凑元数据 JSON>\n<原始正文>`（同时存在首尾时以 `[... omitted ...]` 分隔），消除 `\n`、`\"`、`\\` 二次 JSON 转义；归档 JSON 保持不变，`preview_result()`、`tool_statistics()` 与压缩 `message_detail()` 通过 `parse_observation()` 完整保留运行元数据与精确体积统计。
+   - 离线实测：在 `core.py`/`registry.py`/`budget.py`/`processes.py` 4 个仓库核心文件上，仅字符估算口径即减少 4.0%–5.8%（实际 BPE 对引号/反斜杠/换行丰富的代码收益更高），且模型可直接按原始源码构造 `edit_file`。
+
+## 保留的 MiniAgent 优势（改版红线）
+
+- 保留跨平台只读代码导航（`list_directory` / `find_files` / `search_text` / `list_symbols`）与 `dispatch.py` 只读并发批处理。
+- 保留临时文件原子替换（`os.replace`）、路径穿越与凭证保护、写入前统一 diff 审批及多文件预检事务。
+- 保留后台长任务 / 服务进程管理与终态检查。
+
+## 已定稿方案：文件编辑工具整合（4 → 2）
+
+一步到位将 `create_file`、`replace_text`、`apply_patch`、`repair_patch` 收拢为 **2 个标准 JSON 工具**：
+
+1. **`write_file(path, content)`**
+   - 新建或覆盖 UTF-8 文件，自动创建缺失父目录，保留现有工作区外路径支持、保护路径检查、脱敏与写入前 diff 审批。
+   - 默认允许覆盖已有文件（包括零字节空文件），覆盖走临时文件 + `os.replace` 原子提交，审批界面展示完整 unified diff（新建为 `/dev/null -> b/path`，覆盖为 `a/path -> b/path`）。
+   - 彻底移除 `FILE_EXISTS` 覆写限制与 `initialize_empty=true` 特例。
+2. **`edit_file(path, edits)`**
+   - `edits` 为非空数组 `[{"old_text": "...", "new_text": "..."}, ...]`，单次调用支持对同一文件做 1~N 处局部替换；并在 `normalize_arguments` 兼容顶层 `{path, old_text, new_text}` 及字符串化 JSON `edits`。
+   - 所有 `edits[i]` 均基于**原始文件内容**匹配；预检要求每项唯一匹配且区间互不重叠/嵌套；任一项失败则整次中止、文件零修改，并定位到 `edits[i]` 及近似行号。
+   - 匹配策略采用受限安全渐进匹配：精确匹配 → LF/CRLF 统一 → 忽略行尾空白差异（仅用于定位，保持原文件编码与换行符）。
+   - 全部通过后合并为一次 diff 审批、一次临时文件原子替换；同步移除 `apply_patch` / `repair_patch` 及其 Lark 语法与 `patch_id` 状态机。
+
+### 旧会话兼容边界（最小可读与可续聊）
+
+- **执行侧**：旧工具名不再出现在 `SCHEMAS` 和 `_specs` 中；若续聊时模型尝试调用旧名，沿用默认 `UNKNOWN_TOOL` 报错，模型改用 `write_file` / `edit_file` 继续。
+- **展示与摘要侧**：`presentation.py`、`budget.py`、`history_preview.py`、`usage.py` 保留旧工具名的只读渲染、观察投影与统计识别，确保旧会话历史显示正确且可正常压缩。
+- **Responses 历史回放侧**：`tool_protocol.py` 的 `replay_items()` 对存档的旧 `custom_tool_call` 保留轻量降级转换，避免恢复旧 Responses 会话时因未知 custom tool 抛异常。

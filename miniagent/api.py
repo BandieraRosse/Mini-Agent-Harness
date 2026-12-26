@@ -193,7 +193,8 @@ class ChatClient(Transport):
                 payload = self._payload(messages, tools, stream, config)
                 if compacting:
                     capabilities.compact(payload, tools[0]["function"]["name"], compaction_limit)
-                capabilities.adapt(payload, disabled if compacting else disabled & {"summary", "sources"})
+                options = disabled if compacting else disabled & {"summary", "sources", "encrypted_reasoning"}
+                capabilities.adapt(payload, options)
                 if "history" in disabled and config.uses_responses:
                     payload["reasoning"] = {"effort": "none"}
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -212,8 +213,7 @@ class ChatClient(Transport):
                     reason = "history"
                 if not reason or reason in disabled:
                     raise
-                disabled.add(reason)
-                self._fallback(reason)
+                self._fallback(reason, disabled)
                 continue
             message = result["choices"][0]["message"]
             capabilities.check_message(message, payload, config)
@@ -222,7 +222,13 @@ class ChatClient(Transport):
                 on_text(message["content"])
             return result
 
-    def _fallback(self, reason):
+    def _fallback(self, reason, disabled):
+        options = ("encrypted_reasoning", "sources") if reason == "include" else (reason,)
+        disabled.update(options)
+        for option in options:
+            self._remember_fallback(option)
+
+    def _remember_fallback(self, reason):
         if reason == "chat":
             self.config = replace(self.config, api_mode="chat")
             self.notice("接口不支持 Responses，已回退 Chat Completions。")

@@ -20,7 +20,7 @@ def create_call(identifier, path):
     return completion(None, [{
         "id": identifier,
         "type": "function",
-        "function": {"name": "create_file", "arguments": json.dumps({"path": path, "content": "created"})},
+        "function": {"name": "write_file", "arguments": json.dumps({"path": path, "content": "created"})},
     }])
 
 
@@ -97,21 +97,21 @@ class CLIInteractionTests(StorageCase):
         status, output, requests, _ = self.invoke(
             "create file\nfailed write\n/quit\n",
             [create_call("success", "sample.txt"), completion(),
-             create_call("failure", "sample.txt"), completion()], ["--verbose"])
+             create_call("failure", ".env"), completion()], ["--verbose"])
         self.assertEqual(status, 0)
         self.assertIn("+created", output)
         results = [json.loads(item["content"]) for item in requests[-1]["messages"] if item["role"] == "tool"]
-        self.assertEqual(results[0], {"ok": True, "path": "sample.txt"})
-        self.assertEqual(results[1]["error_code"], "FILE_EXISTS")
+        self.assertEqual(results[0], {"ok": True, "path": "sample.txt", "created": True, "changed": True})
+        self.assertEqual(results[1]["error_code"], "PATH_DENIED")
 
         status, output, requests, _ = self.invoke(
-            "/resume latest\n/usage\n/stats create_file\n/usage audit\n/usage history 7\n/usage budget\n/quit\n")
-        self.assertIn("FILE_EXISTS 1", output)
+            "/resume latest\n/usage\n/stats write_file\n/usage audit\n/usage history 7\n/usage budget\n/quit\n")
+        self.assertIn("PATH_DENIED 1", output)
         self.assertIn("其余固定请求", output)
         self.assertIn("会话 1 · 跳过 0", output)
         self.assertEqual(status, 0)
         self.assertEqual(requests, [])
-        self.assertIn("create_file  2 次 | 失败 1 | 未知 0", output)
+        self.assertIn("write_file  2 次 | 失败 1 | 未知 0", output)
         self.assertIn("success  ok  参数", output)
         self.assertIn("failure  failed  参数", output)
 

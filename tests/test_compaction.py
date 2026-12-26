@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from miniagent.core import Agent
 from miniagent.compaction import history_index
 from miniagent.sessions import Session, validate_and_repair
-from miniagent.budget import estimate_tokens
+from miniagent.budget import estimate_tokens, parse_observation
 
 
 class CompressionTests(StorageCase):
@@ -825,9 +825,9 @@ class CompressionTests(StorageCase):
         self.addCleanup(restored.close)
         self.assertEqual(restored.active_refs()[2], [[2, 2]])
         self.assertEqual(restored.active_messages(), self.session.active_messages())
-        tool = next(json.loads(m["content"]) for m in self.agent.request_messages() if m["role"] == "tool")
+        tool, body = next(parse_observation(m["content"]) for m in self.agent.request_messages() if m["role"] == "tool")
         self.assertNotIn("job_id", tool)
-        self.assertEqual(tool["output"], "[lines 2-2]\nvisible\n")
+        self.assertEqual(body, "[lines 2-2]\nvisible\n")
         self.reply(keep=[dict(id=2, ranges=[[1, 3]])])
         self.agent.compact(True)
         self.assertNotIn("hidden", str(self.client.complete.call_args.args[0]))

@@ -25,7 +25,7 @@ CHECK = ("import pathlib,time; time.sleep(.05); "
 
 
 class FixtureTools(ToolRegistry):
-    allowed = {"read_file", "search_text", "replace_text", "run_command"}
+    allowed = {"read_file", "search_text", "edit_file", "run_command"}
 
     @property
     def schemas(self):
@@ -66,7 +66,7 @@ def main():
             "Search for page_size and retry_limit together, then read both matching files. "
             "Report both current values as key=value. Do not edit or run commands.",
             "Run the literal command verify once to diagnose. Fix page_size to 50 and retry_limit to 3 "
-            "using replace_text, preserving file formatting. Run verify again. Reply with PASSED on success.",
+            "using edit_file, preserving file formatting. Run verify again. Reply with PASSED on success.",
         ]
         try:
             for index, prompt in enumerate(prompts):

@@ -22,8 +22,8 @@ from miniagent.tools import SCHEMAS, ToolRegistry, _schema
 ROOT = Path(__file__).resolve().parents[1]
 STAGES = [
     ["read_history", "read_tool_result", "read_file", "list_symbols"],
-    ["list_directory", "find_files", "search_text", "create_file", "replace_text"],
-    ["apply_patch", "run_command", "poll_command", "cancel_command"],
+    ["list_directory", "find_files", "search_text", "write_file", "edit_file"],
+    ["run_command", "poll_command", "cancel_command"],
 ]
 SPEC = ("Maintain catalog.tsv cumulatively. It has no header. Sort all rows by tool name. "
         "Exactly four tab-separated columns: tool name, required argument names in schema order "

@@ -141,7 +141,7 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertTrue(final["complete"])
         self.assertEqual(final["exit_code"], 0)
         self.assertEqual(final["offset"], live["next_offset"])
-        self.assertEqual(len(final["output"].encode()), 4 * 1024)
+        self.assertEqual(len(final["output"].encode()), 16 * 1024)
         self.assertNotIn("output_tail", final)
         self.assertTrue(final["has_more"])
         self.assertIn("done", self.manager.poll(job_id, output_mode="tail")["output"])
@@ -181,7 +181,7 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertTrue(result["output_limit_reached"])
         self.assertEqual(result["captured_bytes"], processes.MAX_CAPTURE_BYTES)
         self.assertEqual(result["dropped_bytes"], 2000000 - processes.MAX_CAPTURE_BYTES)
-        self.assertLessEqual(len(result["output"] + result["output_tail"]), 4 * 1024)
+        self.assertLessEqual(len(result["output"] + result["output_tail"]), 16 * 1024)
         self.assertTrue(result["output_tail"].endswith("DONE"))
         self.assertEqual(result["total_bytes"], 2000000)
         omitted = result["omitted_range"]

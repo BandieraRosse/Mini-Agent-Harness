@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import socket
 import struct
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -112,6 +113,9 @@ class TerminalChannelTests(StorageCase):
             self.assertIn(text, data)
 
         until(channel, "STARTED")
+        worker_pids = []
+        # On Windows inside a venv, sys.executable is a launcher stub whose PID is the worker's parent PID.
+        direct_pid = os.name != "nt" or sys.prefix == sys.base_prefix
         for _ in range(2):
             channel.send("keys", [[Keys.ControlC, "\x03"]])
             until(channel, "后台运行")
@@ -121,7 +125,12 @@ class TerminalChannelTests(StorageCase):
                 if kind == "background":
                     break
             pid, identifier = value
-            self.assertEqual(pid, process.pid)
+            self.assertIsInstance(pid, int)
+            self.assertGreater(pid, 0)
+            self.assertNotEqual(pid, os.getpid())
+            if direct_pid:
+                self.assertEqual(pid, process.pid)
+            worker_pids.append(pid)
             session = SimpleNamespace(workspace=Path.cwd(), data={"id": identifier})
             address = reattach._address(session)
             channel = connect(address)
@@ -129,6 +138,7 @@ class TerminalChannelTests(StorageCase):
             channel.send("resume", ["ask", DISPLAY])
             self.assertEqual(channel.receive(), ["ready", None])
             until(channel, "已接回后台任务")
+        self.assertEqual(worker_pids[0], worker_pids[1])
         channel.send("keys", [[c, c] for c in "more"] + [[Keys.Enter, "\r"]])
         until(channel, "APPROVE-MOCK")
         channel.send("keys", [["y", "y"]])

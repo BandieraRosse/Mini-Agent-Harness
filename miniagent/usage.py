@@ -7,12 +7,12 @@ from pathlib import Path
 import re
 
 from . import capabilities, chat, responses
-from .budget import EDIT_TOOLS, estimate_tokens, history_tokens, tool_statistics
+from .budget import ALL_EDIT_TOOLS, LEGACY_EDIT_TOOLS, estimate_tokens, history_tokens, tool_statistics
 from .sessions import read_checkpoint
 from .tool_errors import NEXT_ACTIONS
 from .tools.registry import SCHEMAS
 
-_NAMES = {s['function']['name'] for s in SCHEMAS}
+_NAMES = {s['function']['name'] for s in SCHEMAS} | LEGACY_EDIT_TOOLS
 _PYTHON = re.compile(r'(?:^|[;&|\n])\s*(?:[\w./~-]+/)?python(?:3(?:\.\d+)?)?\s+(?:(?:-[IBuES]+)\s+)*(?=-c\s|(?:-\s*)?<<)')
 _PROTOCOL = {'custom_tool_call': 'Grammar', 'function_call': 'JSON'}
 
@@ -40,7 +40,7 @@ def _requests(message, calls, rows):
             rows['total']['auto'] += 1
         else:
             model_calls += 1
-        if name in EDIT_TOOLS:
+        if name in ALL_EDIT_TOOLS:
             group = rows[formats.get(key, '协议未知')]
             group[call['outcome']] += 1
         if name == 'run_command' and isinstance(args.get('command'), str) and _PYTHON.search(args['command']):

@@ -170,7 +170,7 @@ $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scr
 
 从 0.3.2 开始，通过分发安装器安装的便携版在交互启动时直连 `http://124.221.221.10:8765` 检查更新。可立即更新、稍后或跳过该构建。安装完成后重新运行 `miniagent`。网络不可达时照常启动，也可用 `--no-update-check` 跳过检查。源码和 pip 安装继续使用原安装方式更新。已有 0.3.1 便携版需先手动升级一次。
 
-0.4.19 起，交互更新只接受更高版本。同版本不同摘要视为发布冲突。更新源使用 HTTP，请在可信网络中安装。SHA-256 能核对内容，无法单独认证服务身份。使用 `miniagent --version --verbose` 查看发行包对应的提交、摘要与默认更新源。
+0.4.19 起，交互更新只接受更高版本。同版本不同摘要视为发布冲突。增强终端在下载、校验与安装期间实时展示带进度条、速度、剩余时间、来源和阶段信息的卡片下载框（支持按 `Esc` 或 `Ctrl+C` 随时取消，`--plain` 沿用标准错误进度行）。更新源使用 HTTP，请在可信网络中安装。SHA-256 能核对内容，无法单独认证服务身份。使用 `miniagent --version --verbose` 查看发行包对应的提交、摘要与默认更新源。
 
 ### 日常部署
 
@@ -247,5 +247,3 @@ WantedBy=default.target
 ```
 
 先构建发布包，再运行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now miniagent-distribute`。按实际源码位置修改路径；需要退出登录后仍运行时，由服务器管理员为该用户启用 linger。systemd 是可选托管方式，分发程序本身不依赖它。
-
-补丁生成语法随 Python 包和发行包一同分发，路径为 `miniagent/assets/tools/apply_patch.lark`。Lark 解析器只用于开发测试，运行端不安装该依赖。

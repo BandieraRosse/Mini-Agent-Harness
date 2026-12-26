@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 from miniagent.api import APIError, ChatClient
 from miniagent.config import Config
-from miniagent.budget import estimate_tokens
+from miniagent.budget import estimate_tokens, model_observation, parse_observation, preview_result
 from miniagent.core import Agent
 from miniagent.security import Redactor
 from miniagent.sessions import Session, read_checkpoint, validate_and_repair
@@ -106,7 +106,7 @@ class AgentTests(StorageCase):
         full = instruction("instructions")
         self.assertLessEqual(estimate_tokens(full), 2000)
         fixed = [{"role": "system", "content": full + "\n\nWorkspace: example"}]
-        cases = {"Planning": "update_plan", "Skills": "read_skill", "Editing": "replace_text",
+        cases = {"Planning": "update_plan", "Skills": "read_skill", "Editing": "edit_file",
                  "Background tasks": "run_command", "Web sources": "web_fetch"}
         for title, name in cases.items():
             with self.subTest(name=name):
@@ -427,11 +427,11 @@ class AgentTests(StorageCase):
         self.tools = ToolRegistry(self.workspace, manager, lambda *args: False, lambda text: text)
         agent = self.agent(completion(None, [
             call("search", json.dumps({"query": "needle", "files_only": True}), "search_text"),
-            call("denied", json.dumps({"path": "new.py", "content": "new"}), "create_file"),
+            call("denied", json.dumps({"path": "new.py", "content": "new"}), "write_file"),
             call("command", json.dumps({"command": "echo finished", "yield_time_ms": 5000, "max_output_bytes": 256}), "run_command"),
         ]), completion("done"))
         self.assertTrue(agent.run("inspect and verify"))
-        outputs = {m["tool_call_id"]: json.loads(m["content"]) for m in agent.client.requests[1]["messages"] if m["role"] == "tool"}
+        outputs = {m["tool_call_id"]: parse_observation(m["content"])[0] for m in agent.client.requests[1]["messages"] if m["role"] == "tool"}
         self.assertEqual(outputs["search"]["files"], ["code.py"])
         self.assertEqual(outputs["denied"]["error_code"], "APPROVAL_DENIED")
         self.assertTrue(outputs["command"]["complete"])
@@ -514,8 +514,8 @@ class AgentTests(StorageCase):
         self.assertEqual(agent.client.requests, [])
         prefix = agent.request_messages()
         self.assertEqual(json.loads(prefix[2]["content"])["result_ref"], "large")
-        self.assertEqual(agent.tool_statistics()["large"]["result"],
-                         estimate_tokens(json.dumps(result, separators=(",", ":"))))
+        projected = model_observation({"content": json.dumps(result)}, "read_file")["content"]
+        self.assertEqual(agent.tool_statistics()["large"]["result"], estimate_tokens(projected))
         self.assertEqual(json.loads(self.session.messages[2]["content"]), result)
         identifier = self.session.data["id"]
         self.session.close()
@@ -545,6 +545,28 @@ class AgentTests(StorageCase):
             "path": "sample.py", "lines": [[2, "needle NEST"], [4, "nest"]],
             "context": [[1, "before"], [3, "shared"], [5, "end"]],
         }]})
+
+    def test_text_observations_avoid_json_escaping_and_keep_preview_metadata(self):
+        code = '1: pattern = r"foo\\bar"\n2: msg = "hello \\"world\\""\n'
+        read_raw = {"ok": True, "path": "demo.py", "offset": 1, "total_lines": 2, "content": code}
+        read_proj = model_observation({"role": "tool", "tool_call_id": "r1", "content": json.dumps(read_raw)}, "read_file")["content"]
+        meta, body = parse_observation(read_proj)
+        self.assertEqual(meta, {"ok": True, "path": "demo.py", "total_lines": 2})
+        self.assertEqual(body, code)
+        self.assertLess(len(read_proj), len(json.dumps(read_raw, ensure_ascii=False, separators=(",", ":"))))
+        # Empty read_file stays compact single-line JSON.
+        empty_raw = {"ok": True, "path": "empty.py", "offset": 1, "total_lines": 0, "content": ""}
+        empty_proj = model_observation({"role": "tool", "tool_call_id": "r2", "content": json.dumps(empty_raw)}, "read_file")["content"]
+        self.assertEqual(json.loads(empty_proj), {"ok": True, "path": "empty.py", "total_lines": 0, "content": ""})
+        # preview_result preserves operational metadata from plain-text command observations.
+        cmd_raw = {"ok": False, "complete": True, "exit_code": 2, "error_code": "COMMAND_FAILED",
+                   "job_id": "j1", "has_more": True, "next_offset": 100, "output": "line\n" * 600}
+        cmd_msg = model_observation({"role": "tool", "tool_call_id": "c1", "content": json.dumps(cmd_raw)}, "run_command")
+        preview = json.loads(preview_result(cmd_msg, 300)["content"])
+        self.assertEqual(preview["exit_code"], 2)
+        self.assertEqual(preview["job_id"], "j1")
+        self.assertTrue(preview["context_truncated"])
+        self.assertEqual(preview["result_ref"], "c1")
 
 
 if __name__ == "__main__":

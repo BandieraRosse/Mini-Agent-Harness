@@ -15,6 +15,7 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 | `miniagent/cli.py` | 参数、生命周期与依赖组装 |
 | `miniagent/commands.py` | 斜杠命令和统计展示 |
 | `miniagent/native_search.py` | Responses 原生搜索动作合并、脱敏、校验和卡片；非本地调用 |
+| `miniagent/inline_markup.py` | OpenAI 私用区行内引用对齐还原与无损流式/回放降级 |
 | `miniagent/updates.py` | 便携安装的可选更新检查与下载 |
 | `miniagent/ui.py` | 终端记录、流式文字、工具状态、审批及界面生命周期 |
 | `miniagent/activity.py`、`panels.py` | 临时活动状态、接收统计及只读面板，不作为对话事件保存 |
@@ -171,6 +172,8 @@ Chat Completions 收到结束原因后继续读取至 [DONE]。允许空 choices
 
 响应内优先按 ID、其次按输出索引关联；无关联通知不算动作。每响应最多 64 个动作槽、20 条回答引用；每动作最多保留 20 个去重来源和 20 个查询。去掉 URL 用户信息、查询串和片段后去重，保留可解析来源数量，不推断检索总命中数。URL 仅参数不同会合并。仅配对的搜索状态通知用单调时钟计时，缺失或逆序不补零。开关和旧版回滚限制见[使用指南](usage.md#联网搜索与网页读取)。
 
+当 Responses 正文出现 OpenAI 私用区行内标记（`\ue200...\ue201`）时：若同条 `output_text` 的 `annotations` 给出与 `cite`/`filecite` 区间对齐的有效 URL，则在投影阶段直接还原为 Markdown 链接并同步进入 `responses_items`；未对齐的 `cite`/`filecite`/`navlist`/`image_group` 在助手展示、流式预览、历史恢复及发往模型的助手历史副本中按类型剥离，`entity` 提取显示名还原，代码块、行内代码、用户输入与工具结果保持原样。
+
 `/usage` 在本地比较会话中成功的读取和搜索。文件读取比较返回路径、起始行列和精简结果，搜索比较按键排序后的参数与精简结果。再次得到相同结果时标记重复。修改后返回不同内容、失败和未知结果不计入重复。该指标只用于诊断，不会跳过工具执行。
 
 `/usage audit` 和 `history` 复用以上统计。`history` 逐份读取当前工作区检查点和增量日志，不恢复会话，不输出正文或任意工具名、错误标签。按最后更新时间筛选整份会话；跨会话不判重复。同参按成功调用参数排序比较；高重叠指同文件上一次完整行区间覆盖本次至少 80%，不推断文件未变化。截断只计有布尔 `truncated` 的结果，包含正常分页。结果占比按归档可见正文和调用信息各算一次，不是服务端累计输入。Python 只识别常见 `python -c` 和 here-doc 形式，是命令候选而非进程审计。
@@ -225,6 +228,10 @@ python -m compileall -q miniagent agent.py
 当前自动测试使用临时项目和模拟响应，不启动本地 HTTP 服务，也不依赖真实 API key。覆盖模拟 SSE 断流与重试、密钥脱敏、编辑冲突、补丁、后台进程、超时、中断、会话恢复、压缩及终端交互；真实 HTTP/SSE 传输、分发服务及下载安装流程需手动验证，不能由离线回归通过推断其正常。既有真实验证属于对应版本的历史记录，见 [验收记录](validation.md)。CI 配置覆盖 Ubuntu/Windows、Python 3.10/3.13。
 
 协议由服务前缀和显式选择决定。官方 DeepSeek、OpenAI 和内置 8443 默认使用 Responses。其他网关默认使用 Chat。两条路径复用工具执行、审批和进程管理。压缩被明确拒绝强制工具选择时，去掉强制选择和关闭推理参数，只提供压缩函数并继续校验唯一结构化调用。只有生成前的明确 HTTP 拒绝才会触发兼容重试。
+
+非 DeepSeek 官方 Responses 请求默认声明 `include: ["reasoning.encrypted_content"]`（压缩请求省略；若上游明确拒绝则按客户端回退并记住）。投影阶段在 `responses_items` 中按原顺序保留带 `encrypted_content` 或明文 `content` 的 `reasoning` 项（含 `id`、`summary`），并在 `reasoning_source` 绑定当前 `(provider, api_base, model)`：同模型多轮续聊与工具调用时原样回放加密推理状态/签名，切换模型或端点时自动剥离。会话脱敏对 `reasoning.encrypted_content` 仅擦除已知凭据，避免通用模式误伤密文。
+
+加密推理与厂商搜索来源共用 `include`。接口明确拒绝其中一项时仅移除该项；明确拒绝整个参数时一次移除两项并记住，保留厂商搜索工具。
 
 ## 归档结构与执行记录
 

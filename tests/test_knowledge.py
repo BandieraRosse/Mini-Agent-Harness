@@ -2,11 +2,12 @@
 
 from array import array
 import json
+import os
 from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
-from miniagent import commands, documents, embedding, knowledge, management
+from miniagent import commands, documents, embedding, knowledge, management, rag
 from tests.storage_case import StorageCase
 
 
@@ -17,7 +18,7 @@ class KnowledgeTests(StorageCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         with patch("miniagent.config.user_directory", return_value=self.root / "config"):
-            self.app = self.terminal_app(self.root, "--no-save", "--trust", "--search")
+            self.app = self.terminal_app(self.root, "--no-save", "--trust", "--search", "--enable-rag")
         self.tools = self.app.agent.tools
         self.source = self.root / "a b.md"
         self.source.write_text("# 介绍\n上下文压缩\nasyncio document\n", encoding="utf-8")
@@ -265,3 +266,35 @@ class KnowledgeTests(StorageCase):
         self.act("/agent create demo description system")
         self.act("/agent use demo")
         self.assertEqual(self.tools.profile["prompt"], "system")
+
+    def test_rag_disabled_by_default_and_env_opt_in(self):
+        self.seed()
+        with patch("miniagent.config.user_directory", return_value=self.root / "config"), patch.dict(
+            os.environ, {"MINIAGENT_ENABLE_RAG": ""}, clear=False
+        ):
+            default_app = self.terminal_app(self.root, "--no-save", "--trust", "--search")
+        self.assertFalse(default_app.agent.tools.rag_enabled)
+        self.assertFalse(default_app.agent.tools.has_corpus)
+        for tool_name in ("list_corpora", "list_documents", "read_document", "search_corpus"):
+            self.assertNotIn(tool_name, str(default_app.agent.tools.schemas))
+        denied = default_app.agent.tools.execute("search_corpus", dict(corpus="资料", query="asyncio"))
+        self.assertFalse(denied["ok"])
+        self.assertEqual(denied["error_code"], "PERMISSION_DENIED")
+        for cmd in ("/corpus list", "/corpus create extra", "/embedding list", "/corpus embedding list"):
+            with self.assertRaisesRegex(ValueError, "--enable-rag"):
+                commands.dispatch(default_app, cmd)
+        with self.assertRaisesRegex(ValueError, "--enable-rag"):
+            management.browse(default_app, {"corpus": "资料"})
+        info = management.overview(default_app)
+        self.assertFalse(info["rag_enabled"])
+        self.assertEqual(info["corpora"], [])
+        self.assertNotIn("/corpus", info["actions"])
+        # Non-RAG management commands still work when RAG is disabled.
+        self.assertIsInstance(management.perform(default_app, "/skills", "list", []), dict)
+        self.assertTrue(rag.is_enabled(True))
+        with patch("miniagent.config.user_directory", return_value=self.root / "config"), patch.dict(
+            os.environ, {"MINIAGENT_ENABLE_RAG": "1"}, clear=False
+        ):
+            env_app = self.terminal_app(self.root, "--no-save", "--trust", "--search")
+        self.assertTrue(env_app.agent.tools.rag_enabled)
+        self.assertIn("search_corpus", str(env_app.agent.tools.schemas))

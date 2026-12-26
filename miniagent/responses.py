@@ -3,10 +3,12 @@
 import json
 
 from .messages import PHASES
+from .inline_markup import resolve_inline_citations, sanitize_for_replay, sanitize_inline_markup
 from .native_search import CITATION_TYPES, Trace, include_sources
 from .presentation import SEARCH_PROGRESS
 from .images import parts
-from .capabilities import grammar_tools, replayable
+from .capabilities import ENCRYPTED_REASONING, grammar_tools, replayable
+from .config import DEEPSEEK_OFFICIAL_BASES
 from .tool_protocol import CUSTOM_TOOLS, custom_arguments, project_call, replay_items, response_tool
 from .protocol import _phase_fields, _validate_completion
 from .transport import APIError, OutputLimitError, _events
@@ -93,19 +95,84 @@ def payload(config, messages, tools, stream, *, allow_grammar=True):
 
 def request_body(config, items, tools, stream, allow_grammar=True):
     grammar = grammar_tools(config) if allow_grammar else ()
-    items = list(replay_items(items, grammar))
+    items = [_sanitize_outbound_item(item) for item in replay_items(items, grammar)]
     result = {"model": config.model, "input": items, "stream": stream,
               "max_output_tokens": config.max_tokens, "instructions": PHASE_INSTRUCTION}
     result["reasoning"] = {"summary": "auto"}
     if config.reasoning_effort != "auto":
         result["reasoning"]["effort"] = config.reasoning_effort
+    if config.api_base not in DEEPSEEK_OFFICIAL_BASES:
+        result["include"] = [ENCRYPTED_REASONING]
     if tools:
         result["tools"] = [response_tool(config, tool["function"], grammar) for tool in tools]
         include_sources(result, config.api_base)
     return result
 
 
-def project_items(output):
+def _sanitize_outbound_item(item):
+    if not isinstance(item, dict) or item.get("type") != "message" or item.get("role") != "assistant":
+        return item
+    content = item.get("content")
+    if isinstance(content, str):
+        cleaned = sanitize_for_replay(content)
+        return item if cleaned == content else {**item, "content": cleaned}
+    if isinstance(content, list):
+        updated = [{**part, "text": sanitize_for_replay(part["text"])}
+                   if isinstance(part, dict) and part.get("type") == "output_text" and isinstance(part.get("text"), str)
+                   else part for part in content]
+        return item if updated == content else {**item, "content": updated}
+    return item
+
+
+def _part_text(part):
+    text = part["text"]
+    if part.get("type") == "output_text":
+        return resolve_inline_citations(text, part.get("annotations"))
+    return text
+
+
+def _validated_parts(parts, expected, error):
+    if not isinstance(parts, list) or any(
+            not isinstance(part, dict) or part.get("type") != expected or not isinstance(part.get("text"), str)
+            for part in parts):
+        raise ValueError(error)
+    return parts
+
+
+def _optional_str(item, key, error):
+    value = item.get(key)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(error)
+    return value or None
+
+
+def _project_reasoning(item, message):
+    summary = item.get("summary")
+    if summary is not None:
+        _validated_parts(summary, "summary_text", "Invalid public reasoning summary")
+    if summary:
+        message["reasoning_summary"] = "\n".join(filter(None, [
+            message.get("reasoning_summary"), *(part["text"] for part in summary)]))
+    item_id = _optional_str(item, "id", "Invalid reasoning item id")
+    encrypted = _optional_str(item, "encrypted_content", "Invalid encrypted reasoning content")
+    parts = item.get("content")
+    if parts is not None:
+        _validated_parts(parts, "reasoning_text", "Responses API returned an invalid content part")
+    text = "".join(part["text"] for part in parts) if parts else ""
+    if not encrypted and not parts:
+        return None, ""
+    replay = {"type": "reasoning"}
+    if encrypted:
+        if item_id:
+            replay["id"] = item_id
+        replay["encrypted_content"] = encrypted
+        replay["summary"] = [{"type": "summary_text", "text": part["text"]} for part in (summary or ())]
+    if parts:
+        replay["content"] = [{"type": "reasoning_text", "text": part["text"]} for part in parts]
+    return replay, text
+
+
+def project_items(output, *, allow_legacy_custom=False):
     """Validate completed items and keep only fields supported in replay."""
     if not isinstance(output, list):
         raise ValueError("Responses API returned an invalid output array")
@@ -124,34 +191,22 @@ def project_items(output):
         if item.get("status") not in (None, "completed"):
             raise ValueError("Responses API returned an unfinished or invalid output item")
         if kind in ("function_call", "custom_tool_call"):
-            call, wire = project_call(item)
+            call, wire = project_call(item, allow_legacy_custom=allow_legacy_custom)
             calls.append(call)
             items.append(wire)
             continue
         if kind not in ("message", "reasoning"):
             raise ValueError("Responses API returned an unsupported output item")
         if kind == "reasoning":
-            summary = item.get("summary", [])
-            if not isinstance(summary, list) or any(not isinstance(part, dict)
-                    or part.get("type") != "summary_text" or not isinstance(part.get("text"), str)
-                    for part in summary):
-                raise ValueError("Invalid public reasoning summary")
-            if summary:
-                message["reasoning_summary"] = "\n".join(filter(None, [
-                    message.get("reasoning_summary"), *(part["text"] for part in summary)]))
-            if item.get("content") is None:
-                continue
-        parts = item.get("content")
-        part_type = "output_text" if kind == "message" else "reasoning_text"
-        if not isinstance(parts, list) or any(
-                not isinstance(part, dict) or part.get("type") != part_type or not isinstance(part.get("text"), str)
-                for part in parts):
-            raise ValueError("Responses API returned an invalid content part")
-        value = "".join(part["text"] for part in parts)
-        if kind == "reasoning":
-            reasoning.append(value)
-            items.append({"type": kind, "content": [{"type": part_type, "text": part["text"]} for part in parts]})
+            replay, value = _project_reasoning(item, message)
+            if value:
+                reasoning.append(value)
+            if replay is not None:
+                items.append(replay)
             continue
+        parts = _validated_parts(item.get("content"), "output_text",
+                                 "Responses API returned an invalid content part")
+        value = "".join(_part_text(part) for part in parts)
         phase = item.get("phase")
         if item.get("role") != "assistant" or phase not in (*PHASES, None):
             raise ValueError("Responses API returned an invalid assistant role or phase")
@@ -163,7 +218,7 @@ def project_items(output):
             message.pop("phase", None)
         text.append(value)
         replay = {"type": kind, "role": "assistant",
-                  "content": [{"type": part_type, "text": value}]}
+                  "content": [{"type": "output_text", "text": value}]}
         if phase is not None:
             replay["phase"] = phase
         items.append(replay)
@@ -278,7 +333,8 @@ def _collect_message_sources(content, sources, by_url, texts):
         if not isinstance(part, dict):
             continue
         if part.get("type") == "output_text" and isinstance(part.get("text"), str):
-            texts.append(part["text"].strip())
+            resolved = resolve_inline_citations(part["text"], part.get("annotations"))
+            texts.append(sanitize_inline_markup(resolved).strip())
         for ref in part.get("annotations") or ():
             if isinstance(ref, dict) and ref.get("type") in CITATION_TYPES:
                 _add_source(ref.get("url"), ref.get("title"), sources, by_url)
@@ -497,13 +553,25 @@ def stream(client, response, callbacks, progress, phase_fields):
     raise AssertionError("SSE parser returned without a Responses terminal event")
 
 
+def _has_encrypted_reasoning(items):
+    return any(isinstance(item, dict) and item.get("type") == "reasoning" and item.get("encrypted_content")
+               for item in items)
+
+
 def _replay(message, content, phase):
     replay = message.get("responses_items")
     if replay and not message.get("completion_deferred") and not message.get("phase_missing"):
-        restored, canonical = project_items(replay)
+        try:
+            restored, canonical = project_items(replay, allow_legacy_custom=True)
+        except ValueError:
+            return None
         # Only replay items that match the session's validated outer message.
+        reasoning_matches = (
+            restored.get("reasoning_content") == message.get("reasoning_content")
+            or (restored.get("reasoning_content") is None and _has_encrypted_reasoning(canonical))
+        )
         if (restored.get("tool_calls") == message.get("tool_calls")
-                and restored.get("reasoning_content") == message.get("reasoning_content")
+                and reasoning_matches
                 and restored.get("content") == content and restored.get("phase") == phase):
             return canonical
     return None

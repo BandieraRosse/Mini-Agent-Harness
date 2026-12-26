@@ -160,6 +160,163 @@ class ProtocolModes(unittest.TestCase):
         self.assertEqual(body["input"], [MESSAGE])
         self.assertLess(request_size([msg], [], other), request_size([msg], [], self.config))
 
+    def test_encrypted_reasoning_replays_same_model_and_strips_on_switch(self):
+        gemini = Config(provider="openai", model="gemini-4-neon-xhigh", max_retries=0)
+        client = ChatClient(gemini, "synthetic-key")
+        lead = {
+            "id": "rs_gem_1",
+            "type": "reasoning",
+            "encrypted_content": "CiQ_gemini_thought_signature",
+            "summary": [{"type": "summary_text", "text": "Inspect files first."}],
+        }
+        call = {"type": "function_call", "call_id": "call_1", "name": "read_file", "arguments": '{"path":"a.py"}'}
+        detached = {"id": "rs_gem_2", "type": "reasoning", "encrypted_content": "CiQ_detached_sig"}
+        with patch.object(client._opener, "open", return_value=response(lead, call, detached)):
+            msg = client.complete([], stream=False)["choices"][0]["message"]
+        self.assertEqual(msg["reasoning_summary"], "Inspect files first.")
+        self.assertNotIn("reasoning_content", msg)
+        self.assertIn("reasoning_source", msg)
+        expected_detached = {**detached, "summary": []}
+        self.assertEqual(msg["responses_items"], [lead, call, expected_detached])
+        # Same model preserves item order including detached reasoning.
+        same_input = client._payload([msg], [], True)["input"]
+        self.assertEqual(same_input, [lead, call, expected_detached])
+        # Switching models strips encrypted reasoning while preserving calls.
+        other_client = ChatClient(replace(gemini, model="gpt-6.3-astra"), "synthetic-key")
+        self.assertEqual(other_client._payload([msg], [], True)["input"], [call])
+
+        # Codex-style reasoning with empty content: [] preserves encrypted state without empty content.
+        codex_item = {
+            "id": "rs_codex_1",
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "Planning patch."}],
+            "encrypted_content": "gAAAAAB_codex_blob",
+            "content": [],
+        }
+        codex = ChatClient(Config(provider="openai", model="gpt-6.3-astra", max_retries=0), "synthetic-key")
+        with patch.object(codex._opener, "open", return_value=response(codex_item, MESSAGE)):
+            codex_msg = codex.complete([], stream=False)["choices"][0]["message"]
+        expected_codex = {k: v for k, v in codex_item.items() if k != "content"}
+        self.assertNotIn("reasoning_content", codex_msg)
+        self.assertEqual(codex_msg["responses_items"], [expected_codex, MESSAGE])
+        self.assertEqual(codex._payload([codex_msg], [], True)["input"], [expected_codex, MESSAGE])
+        self.assertEqual(client._payload([codex_msg], [], True)["input"], [MESSAGE])
+
+    def test_encrypted_reasoning_validation_redaction_and_stream_replay(self):
+        from miniagent.responses import project_items
+
+        # Summary-only and empty-content reasoning items are not replayed.
+        msg, items = project_items([
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Only summary."}]},
+            {"type": "reasoning", "content": []},
+            MESSAGE,
+        ])
+        self.assertEqual(msg["reasoning_summary"], "Only summary.")
+        self.assertNotIn("reasoning_content", msg)
+        self.assertEqual(items, [MESSAGE])
+        for bad in ({"type": "reasoning", "encrypted_content": 123}, {"type": "reasoning", "id": 99}):
+            with self.assertRaises(ValueError):
+                project_items([bad, MESSAGE])
+
+        # Redactor preserves base64 substrings resembling sk- while still scrubbing known secrets.
+        redact = Redactor("actual-secret-token")
+        resembles_key = "abc+" + "sk-" + ("A1b2C3d4" * 3) + "/xyz"
+        opaque = {"type": "reasoning", "id": "rs_1", "encrypted_content": resembles_key}
+        self.assertEqual(redact.value(opaque)["encrypted_content"], opaque["encrypted_content"])
+        self.assertIn("[REDACTED]", redact.value({"text": resembles_key})["text"])
+        leaked = {"type": "reasoning", "id": "rs_2", "encrypted_content": "prefix-actual-secret-token-suffix"}
+        self.assertEqual(redact.value(leaked)["encrypted_content"], "prefix-[REDACTED]-suffix")
+
+        # Streamed reasoning_text delta does not break encrypted_content canonical replay.
+        enc = {"id": "rs_stream", "type": "reasoning", "encrypted_content": "enc_blob", "summary": []}
+        events = stream(
+            {"type": "response.reasoning_text.delta", "delta": "streamed note"},
+            {"type": "response.completed", "response": {"status": "completed", "output": [enc, MESSAGE]}},
+        )
+        with patch.object(self.client._opener, "open", return_value=events):
+            streamed = self.client.complete([])["choices"][0]["message"]
+        self.assertEqual(self.client._payload([streamed], [], True)["input"], [enc, MESSAGE])
+
+    def test_encrypted_reasoning_include_opt_in_and_fallback(self):
+        # DeepSeek official omits include; OpenAI Responses includes encrypted_content.
+        ds = ChatClient(Config(provider="deepseek", max_retries=0), "synthetic-key")
+        self.assertNotIn("include", ds._payload([], [], True))
+        self.assertEqual(self.client._payload([], [], True)["include"], ["reasoning.encrypted_content"])
+
+        # DeepSeek official Responses keeps plaintext reasoning without sending server id back,
+        # and still replays across turns (both output item and stream-only fallback).
+        ds_reasoning = {
+            "id": "rs_ds_1",
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "Checking."}],
+            "content": [{"type": "reasoning_text", "text": "DeepSeek chain of thought."}],
+        }
+        with patch.object(ds._opener, "open", return_value=response(ds_reasoning, MESSAGE)):
+            ds_msg = ds.complete([], stream=False)["choices"][0]["message"]
+        self.assertEqual(ds_msg["reasoning_content"], "DeepSeek chain of thought.")
+        self.assertEqual(ds_msg["reasoning_summary"], "Checking.")
+        self.assertIn("reasoning_source", ds_msg)
+        expected_ds = {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "DeepSeek chain of thought."}]}
+        self.assertEqual(ds_msg["responses_items"], [expected_ds, MESSAGE])
+        self.assertEqual(ds._payload([ds_msg], [], True)["input"], [expected_ds, MESSAGE])
+        ds_chat = ChatClient(Config(provider="deepseek", api_mode="chat", max_retries=0), "synthetic-key")
+        self.assertEqual(ds_chat._payload([ds_msg], [], True)["messages"][0]["reasoning_content"],
+                         "DeepSeek chain of thought.")
+        ds_other = ChatClient(Config(provider="deepseek", model="deepseek-other", max_retries=0), "synthetic-key")
+        self.assertEqual(ds_other._payload([ds_msg], [], True)["input"], [MESSAGE])
+
+        # Rejected encrypted_content / include falls back and is remembered by the client.
+        replies = [
+            rejected("Invalid value: 'reasoning.encrypted_content' is not supported"),
+            response(),
+            response(),
+        ]
+        with patch.object(self.client._opener, "open", side_effect=replies) as send:
+            self.client.complete([], stream=False)
+            self.client.complete([], stream=False)
+        first, second, third = [json.loads(call.args[0].data) for call in send.call_args_list]
+        self.assertEqual(first["include"], ["reasoning.encrypted_content"])
+        self.assertNotIn("include", second)
+        self.assertNotIn("include", third)
+
+        # Rejected 'include' parameter name also falls back, while unrelated prose mentioning 'include' does not.
+        arg_client = ChatClient(self.config, "synthetic-key")
+        with patch.object(arg_client._opener, "open", side_effect=[
+            rejected("Unrecognized request argument supplied: include"),
+            response(),
+        ]) as send:
+            arg_client.complete([], stream=False)
+        _, arg_retried = [json.loads(call.args[0].data) for call in send.call_args_list]
+        self.assertNotIn("include", arg_retried)
+
+        prose_client = ChatClient(self.config, "synthetic-key")
+        with patch.object(prose_client._opener, "open", side_effect=rejected(
+            "Invalid parameter; supported options include 'concise'"
+        )) as send:
+            with self.assertRaises(APIError):
+                prose_client.complete([], stream=False)
+        send.assert_called_once()
+
+        client = ChatClient(self.config, "synthetic-key")
+        replies = [
+            rejected("Invalid reasoning.summary; supported options include 'concise'"),
+            response(),
+        ]
+        with patch.object(client._opener, "open", side_effect=replies) as send:
+            client.complete([], stream=False)
+        _, retried = [json.loads(call.args[0].data) for call in send.call_args_list]
+        self.assertNotIn("reasoning", retried)
+        self.assertEqual(retried["include"], ["reasoning.encrypted_content"])
+
+        # Compaction omits encrypted_content include even before fallback.
+        tool = [{"type": "function", "function": {"name": "compact_context", "parameters": {}}}]
+        call = {"type": "function_call", "name": "compact_context", "call_id": "c", "arguments": "{}"}
+        compact_client = ChatClient(self.config, "synthetic-key")
+        with patch.object(compact_client._opener, "open", return_value=response(call)) as send:
+            compact_client.complete([], tool, stream=False, compaction_limit=500)
+        sent = json.loads(send.call_args.args[0].data)
+        self.assertNotIn("include", sent)
+
     def test_gemini_keeps_local_web_search_and_runs_isolated_google_search(self):
         gemini = Config(provider="openai", model="gemini-4-neon-xhigh", max_retries=0)
         self.assertTrue(gemini.is_gemini)

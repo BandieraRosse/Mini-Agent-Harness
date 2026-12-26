@@ -16,8 +16,10 @@ from .input import ActionEvent, SlashCompleter, TurnPaused, help_text
 from .transcript import TextRecord, Transcript, search_records, usage_label, usage_statistics
 from .messages import PHASE_CONFIRMED_NOTICE, PHASE_UNCONFIRMED_NOTICE
 from .presentation import ToolRecord, terminal_text, tool_fragments, preview_args, tool_arguments
+from .inline_markup import AssistantStreamFilter
 from .security import StreamRedactor
 from .reply import thought
+from .updates import UPDATE_STYLES
 
 HELP = help_text()
 STYLES = {
@@ -33,8 +35,8 @@ STYLES = {
     'input': 'bg:#34373d #e5e7eb', 'input.paste': 'bg:#34373d ansicyan', 'input.prompt': 'ansicyan bold',
     'pending.title': 'ansiyellow', 'pending': '#a1a8b3',
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
-    'compact': '#8da8cc bold', 'usage': 'ansibrightblack',
-    'stats': 'ansicyan',
+    'compact': '#8da8cc bold', 'usage': 'ansibrightblack', 'stats': 'ansicyan',
+    **UPDATE_STYLES,
     'completion-menu.completion': 'bg:#34373d #e5e7eb',
     'completion-menu.meta.completion': 'bg:#34373d #a1a8b3',
     'completion-menu.completion.current': 'bg:#9adcec #17212b bold noreverse',
@@ -57,10 +59,7 @@ class Terminal(Transcript):
         return self.browser or self.editor is not None
 
     detached = exit_requested = False
-    release = None
-    attachment = None
-    running_command = None
-    policy = sync_viewer = inbox = None
+    release = attachment = running_command = policy = sync_viewer = inbox = live_card = None
     draft = ""
 
     def __init__(self, redact, *, approval='trust', plain=False, attachment=None):
@@ -275,7 +274,7 @@ class Terminal(Transcript):
             self.request_started = monotonic()
             self.activity.reset('正在准备请求')
             self._changed()
-            self.summary_redactor = StreamRedactor(self.redact)
+            self.summary_redactor = AssistantStreamFilter(self.redact)
 
     def end_request(self):
         with self._lock:
@@ -309,7 +308,7 @@ class Terminal(Transcript):
                     return
                 self.summary_record.text = ''
                 self.summary_record.full = True
-                self.summary_redactor = StreamRedactor(self.redact)
+                self.summary_redactor = AssistantStreamFilter(self.redact)
             if self.summary_record is None:
                 self.summary_record = self._summary_record(full=full)
                 self.events.insert(self._request_start_index, self.summary_record)
@@ -328,7 +327,7 @@ class Terminal(Transcript):
             record = self.summary_record
             if canonical:
                 record.full = full
-                record.text = self._safe(canonical)
+                record.text = self._assistant_text(canonical)
             record.interrupted |= interrupted
             if record.elapsed is None:
                 if not canonical and not interrupted:
@@ -345,7 +344,7 @@ class Terminal(Transcript):
         with self._lock:
             if not self.streaming:
                 self.streaming = True
-                self.stream_redactor = StreamRedactor(self.redact)
+                self.stream_redactor = AssistantStreamFilter(self.redact)
                 self.stream_record = TextRecord('', markdown=True, elapsed=self._reply_seconds)
                 if self._stream_tools:
                     first = next(i for i, event in enumerate(self.events)
@@ -364,7 +363,7 @@ class Terminal(Transcript):
         with self._lock:
             if self.stream_record is not None:
                 if content:
-                    self.stream_record.update_reply(self._safe(content) + '\n\n')
+                    self.stream_record.update_reply(self._assistant_text(content) + '\n\n')
                     self.stream_record.body_tokens = estimate_tokens(self.stream_record.text[:-2])
                 else:
                     self.events[:] = [e for e in self.events if e is not self.stream_record]
@@ -751,7 +750,6 @@ class Terminal(Transcript):
         if self.editor is not None and not self.detached and not (self.policy and self.policy.hangup):
             self._write(self.fragments())
 
-
     def clear_history(self, *, clear_screen=False):
         with self._lock:
             self.discard_tool_stream()
@@ -768,7 +766,7 @@ class Terminal(Transcript):
         self._group += 1
         summary, full = thought(message, self.thinking_display)
         if isinstance(summary, str) and summary.strip():
-            record = self._summary_record(self._safe(summary), full=full)
+            record = self._summary_record(self._assistant_text(summary), full=full)
             record.elapsed = message.get('summary_seconds')
             self.events.append(record)
         # Server-side search (with its lead-in text) runs before the reply it supports.
@@ -778,7 +776,7 @@ class Terminal(Transcript):
         elif message.get('phase_confirmation'):
             self.events.append(TextRecord(PHASE_CONFIRMED_NOTICE + '\n', 'notice'))
         elif message.get('content'):
-            body = self._safe(message['content'])
+            body = self._assistant_text(message['content'])
             self.events.append(TextRecord(body + '\n\n', markdown=True, body_tokens=estimate_tokens(body),
                                           elapsed=message.get('reply_seconds')))
         if message.get('phase_missing'):

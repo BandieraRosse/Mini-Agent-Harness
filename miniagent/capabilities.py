@@ -1,6 +1,5 @@
 """Request-local protocol compatibility. Only explicit HTTP rejections can retry."""
 import hashlib
-import os
 import re
 from dataclasses import replace
 
@@ -10,15 +9,33 @@ from .transport import APIError
 from .native_search import OPTION
 
 
+ENCRYPTED_REASONING = "reasoning.encrypted_content"
 VERIFIED_GRAMMAR = {("openai", PROVIDERS["openai"][0], "gpt-6.3-astra")}
+_REJECTS_INCLUDE = re.compile(
+    r"(?:['\"`]include['\"`]|(?:\.|:\s*|\b(?:parameter|field|property|argument)\s+)include\b)"
+    r"|\binclude(?:\s*[:\[]|\s+(?:is\s+(?:not|unsupported|unknown|unrecognized|invalid)|not\s+(?:supported|allowed)))"
+)
+
+
+def _drop_include(payload, option):
+    if "include" not in payload:
+        return
+    kept = [item for item in payload["include"] if item != option]
+    if kept:
+        payload["include"] = kept
+    else:
+        payload.pop("include", None)
+
+
+def _rejects_encrypted_reasoning(detail, payload):
+    if ENCRYPTED_REASONING not in payload.get("include", ()):
+        return False
+    return "encrypted_content" in detail or bool(_REJECTS_INCLUDE.search(detail))
 
 
 def grammar_tools(config):
-    if not config.uses_responses or config.grammar_mode == "off":
+    if not config.uses_responses or config.grammar_mode == "off" or not CUSTOM_TOOLS:
         return frozenset()
-    legacy = os.getenv("MINIAGENT_PATCH_GRAMMAR_BASE")
-    if legacy is not None and config.grammar_mode == "auto":
-        return {"apply_patch"} if legacy == config.api_base else frozenset()
     if config.grammar_mode == "on" or (config.provider, config.api_base, config.model) in VERIFIED_GRAMMAR:
         return CUSTOM_TOOLS.keys()
     return frozenset()
@@ -93,6 +110,7 @@ def compact(payload, name, limit):
     if "input" in payload:
         payload["tool_choice"] = {"type": "function", **tool}
         payload["reasoning"] = {"effort": "none"}
+        _drop_include(payload, ENCRYPTED_REASONING)
     else:
         payload["tool_choice"] = {"type": "function", "function": tool}
         payload.pop("reasoning_effort", None)
@@ -114,8 +132,10 @@ def missing_endpoint(error, config, detail):
 def unsupported(error, payload, config, compacting):
     detail = str(error).lower()
     if OPTION in payload.get("include", ()):
-        if error.status in (400, 422) and rejects_sources(detail, payload):
-            return "sources"
+        if error.status in (400, 422):
+            rejected = rejected_include(detail, payload["include"])
+            if rejected:
+                return rejected
         if OPTION in detail:
             return None
     if missing_endpoint(error, config, detail):
@@ -128,10 +148,16 @@ def unsupported(error, payload, config, compacting):
     return rejected_option(detail, payload, config, compacting)
 
 
-def rejects_sources(detail, payload):
-    target = re.escape(OPTION)
-    if payload["include"] == [OPTION]:
-        target += r"|include(?:\[0\])?"
+def rejected_include(detail, items):
+    target = rf"{re.escape(OPTION)}|include\[{items.index(OPTION)}\]"
+    if rejects_field(detail, target):
+        return "sources"
+    if "encrypted_content" not in detail and rejects_field(detail, "include"):
+        return "include" if ENCRYPTED_REASONING in items else "sources"
+    return None
+
+
+def rejects_field(detail, target):
     field = rf"\b(?:{target})(?![\w.\[])"
     return bool(re.search(
         r"\b(?:unsupported|unknown|unrecognized|invalid|does not support)"
@@ -157,18 +183,20 @@ def rejected_option(detail, payload, config, compacting):
     if ("web_search" in detail and config.search_mode == "auto"
             and {"type": config.native_search_tool} in payload.get("tools", ())):
         return "bing"
+    if _rejects_encrypted_reasoning(detail, payload):
+        return "encrypted_reasoning"
     return None
 
 
 def adapt(payload, disabled):
-    if "sources" in disabled and OPTION in payload.get("include", ()):
-        payload["include"].remove(OPTION)
-        if not payload["include"]:
-            del payload["include"]
+    if "sources" in disabled:
+        _drop_include(payload, OPTION)
     if "summary" in disabled and "reasoning" in payload:
         payload["reasoning"].pop("summary", None)
         if not payload["reasoning"]:
             del payload["reasoning"]
+    if "encrypted_reasoning" in disabled:
+        _drop_include(payload, ENCRYPTED_REASONING)
     if "choice" in disabled:
         payload.pop("tool_choice", None)
     if "reasoning" in disabled or "choice" in disabled:
@@ -177,10 +205,13 @@ def adapt(payload, disabled):
 
 def check_message(message, payload, config):
     declared = {t["name"] for t in payload.get("tools", ()) if t.get("type") == "custom"}
+    has_reasoning = bool(message.get("reasoning_content"))
     for item in message.get("responses_items", ()):
         if item.get("type") == "custom_tool_call" and item["name"] not in declared:
             raise APIError("Received an undeclared custom tool call. No tools executed.")
-    if message.get("reasoning_content"):
+        if item.get("type") == "reasoning":
+            has_reasoning = True
+    if has_reasoning:
         message["reasoning_source"] = source(config)
     if {"type": config.native_search_tool} in payload.get("tools", ()) and any(
             call["function"]["name"] == "web_search" for call in message.get("tool_calls", ())):
