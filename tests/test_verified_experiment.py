@@ -108,6 +108,32 @@ class VerifiedReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "context_tokens"):
             report.collect(self.run)
 
+    def test_official_test_reports_export_only_counts_and_preserve_missing_details(self):
+        detail = self.run / "logs/run_evaluation/verified/miniagent" / self.a / "report.json"
+        detail.parent.mkdir(parents=True)
+        group = dict(success=["sensitive test name"], failure=[])
+        row = dict(resolved=True, tests_status=dict(FAIL_TO_PASS=group, PASS_TO_PASS=group))
+        verified.save(detail, {self.a: row})
+        data = report.collect(self.run)
+        self.assertNotIn("sensitive", json.dumps(data))
+        self.assertNotIn("tests", data["cases"][self.b])
+        self.assertEqual(data["cases"][self.a]["tests"]["pass_to_pass_success"], 1)
+        self.assertEqual(report.aggregate(data)["test_reports"], 1)
+        verified.save(detail, {self.a: dict(row, resolved=False)})
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            report.collect(self.run)
+
+    def test_only_disjoint_batches_with_the_same_settings_can_be_joined(self):
+        entire = report.collect(self.run)
+        a, b = entire["cases"].items()
+        runs = {"one": dict(entire, cases=dict([a])), "two": dict(entire, cases=dict([b]))}
+        self.assertEqual(report.group(runs, "one,two")["cases"], entire["cases"])
+        with self.assertRaisesRegex(ValueError, "repeated"):
+            report.group(runs, "one,one")
+        runs["two"]["commit"] = "b" * 40
+        with self.assertRaisesRegex(ValueError, "identical"):
+            report.group(runs, "one,two")
+
     def test_metrics_count_only_observed_calls_and_do_not_include_command_text(self):
         from tests.test_core import call
         messages = [

@@ -40,6 +40,36 @@
 
 **参考补丁也要检查。** 初始 7 题的官方参考补丁全通过。补充 3 题中 `sympy__sympy-13852` 的参考补丁运行测试时同样出现异常与断言失败。原始统计保留此题。只看参考补丁通过的实例，Astra 两版均为 6/9。另三道失败是两个 Django 实例和一个 Pylint 实例。验收时可看到组合查询排序、模型父链接的边界行为仍有问题，Pylint 的测试收集因缺少常量中断。没有因个别失败而替换题目。
 
+## 重复实验和新增题目
+
+[第二批逐题数据](../experiments/results/replication.jsonl)包含 43 次尝试。对首批 7 题再跑一次，Astra 原版 high 和第二版普通模式仍各通过 4 题，逐题结果相同。这次请求量分别为 62 和 64 次，输入为 585560 和 628273 token，未缓存输入为 93570 和 104325 token。第一轮的请求量优势没有稳定复现。
+
+在第二批新增的 Pylint 8898、Sphinx 8551 和 Sphinx 9229 上，官方参考补丁全部通过。Astra 原版、启用重叠读取优化的普通模式、目标恢复模式、参考适配器都只通过 Sphinx 8551。另两题的官方判定各有一项应修复的测试失败。
+
+| 新增 3 题，Astra high | 通过 | 总请求 | 平均工具调用 | 未缓存输入 | 平均秒数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 原版 `d596a8e` | 1 | 47 | 42.3 | 88329 | 292.1 |
+| 普通模式 `e49df52` | 1 | 53 | 35.7 | 94428 | 366.2 |
+| 目标恢复 `102b1a4` | 1 | 56 | 33.3 | 113990 | 350.7 |
+| mini-SWE-agent | 1 | 51 | 20.7 | 105948 | 417.3 |
+
+加上对补充 3 题的参考适配器复测，固定版本的原版 high 与 mini-SWE-agent 在 13 题上逐题相同，均通过 7 题。排除官方参考补丁也失败的实例后为 7/12。目标恢复的两版在各自题集上共 13 次重载并通过指定的格式检查，功能通过 7 次。此处合计用于说明恢复覆盖面，不把不同提交当作同一版计分。
+
+另测 `gemini-4-neon-medium`，7 题中 5 次遇到 HTTP 429，2 次超时，5 次没有补丁。保留了中断前的工作树成果，其中一份补丁通过。此组反映路由限制，不足以比较模型能力。
+
+### 在独立副本中维护 MiniAgent
+
+在两个临时 Git 仓库中分别运行一次普通模式和目标恢复模式。运行端使用 `8ec6eec`，模型为 Astra high。待修复副本取自修复前的 `102b1a4`，只提供 `miniagent/`、入口、项目元数据、使用与架构文档，以及 `test_goals`、`test_core`、`test_compaction` 和测试辅助文件。模型无权访问运行端源码或实际开发仓库。命令在断网、无额外能力的非 root Linux 容器内运行，Python 3.11.5。上下文窗口 48000，工作轮次上限 50，总时限 1500 秒。
+
+任务要求从 main 创建独立分支，排查目标在自动压缩耗尽预算后仍请求模型的情况，修复同类路径，补测试和文档，执行三组测试与差异检查，提交到该分支并报告结果。没有告知函数名或具体修复方案。原副本的 115 项测试通过。在另一干净容器中，以 `8ec6eec` 的目标测试替换原目标测试后，117 项中新增的两项都会失败。评分时只应用候选补丁中的 `miniagent/` 变动，再运行这 117 项。
+
+| 模式 | 请求 | 压缩 / 本地回退 | 输入 / 未缓存输入 | 秒数 | 含模型新增的测试 | 独立验收 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 普通 | 34 | 3 / 0 | 544961 / 113784 | 616.0 | 118/118 | 117/117 |
+| 第 3 轮后恢复目标 | 36 | 4 / 1 | 617486 / 153299 | 603.4 | 118/118 | 117/117 |
+
+两次均在独立分支提交一次，工作树干净，初始 main 未增加提交。目标组重载后也通过了指定命令。两个候选补丁仅用于评估。这项任务验证了约十分钟的独立维护流程，无法推断多小时无人值守的成功率。
+
 ## 复算与复跑
 
 仓库中的[报告程序](../experiments/verified_report.py)只依赖 Python 标准库。每行数据含一组实验的参数与逐题判定，包含空补丁。对照要求题号、模型、推理档、API、基础任务模板摘要、轮数、时间和输出限制相同。官方评分器错误会阻止成对比较。参考补丁过滤只影响复算，原始数据保持完整。
@@ -47,7 +77,10 @@
 ```bash
 python experiments/verified_report.py experiments/results/verified.jsonl --pair astra-baseline astra-budget-v2
 python experiments/verified_report.py experiments/results/verified.jsonl --pair holdout-main holdout-budget-v2 --passing-controls-only
+python experiments/verified_report.py experiments/results/verified.jsonl experiments/results/replication.jsonl --pair astra-baseline,holdout-main,extra-main miniswe-astra,holdout-reference,extra-reference
 ```
+
+同一侧用逗号拼接批次时，提交、执行器、模式和预算等参数必须完全相同且题号不得重复。逐题 `tests` 只保留官方 `FAIL_TO_PASS` 和 `PASS_TO_PASS` 两类测试的成功与失败数量。前者检查要修复的行为，后者检查应保持的行为。报告中缺少明细时省略 `tests`，不能视为测试通过。收集错误也可能导致测试未被执行，因此零回归失败仍需结合执行数量判断。
 
 真实解题用[实验运行器](../experiments/verified.py)。需要另备已有的 WSL 评测目录、`run_benchmark.py`、`docker_sandbox.py`、`tasks_20.json`、本地 Verified 数据集、官方实例镜像和可用的模型配置。本机用 Ubuntu、Python 3.12.13、SWE-bench 5.0.2。安装 MiniAgent 无需这些依赖。下例中 `REPO` 与 `SUITE` 是绝对路径，`CONFIG` 指向评测套件已有配置。只用可信 Git 存档和可信评测脚本。
 

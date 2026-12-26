@@ -78,6 +78,26 @@ def passing_controls(data):
     return dict(data, cases=subset)
 
 
+def _test_counts(path, iid, outcome):
+    """Only count graded tests. A missing report does not mean zero failures."""
+    detail = path / "logs" / "run_evaluation" / "verified" / "miniagent" / iid / "report.json"
+    if outcome not in ("resolved", "unresolved") or not detail.is_file():
+        return {}
+    row = _read(detail)[iid]
+    if row.get("resolved") is not (outcome == "resolved"):
+        raise ValueError(f"Conflicting test report for {iid}")
+    if not row.get("tests_status"):
+        return {}
+    counts = {}
+    for group in ("FAIL_TO_PASS", "PASS_TO_PASS"):
+        status = row["tests_status"][group]
+        for kind in ("success", "failure"):
+            if not isinstance(status.get(kind), list):
+                raise ValueError(f"Malformed test report for {iid}")
+            counts[f"{group.lower()}_{kind}"] = len(status[kind])
+    return {"tests": counts}
+
+
 def collect(path, control=None):
     """Read only manifests, counters and official verdicts. Never read patches or traces."""
     manifest = _read(path / "manifest.json")
@@ -116,6 +136,7 @@ def collect(path, control=None):
         if (outcomes[0] == "empty_patch") != (row["patch_bytes"] == 0):
             raise ValueError(f"Empty patch mismatch for {iid}")
         cases[iid] = dict(stop=_label(row["stop"]), outcome=outcomes[0], **_counts(row))
+        cases[iid].update(_test_counts(path, iid, outcomes[0]))
         if control is not None:
             if iid not in control:
                 raise ValueError(f"Missing reference verdict for {iid}")
@@ -147,6 +168,11 @@ def aggregate(data):
         totals.update(compactions=sum(r["compactions"] for r in rows),
                       fallbacks=sum(r["fallbacks"] for r in rows),
                       compacted_cases=sum(r["compactions"] > 0 for r in rows))
+    tests = [r["tests"] for r in rows if "tests" in r]
+    if tests:
+        totals.update(test_reports=len(tests),
+                      cases_with_failed_targets=sum(t["fail_to_pass_failure"] > 0 for t in tests),
+                      cases_with_failed_regressions=sum(t["pass_to_pass_failure"] > 0 for t in tests))
     return {**{name: outcomes[name] for name in OUTCOMES}, **totals, "n": len(rows),
             "mean_tools": mean(sum(r["calls"].values()) for r in rows),
             "mean_requests": mean(r["requests"] for r in rows),
@@ -174,11 +200,30 @@ def paired(before, after):
     return {"wins": wins, "losses": losses, "ties": len(left) - len(wins) - len(losses)}
 
 
+def group(runs, selection):
+    """Join disjoint batches of the same experiment without mixing revisions or budgets."""
+    def settings(run):
+        return {k: v for k, v in run.items() if k not in ("run", "cases")}
+
+    names = selection.split(",")
+    config = settings(runs[names[0]])
+    cases = {}
+    for name in names:
+        run = runs[name]
+        if settings(run) != config:
+            raise ValueError("Only identical experiment settings can be joined")
+        if cases.keys() & run["cases"].keys():
+            raise ValueError("Cannot join repeated instances")
+        cases.update(run["cases"])
+    return {**config, "run": selection, "cases": cases}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", nargs="+", type=Path, help="run directories or exported JSONL files")
     parser.add_argument("--export", type=Path, help="write one sanitized JSON line per run")
-    parser.add_argument("--pair", nargs=2, metavar=("BEFORE", "AFTER"))
+    parser.add_argument("--pair", nargs=2, metavar=("BEFORE", "AFTER"),
+                        help="compare runs, joining disjoint batches on either side with commas")
     parser.add_argument("--gold", type=Path, action="append", help="one official reference run directory (repeatable)")
     parser.add_argument("--passing-controls-only", action="store_true", help="also require a passing official control")
     args = parser.parse_args()
@@ -199,7 +244,11 @@ def main():
             runs[name] = record
             print(name, json.dumps(aggregate(record), sort_keys=True))
     if args.pair:
-        print("paired", json.dumps(paired(*(runs[n] for n in args.pair))))
+        left, right = (group(runs, selection) for selection in args.pair)
+        for dataset in (left, right):
+            if "," in dataset["run"]:
+                print(dataset["run"], json.dumps(aggregate(dataset), sort_keys=True))
+        print("paired", json.dumps(paired(left, right)))
     if args.export:
         text = "".join(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n" for row in runs.values())
         args.export.write_text(text, encoding="utf-8", newline="\n")
