@@ -10,7 +10,7 @@ NEXT_ACTIONS = {
     "REGEX_TIMEOUT": "Simplify the expression or narrow the search path before retrying.",
     "REGEX_WORKER_FAILED": "Use literal search or check the local Python installation.",
     "UNKNOWN_TOOL": "Use a tool from the advertised tool list.",
-    "PATH_DENIED": "Use an allowed workspace path; do not bypass the restriction.",
+    "PATH_DENIED": "Use an allowed non-protected path; do not bypass credential or symlink restrictions.",
     "NOT_FOUND": "Inspect the workspace and correct the path.",
     "FILE_EXISTS": "Read the existing file before deciding how to edit it.",
     "UNSUPPORTED_FILE": "Select a supported UTF-8 text file.",

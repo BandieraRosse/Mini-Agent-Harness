@@ -257,6 +257,22 @@ class ProcessManager:
         if not approved:
             return self._error("Shell command was not approved.", "APPROVAL_DENIED", denied=True)
 
+    def _resolve_cwd(self, cwd: str | None) -> tuple[Path | None, dict | None]:
+        from .tools.files import _in_credential_directory, _protected
+
+        try:
+            raw = Path(cwd or ".").expanduser()
+            candidate = raw if raw.is_absolute() else self.workspace / raw
+            directory = candidate.resolve()
+        except (ValueError, OSError, RuntimeError) as exc:
+            return None, self._error(f"Invalid cwd: {exc}", "PATH_DENIED")
+        if (_protected(candidate.parts) or _protected(directory.parts)
+                or _in_credential_directory(candidate) or _in_credential_directory(directory)):
+            return None, self._error("cwd points to a protected credentials or Git directory.", "PATH_DENIED")
+        if not directory.is_dir():
+            return None, self._error("cwd must be an existing directory.", "NOT_FOUND")
+        return directory, None
+
     def run(self, command: str, cwd: str = ".", timeout: float | None = None,
             background: bool = False, yield_time_ms: int | None = None, **options) -> dict:
         max_output_bytes = options.pop("max_output_bytes", None)
@@ -283,13 +299,9 @@ class ProcessManager:
             return self._error("background must be a boolean.")
         if cwd is not None and not isinstance(cwd, str):
             return self._error("cwd must be a path string.")
-        try:
-            directory = (self.workspace / (cwd or ".")).resolve()
-            directory.relative_to(self.workspace)
-            if not directory.is_dir():
-                return self._error("cwd must be an existing directory.", "NOT_FOUND")
-        except (ValueError, OSError, RuntimeError) as exc:
-            return self._error(f"cwd must resolve inside the workspace: {exc}", "PATH_DENIED")
+        directory, cwd_error = self._resolve_cwd(cwd)
+        if cwd_error is not None:
+            return cwd_error
         if self._destructive_git(command):
             return self._error("Refused a destructive Git operation. Run it yourself if intended; MiniAgent preserves existing work.", "COMMAND_DENIED")
         if error := self._authorize(command, directory, sudo):

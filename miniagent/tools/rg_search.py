@@ -12,7 +12,10 @@ import subprocess
 import threading
 
 from ..tool_errors import ToolError
-from .files import MAX_FILE_BYTES, MAX_OUTPUT_CHARS, _bounded_text, _credential_directory, _protected
+from .files import (
+    MAX_FILE_BYTES, MAX_OUTPUT_CHARS, _bounded_text, _credential_directories,
+    _in_credential_directory, _protected,
+)
 
 
 @dataclass(frozen=True)
@@ -257,7 +260,8 @@ def _normalize_rel(raw_path: str) -> str:
     return rel
 
 
-def _allowed_path(workspace: Path, rel: str, ignored_dirs: set[str], binary_suffixes: set[str], keys: Path) -> bool:
+def _allowed_path(root: Path, rel: str, ignored_dirs: set[str], binary_suffixes: set[str],
+                  cred_dirs: tuple[Path, ...]) -> bool:
     if not rel or ":" in rel:
         return False
     parts = tuple(rel.split("/"))
@@ -267,9 +271,9 @@ def _allowed_path(workspace: Path, rel: str, ignored_dirs: set[str], binary_suff
         return False
     if Path(rel).suffix.lower() in binary_suffixes:
         return False
-    candidate = workspace / rel
+    candidate = root / rel
     try:
-        if candidate.is_relative_to(keys):
+        if _in_credential_directory(candidate, cred_dirs):
             return False
     except ValueError:
         pass
@@ -319,35 +323,38 @@ def _finish_proc(proc: subprocess.Popen, done: threading.Event, thread: threadin
 
 
 def rg_find_files(ctx: RgContext, base: Path, pattern: str, offset: int, limit: int) -> dict:
-    target = "." if base == ctx.workspace else base.relative_to(ctx.workspace).as_posix()
+    outside = not base.is_relative_to(ctx.workspace)
+    run_root = base if outside else ctx.workspace
+    target = "." if outside or base == ctx.workspace else base.relative_to(ctx.workspace).as_posix()
     command = [ctx.rg.path, "--files", "--sort", "path", *_common_rg_args(ctx.ignored_dirs), "--", target]
     proc = subprocess.Popen(
-        command, cwd=ctx.workspace, stdin=subprocess.DEVNULL,
+        command, cwd=run_root, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_safe_env(),
     )
     done, thread = _start_watch(proc, ctx.check)
     files: list[str] = []
     total = chars = 0
     more = False
-    keys = _credential_directory()
+    cred_dirs = _credential_directories()
     try:
         assert proc.stdout is not None
         for raw_line in proc.stdout:
             ctx.check()
             rel = _normalize_rel(raw_line.decode("utf-8", errors="replace").rstrip("\r\n"))
-            if not _allowed_path(ctx.workspace, rel, ctx.ignored_dirs, ctx.binary_suffixes, keys):
+            if not _allowed_path(run_root, rel, ctx.ignored_dirs, ctx.binary_suffixes, cred_dirs):
                 continue
             if not ctx.glob_matches(rel, pattern):
                 continue
+            display = str(run_root / rel) if outside else rel
             total += 1
             if total <= offset:
                 continue
-            if len(files) >= limit or chars + len(rel) > MAX_OUTPUT_CHARS:
+            if len(files) >= limit or chars + len(display) > MAX_OUTPUT_CHARS:
                 more = True
                 proc.kill()
                 break
-            files.append(rel)
-            chars += len(rel)
+            files.append(display)
+            chars += len(display)
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -390,10 +397,12 @@ def _build_rg_search_command(ctx: RgContext, target: str, terms: list[str], para
 class _RgMatchCollector:
     """Collect per-file rg JSON events into MiniAgent's paginated match schema."""
 
-    def __init__(self, params, ctx: RgContext) -> None:
+    def __init__(self, params, ctx: RgContext, *, run_root: Path, outside: bool) -> None:
         self.params = params
         self.ctx = ctx
-        self.keys = _credential_directory()
+        self.run_root = run_root
+        self.outside = outside
+        self.cred_dirs = _credential_directories()
         self.matches: list = []
         self.count = 0
         self.chars = 0
@@ -419,11 +428,11 @@ class _RgMatchCollector:
     def _begin(self, data: dict) -> None:
         raw = _rg_text(data.get("path", {}))
         rel = _normalize_rel(raw) if raw is not None else ""
-        self.file_rel = rel
+        self.file_rel = str(self.run_root / rel) if self.outside and rel else rel
         self.file_hits = []
         self.file_context = {}
         allowed = _allowed_path(
-            self.ctx.workspace, rel, self.ctx.ignored_dirs, self.ctx.binary_suffixes, self.keys
+            self.run_root, rel, self.ctx.ignored_dirs, self.ctx.binary_suffixes, self.cred_dirs
         )
         if allowed and (self.params.include_glob != "*" or self.params.exclude_glob):
             allowed = self.ctx.glob_matches(rel, self.params.include_glob) and not (
@@ -507,9 +516,9 @@ def _search_target(workspace: Path, base: Path, prefix: tuple[str, ...]) -> str 
     return None
 
 
-def _run_rg_json(ctx: RgContext, command: list[str], collector: _RgMatchCollector) -> tuple[int, str]:
+def _run_rg_json(ctx: RgContext, run_root: Path, command: list[str], collector: _RgMatchCollector) -> tuple[int, str]:
     proc = subprocess.Popen(
-        command, cwd=ctx.workspace, stdin=subprocess.DEVNULL,
+        command, cwd=run_root, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_safe_env(),
     )
     done, thread = _start_watch(proc, ctx.check)
@@ -546,22 +555,24 @@ def _check_rg_error(code: int, stderr: str, *, regex: bool, more: bool) -> None:
 
 def rg_search_text(ctx: RgContext, base: Path, params, terms: list[str], *,
                    regex: bool, prefix: tuple[str, ...]) -> dict | None:
-    target = _search_target(ctx.workspace, base, prefix)
+    outside = not base.is_relative_to(ctx.workspace)
+    run_root = base if outside else ctx.workspace
+    target = _search_target(run_root, base, prefix)
     if target is None:
         return {
             "ok": True, "files" if params.files_only else "matches": [],
             "next_offset": params.offset, "truncated": False, "scan_truncated": False,
             "skipped_files": 0, "skipped_directories": 0, "engine": "rg",
         }
-    collector = _RgMatchCollector(params, ctx)
+    collector = _RgMatchCollector(params, ctx, run_root=run_root, outside=outside)
     command = _build_rg_search_command(ctx, target, terms, params, regex, use_pcre2=False)
-    code, stderr = _run_rg_json(ctx, command, collector)
+    code, stderr = _run_rg_json(ctx, run_root, command, collector)
     if code == 2 and not collector.more and regex and _needs_pcre2(stderr):
         if not ctx.rg.pcre2:
             return None
-        collector = _RgMatchCollector(params, ctx)
+        collector = _RgMatchCollector(params, ctx, run_root=run_root, outside=outside)
         command = _build_rg_search_command(ctx, target, terms, params, regex, use_pcre2=True)
-        code, stderr = _run_rg_json(ctx, command, collector)
+        code, stderr = _run_rg_json(ctx, run_root, command, collector)
     _check_rg_error(code, stderr, regex=regex, more=collector.more)
     return {
         "ok": True,

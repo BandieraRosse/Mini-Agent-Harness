@@ -59,10 +59,10 @@
 | --- | --- |
 | `read_skill(name, path="SKILL.md", offset=0)` | 只读工具，按当前任务目录检查名称，返回正文或 `references/`、`scripts/`、`assets/`、`templates/` 内 UTF-8 文本。`Available Skills` 元数据目录按压缩窗口冻结（中途 `/skills` 刷新不影响当前前缀缓存），显式点名的 `$skill` 元数据持久附着在对应用户消息上不抽走。单份最多 64 KB，每页 8000 字符，按 `truncated` 和 `next_offset` 续读。不跟随符号链接。 |
 | `list_directory(path=".", offset=0, limit=100)` | 列出目录，目录优先。`entries` 含 `path`、`type`；用 `next_offset` 翻页。 |
-| `find_files(pattern="*", path=".", offset=0, limit=100)` | 对工作区相对路径做 glob 匹配，无斜杠的模式匹配文件名。`**` 可匹配零级或多级目录，`*?[]` 不跨目录；返回 `files`，用 `next_offset` 翻页。 |
-| `search_text(query 或 queries, regex=false, path=".", case_sensitive=true, offset=0, limit=100, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次。 |
-| `read_file(path, offset=1, limit=600, column=0)` | 返回带行号的 `content`。`offset` 从第 1 行起，`column` 从第 0 个字符起。 |
-| `view_image(path, detail="high")` | 只读可并行看图工具，读取工作区内 PNG/JPEG/WebP 图像供模型查看。仅在当前模型支持视觉且未设置 `--vision off` 时暴露。`detail` 支持 `high`（默认，最长边 2048 px / 2500 patches）或 `original`（最长边 6000 px / 10000 patches）。单文件上限 20 MiB、解码像素上限 10.24M。 |
+| `find_files(pattern="*", path=".", offset=0, limit=100)` | 对工作区内（或外部搜索根目录内）相对路径做 glob 匹配，无斜杠的模式匹配文件名。`**` 可匹配零级或多级目录，`*?[]` 不跨目录；返回 `files`（工作区外返回实际路径），用 `next_offset` 翻页。 |
+| `search_text(query 或 queries, regex=false, path=".", case_sensitive=true, offset=0, limit=100, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录（含工作区外绝对路径、`~/` 与 `..`）。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次。 |
+| `read_file(path, offset=1, limit=600, column=0)` | 返回带行号的 `content`（支持绝对路径、`~/` 与 `..`）。`offset` 从第 1 行起，`column` 从第 0 个字符起。 |
+| `view_image(path, detail="high")` | 只读可并行看图工具，读取本地 PNG/JPEG/WebP 图像（支持绝对路径、`~/` 与 `..`）供模型查看。仅在当前模型支持视觉且未设置 `--vision off` 时暴露。`detail` 支持 `high`（默认，最长边 2048 px / 2500 patches）或 `original`（最长边 6000 px / 10000 patches）。单文件上限 20 MiB、解码像素上限 10.24M。 |
 | `read_tool_result(tool_call_id, offset=0, limit=8000)` | 读取当前会话归档中的完整工具结果，不重新执行（有会话且白名单允许时固定暴露 schema，避免中途截断破坏前缀缓存）。偏移按序列化结果的字符计数；`limit` 为 1–24,000；返回 `content`、`next_offset`、`truncated`、`total_chars`。 |
 
 目录、查找和搜索的 `limit` 范围为 1–200（`search_text` 超出上限的 `limit` 与 `context_lines` 会在规范化时自动钳制至上限），输出上限约 24,000 字符；`read_file` 的 `limit` 范围为 1–2000（默认 600），单次读取输出最多约 48,000 个文本字符。若返回非零 `next_column`，应连同 `next_offset` 继续读取同一行。`truncated` 表示还有结果，`scan_truncated` 表示需要缩小扫描范围。模型侧只在还有结果时提供下一页偏移。密钥在分页前脱敏，字符偏移对应脱敏后的文本。
@@ -96,7 +96,7 @@
 | 工具及参数 | 要求 |
 | --- | --- |
 | `write_file(path, content)` | 创建新文件或完整覆盖已有 UTF-8 文件（含零字节空文件），自动创建缺失父目录。支持工作区外的绝对路径、`~/`、`..` 和有效目录链接，审批及结果显示实际外部路径；拒绝覆盖符号链接。 |
-| `edit_file(path, edits)` | 对工作区内已有 UTF-8 文件执行 1–64 处局部替换。`edits` 为非空数组 `[{"old_text": "...", "new_text": "..."}, ...]`，所有项基于原始文件预检并原子提交。 |
+| `edit_file(path, edits)` | 对已有 UTF-8 文件（含工作区外绝对路径、`~/` 与 `..`，审批标明 `Edit outside workspace`，拒绝通过符号链接写入）执行 1–64 处局部替换。`edits` 为非空数组 `[{"old_text": "...", "new_text": "..."}, ...]`，所有项基于原始文件预检并原子提交。 |
 
 新建文件优先通过临时文件和硬链接完整发布；Python 缺少硬链接接口或文件系统不支持时，回退为独占创建。覆盖已有文件或 `edit_file` 修改先在同目录暂存临时文件并保留原文件权限，再通过 `os.replace` 原子替换。
 
@@ -124,7 +124,7 @@
 
 工作区没有同名实际文件时，可用 `read_file` 或 `search_text` 显式指定虚拟路径 `.miniagent/logs/compact.log`，由宿主映射到当前工作目录分区的诊断文件，见[压缩诊断日志](usage.md#恢复排错与日志)。该虚拟路径仅可读，不参与默认搜索，指向其他文件的链接不可用。
 
-除 `write_file` 和上述只读例外，文件路径必须在工作区内，禁止 `..` 和越界符号链接。跨目录写入仍沿用当前权限模式，审批后重新解析路径，拒绝符号链接目标、父目录链接失效、循环或目标改变。不同工作区的编辑锁相互独立。所有文件工具都禁止访问 NTFS 备用数据流、`.git`、`.deepseek_api_key`、`.openai_api_key`、`.api_key`、`.env` 和实际的 `.env.*` 文件。`.env.example` 可作为普通示例文件使用。
+文件读取、查找、搜索、看图、编辑、写入与 `run_command(cwd)` 均支持绝对路径、`~/` 与 `..`；工作区外写入和编辑沿用当前权限模式并在审批摘要中显式标注外部路径，审批后重新解析路径，拒绝通过符号链接写入、父目录链接失效、循环或目标改变。不同工作区的编辑锁相互独立。所有文件工具与命令 `cwd` 都硬性禁止访问 NTFS 备用数据流、`.git`、`.deepseek_api_key`、`.openai_api_key`、`.api_key`、`.env`、实际的 `.env.*` 文件、`*.key`、ChatGPT 认证文件以及 MiniAgent `keys/`、`~/.ssh`、`~/.aws`、`~/.gnupg` 凭据目录。`.env.example` 可作为普通示例文件使用。需求澄清只读阶段仍严格限定在工作区内。
 
 ## Shell 执行
 

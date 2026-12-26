@@ -38,10 +38,27 @@ def _credential_directory() -> Path:
     return config.user_directory().resolve() / "keys"
 
 
+def _credential_directories() -> tuple[Path, ...]:
+    home = Path.home().resolve()
+    return (_credential_directory(), home / ".ssh", home / ".aws", home / ".gnupg")
+
+
+def _in_credential_directory(path: Path, dirs: tuple[Path, ...] | None = None) -> bool:
+    for protected in dirs if dirs is not None else _credential_directories():
+        if path.is_relative_to(protected):
+            return True
+    return False
+
+
+def _has_ads(path: Path) -> bool:
+    parts = path.parts[1:] if path.anchor else path.parts
+    return any(":" in part for part in parts)
+
+
 def _check_credentials(candidate: Path, resolved: Path):
-    keys = _credential_directory()
-    if candidate.is_relative_to(keys) or resolved.is_relative_to(keys):
-        raise ToolError("MiniAgent API credentials are protected.", "PATH_DENIED")
+    dirs = _credential_directories()
+    if _in_credential_directory(candidate, dirs) or _in_credential_directory(resolved, dirs):
+        raise ToolError("Credentials directory is protected.", "PATH_DENIED")
 
 
 def _text(data: bytes) -> str:
@@ -65,27 +82,34 @@ class FileTools:
             return self._read(self._creation_path(path))[0]
         return self.changes.summary(read_current)
 
+    def _validate_target(self, candidate: Path, resolved: Path, *, read_only: bool) -> None:
+        if not read_only and candidate.is_symlink():
+            raise ToolError("Refusing to write through a symlink.", "PATH_DENIED")
+        if _protected(candidate.parts) or _protected(resolved.parts):
+            raise ToolError("Credentials and Git metadata are protected.", "PATH_DENIED")
+        _check_credentials(candidate, resolved)
+        if _has_ads(candidate) or _has_ads(resolved):
+            raise ToolError("Alternate data streams are not supported.", "PATH_DENIED")
+        if not read_only and resolved in (
+            self.workspace / ".miniagent" / COMPACT_LOG,
+            workspace_root(self.workspace) / COMPACT_LOG,
+        ):
+            raise ToolError("The compact log is read-only.", "PATH_DENIED")
+
     def _path(self, value: str, *, directory: bool = False, read_only: bool = False) -> Path:
         if not value or "\x00" in value:
             raise ToolError("Path must be nonempty and contain no NUL characters.")
-        raw = Path(value)
-        if ".." in raw.parts:
-            raise ToolError("Parent traversal ('..') is not allowed.", "PATH_DENIED")
+        raw = Path(value).expanduser()
+        if not raw.drive and any(":" in part for part in raw.parts):
+            raise ToolError("Alternate data streams are not supported.", "PATH_DENIED")
         candidate = raw if raw.is_absolute() else self.workspace / raw
         if candidate == self.workspace / ".miniagent" / COMPACT_LOG and not candidate.exists():
             return self._virtual_compact_log(read_only)
         try:
-            lexical = candidate.relative_to(self.workspace)
             resolved = candidate.resolve(strict=False)
-            relative = resolved.relative_to(self.workspace)
-        except (ValueError, RuntimeError) as exc:
-            raise ToolError("Path is outside the workspace or traverses an invalid symlink.", "PATH_DENIED") from exc
-        if _protected(lexical.parts) or _protected(relative.parts):
-            raise ToolError("Credentials and Git metadata are protected.", "PATH_DENIED")
-        _check_credentials(candidate, resolved)
-        # Windows NTFS alternate streams must not bypass the filename checks.
-        if any(":" in part for part in lexical.parts):
-            raise ToolError("Alternate data streams are not supported.", "PATH_DENIED")
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ToolError("Invalid path or symlink.", "PATH_DENIED") from exc
+        self._validate_target(candidate, resolved, read_only=read_only)
         if directory and not resolved.is_dir():
             raise ToolError("Directory does not exist.", "NOT_FOUND")
         return resolved
@@ -122,7 +146,7 @@ class FileTools:
         if candidate.is_symlink():
             raise ToolError("Refusing to write through a symlink.", "PATH_DENIED")
         for path in (candidate, target):
-            if _protected(path.parts) or any(":" in part for part in path.parts[1:]):
+            if _protected(path.parts) or _has_ads(path):
                 raise ToolError("Protected file or alternate data stream.", "PATH_DENIED")
         _check_credentials(candidate, target)
         if target in (self.workspace / ".miniagent" / COMPACT_LOG, workspace_root(self.workspace) / COMPACT_LOG):
@@ -307,6 +331,10 @@ class FileTools:
             raise ToolError(f"File changed since edit preparation: {self._relative(target)}", "EDIT_CONFLICT")
         return self._stage(target, updated, stat.S_IMODE(target.stat().st_mode))
 
+    def _edit_approval_detail(self, changes: list[tuple[Path, bytes, bytes]], diff: str) -> str:
+        outside = [self._relative(item) for item, _, _ in changes if not item.is_relative_to(self.workspace)]
+        return f"Edit outside workspace {', '.join(outside)}\n{diff}" if outside else diff
+
     def _commit(self, changes: list[tuple[Path, bytes, bytes]], *, path: str | None = None) -> dict:
         for _, _, data in changes:
             if len(data) > MAX_FILE_BYTES:
@@ -318,8 +346,8 @@ class FileTools:
             if path is not None:
                 res["path"] = path
             return res
-        diff = "\n".join(self._diff(path, _text(before), _text(after)) for path, before, after in changes)
-        if not self._approve_file(diff):
+        diff = "\n".join(self._diff(item, _text(before), _text(after)) for item, before, after in changes)
+        if not self._approve_file(self._edit_approval_detail(changes, diff)):
             return tool_failure("APPROVAL_DENIED", "User declined file changes.", declined=True, files_modified=False)
         staged: list[tuple[Path, Path]] = []
         applied = []

@@ -11,8 +11,8 @@ class ShellTools:
                      purpose: str = "task", **options) -> dict:
         if not command.strip():
             raise ToolError("command must not be empty.")
-        self._path(cwd, directory=True)
-        return self.process_manager.run(command=command, cwd=cwd, timeout=command_timeout(purpose, timeout),
+        resolved_cwd = self._path(cwd, directory=True, read_only=True)
+        return self.process_manager.run(command=command, cwd=str(resolved_cwd), timeout=command_timeout(purpose, timeout),
                                         purpose=purpose, **options)
 
     def completion_blockers(self) -> list[dict]:

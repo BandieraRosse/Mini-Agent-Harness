@@ -347,10 +347,17 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertTrue(result["denied"])
         self.assertFalse((self.workspace / "should-not-exist").exists())
 
-    def test_rejects_cwd_outside_workspace(self):
-        result = self.manager.run("echo impossible", cwd="..")
-        self.assertFalse(result["ok"])
-        self.assertIn("inside the workspace", result["error"])
+    def test_allows_outside_cwd_and_rejects_protected_cwd(self):
+        outside = self.workspace.parent
+        result = self.manager.run(python_command("import os; print(os.getcwd())"), cwd="..")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(Path(result["output"].strip()).resolve(), outside.resolve())
+
+        git_dir = self.workspace / ".git"
+        git_dir.mkdir(exist_ok=True)
+        self.approvals.clear()
+        denied = self.manager.run("echo impossible", cwd=".git")
+        self.assertEqual(denied["error_code"], "PATH_DENIED")
         self.assertEqual(self.approvals, [])
 
     def test_rejects_destructive_git_even_if_approved(self):

@@ -403,13 +403,14 @@ class ToolTests(StorageCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(path.read_bytes(), b"top\nstart\nfinish")
 
-    def test_edit_file_rejects_invalid_edits_and_traversal(self):
+    def test_edit_file_rejects_invalid_edits_and_protected_paths(self):
         path = self.write("one.txt", "old\n")
         bad_calls = [
             {"path": "one.txt", "edits": []},
             {"path": "one.txt", "edits": [{"old_text": "", "new_text": "new"}]},
             {"path": "one.txt", "edits": [{"old_text": "old"}]},
-            {"path": "../outside.txt", "edits": [{"old_text": "old", "new_text": "new"}]},
+            {"path": ".env", "edits": [{"old_text": "old", "new_text": "new"}]},
+            {"path": ".git/config", "edits": [{"old_text": "old", "new_text": "new"}]},
         ]
         for kwargs in bad_calls:
             with self.subTest(kwargs=kwargs):
@@ -417,27 +418,88 @@ class ToolTests(StorageCase):
                 self.assertFalse(result["ok"])
                 self.assertEqual(path.read_bytes(), b"old\n")
 
-    def test_protected_and_external_paths_are_unavailable(self):
+    def test_protected_paths_and_credential_dirs_remain_unavailable(self):
         for name in (".deepseek_api_key", ".openai_api_key", ".api_key", ".env", ".env.local", ".git/config", "provider.key"):
             self.write(name, "SECRET")
             with self.subTest(path=name):
-                self.assertFalse(self.call("read_file", path=name)["ok"])
-                self.assertFalse(self.call("write_file", path=name + "/new", content="x")["ok"])
-        self.assertFalse(self.call("read_file", path="../outside")["ok"])
-        self.assertFalse(self.call("read_file", path=str(self.root.parent / "outside"))["ok"])
-        self.assertFalse(self.call("write_file", path="file.txt:stream", content="x")["ok"])
+                self.assertEqual(self.call("read_file", path=name)["error_code"], "PATH_DENIED")
+                self.assertEqual(self.call("write_file", path=name + "/new", content="x")["error_code"], "PATH_DENIED")
+                self.assertEqual(self.call("edit_file", path=name, edits=[{"old_text": "SECRET", "new_text": "x"}])["error_code"], "PATH_DENIED")
+        self.assertEqual(self.call("write_file", path="file.txt:stream", content="x")["error_code"], "PATH_DENIED")
+        self.assertEqual(self.call("read_file", path="file.txt:stream")["error_code"], "PATH_DENIED")
+        with tempfile.TemporaryDirectory() as fake_home:
+            home = Path(fake_home).resolve()
+            for folder in (".ssh", ".aws", ".gnupg"):
+                secret_file = home / folder / "id_test"
+                secret_file.parent.mkdir(parents=True, exist_ok=True)
+                secret_file.write_text("private-key", encoding="utf-8")
+            with mock.patch("pathlib.Path.home", return_value=home):
+                for folder in (".ssh", ".aws", ".gnupg"):
+                    target = str(home / folder / "id_test")
+                    self.assertEqual(self.call("read_file", path=target)["error_code"], "PATH_DENIED")
+                    self.assertEqual(self.call("list_directory", path=str(home / folder))["error_code"], "PATH_DENIED")
+                    self.assertEqual(self.call("search_text", path=str(home / folder), query="private")["error_code"], "PATH_DENIED")
+                    self.assertEqual(self.call("edit_file", path=target, edits=[{"old_text": "private", "new_text": "x"}])["error_code"], "PATH_DENIED")
+                    self.assertEqual(self.call("run_command", command="echo hi", cwd=str(home / folder))["error_code"], "PATH_DENIED")
 
-    def test_external_symlink_allows_creation_only(self):
+    def test_outside_workspace_read_search_edit_and_cwd_supported(self):
+        with tempfile.TemporaryDirectory() as outside:
+            ext = Path(outside).resolve()
+            nested = ext / "sub" / "note.py"
+            nested.parent.mkdir(parents=True)
+            nested.write_text("alpha\nneedle_ext\n", encoding="utf-8")
+            (ext / ".env").write_text("SECRET_EXT=1\n", encoding="utf-8")
+
+            read = self.call("read_file", path=str(nested))
+            self.assertTrue(read["ok"], read)
+            self.assertIn("needle_ext", read["content"])
+
+            listing = self.call("list_directory", path=str(ext))
+            self.assertTrue(listing["ok"], listing)
+            self.assertEqual([item["path"] for item in listing["entries"]], [str(ext / "sub")])
+
+            for disable_rg in (False, True):
+                patcher = mock.patch("miniagent.tools.search.detect_rg", return_value=None) if disable_rg else mock.patch("builtins.id", id)
+                with patcher:
+                    found = self.call("find_files", path=str(ext), pattern="sub/*.py")
+                    self.assertTrue(found["ok"], found)
+                    self.assertEqual(found["files"], [str(nested)])
+
+                    hits = self.call("search_text", path=str(ext), query="needle_ext", include_glob="sub/**/*.py")
+                    self.assertTrue(hits["ok"], hits)
+                    self.assertEqual([(row["path"], row["line"]) for row in hits["matches"]], [(str(nested), 2)])
+
+                    env_hits = self.call("search_text", path=str(ext), query="SECRET_EXT")
+                    self.assertEqual(env_hits["matches"], [])
+
+            self.approvals.clear()
+            edited = self.call("edit_file", path=str(nested), edits=[{"old_text": "needle_ext", "new_text": "updated_ext"}])
+            self.assertTrue(edited["ok"], edited)
+            self.assertIn("updated_ext", nested.read_text(encoding="utf-8"))
+            self.assertTrue(any("Edit outside workspace" in detail for _, detail in self.approvals))
+
+            self.assertEqual(self.call("read_file", path=str(ext / ".env"))["error_code"], "PATH_DENIED")
+            self.assertEqual(self.call("run_command", command="echo hi", cwd=str(ext))["called"], "run")
+
+    def test_external_symlink_read_allowed_and_symlink_write_refused(self):
         with tempfile.TemporaryDirectory() as outside:
             foreign = Path(outside) / "foreign.txt"
-            foreign.write_text("private")
+            foreign.write_text("hello", encoding="utf-8")
             try:
                 (self.root / "linked").symlink_to(Path(outside), target_is_directory=True)
+                (self.root / "file-link.txt").symlink_to(foreign)
             except OSError:
                 self.skipTest("Symlink creation is not available for this user.")
-            self.assertFalse(self.call("read_file", path="linked/foreign.txt")["ok"])
+            read = self.call("read_file", path="linked/foreign.txt")
+            self.assertTrue(read["ok"], read)
+            self.assertIn("hello", read["content"])
             self.assertTrue(self.call("write_file", path="linked/new.txt", content="new")["ok"])
             self.assertEqual((Path(outside) / "new.txt").read_text(), "new")
+            self.assertEqual(
+                self.call("edit_file", path="file-link.txt", edits=[{"old_text": "hello", "new_text": "x"}])["error_code"],
+                "PATH_DENIED",
+            )
+            self.assertEqual(self.call("write_file", path="file-link.txt", content="x")["error_code"], "PATH_DENIED")
 
     def test_discovery_ignores_generated_secret_and_binary_files(self):
         for name in (".git/config", "build/output.txt", "node_modules/pkg/a.js", ".env", ".deepseek_api_key", "image.png"):
@@ -689,7 +751,8 @@ class ToolTests(StorageCase):
             self.assertEqual(self.call("poll_command", job_id="job1", wait_ms=wait_ms)["wait_ms"], wait_ms)
         self.assertEqual(self.call("poll_command", job_id="job1", offset=20)["offset"], 20)
         self.assertEqual(self.call("cancel_command", job_id="job1")["called"], "cancel")
-        self.assertFalse(self.call("run_command", command="echo hello", cwd="../")["ok"])
+        self.assertEqual(self.call("run_command", command="echo hello", cwd="../")["called"], "run")
+        self.assertEqual(self.call("run_command", command="echo hello", cwd=".git")["error_code"], "PATH_DENIED")
 
     def test_search_filters_single_file_context_and_unique_file_paging(self):
         self.write("root.py", b"before\nneedle\nafter SECRET\nneedle\n")
@@ -717,7 +780,7 @@ class ToolTests(StorageCase):
         self.assertGreater(result["next_offset"], 0)
         total = sum(len(row["text"]) + sum(len(c["text"]) for c in row["context"]) for row in result["matches"])
         self.assertLessEqual(total, MAX_OUTPUT_CHARS)
-        for path in [".env", "../outside", ".git/config"]:
+        for path in [".env", ".git/config", "provider.key"]:
             denied = self.call("search_text", query="x", path=path, include_glob="*")
             self.assertEqual(denied["error_code"], "PATH_DENIED")
         self.assertEqual(self.call("search_text", query="x", context_lines=-1)["error_code"], "INVALID_ARGUMENT")

@@ -10,7 +10,10 @@ from pathlib import Path
 from ..tool_errors import ToolError
 
 
-from .files import _bounded_text, _protected, _credential_directory, MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE
+from .files import (
+    _bounded_text, _protected, _credential_directories, _in_credential_directory,
+    MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE,
+)
 from .rg_search import GitIgnore, RgContext, detect_rg, rg_find_files, rg_search_text
 
 
@@ -141,10 +144,19 @@ class SearchTools:
 
     def _gitignored(self, ignore: GitIgnore, entry: Path, *, is_dir: bool) -> bool:
         try:
-            rel = entry.relative_to(self.workspace).as_posix()
+            rel = entry.relative_to(ignore.workspace).as_posix()
         except ValueError:
             return False
         return ignore.is_ignored(rel, is_dir=is_dir)
+
+    def _search_root(self, base: Path) -> Path:
+        if base.is_relative_to(self.workspace):
+            return self.workspace
+        return base if base.is_dir() else base.parent
+
+    def _match_path(self, base: Path, entry: Path) -> str:
+        root = self._search_root(base)
+        return entry.relative_to(root).as_posix() if entry.is_relative_to(root) else entry.name
 
     def _accept_dir(self, ignore: GitIgnore, entry: Path, directory_prefix: tuple[str, ...], workspace_depth: int) -> bool:
         if self._gitignored(ignore, entry, is_dir=True):
@@ -163,9 +175,10 @@ class SearchTools:
 
     def _walk(self, base: Path, scan: _ScanState, directory_prefix: tuple[str, ...], check, excluded=BINARY_SUFFIXES):
         """Discover files in name order within each directory."""
-        keys = _credential_directory()
-        ignore = GitIgnore(self.workspace)
-        workspace_depth = len(self.workspace.parts) if directory_prefix else 0
+        cred_dirs = _credential_directories()
+        root = self._search_root(base)
+        ignore = GitIgnore(root)
+        workspace_depth = len(root.parts) if directory_prefix else 0
         pending = [base]
         scanned = found = 0
         while pending:
@@ -196,7 +209,7 @@ class SearchTools:
                     if item.is_symlink():
                         continue
                     entry = Path(item.path)
-                    if entry.is_relative_to(keys):
+                    if _in_credential_directory(entry, cred_dirs):
                         continue
                     # Windows directory enumeration also supplies the reparse tag.
                     # Name surrogates (including junctions) can redirect traversal.
@@ -225,7 +238,7 @@ class SearchTools:
 
     def _list_directory(self, path: str = ".", offset: int = 0, limit: int = 100) -> dict:
         base = self._path(path, directory=True, read_only=True)
-        keys = _credential_directory()
+        cred_dirs = _credential_directories()
         entries = []
         scan_truncated = False
         with os.scandir(base) as iterator:
@@ -235,7 +248,7 @@ class SearchTools:
                     scan_truncated = True
                     break
                 entry = Path(item.path)
-                if self._safe_entry(entry) and not entry.is_relative_to(keys):
+                if self._safe_entry(entry) and not _in_credential_directory(entry, cred_dirs):
                     entries.append(entry)
         entries.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
         result = []
@@ -260,9 +273,9 @@ class SearchTools:
         scan = _ScanState()
         more = False
         for entry in self._walk(base, scan, (), self._check_cancelled):
-            relative = self._relative(entry)
-            if not _glob_matches(relative, pattern):
+            if not _glob_matches(self._match_path(base, entry), pattern):
                 continue
+            relative = self._relative(entry)
             total += 1
             if total <= offset:
                 continue
@@ -324,9 +337,10 @@ class SearchTools:
             check()
             relative = None
             if filter_paths:
-                relative = self._relative(entry)
-                if not _glob_matches(relative, include_glob) or (exclude_glob and _glob_matches(relative, exclude_glob)):
+                matched = self._match_path(base, entry)
+                if not _glob_matches(matched, include_glob) or (exclude_glob and _glob_matches(matched, exclude_glob)):
                     continue
+                relative = self._relative(entry)
             try:
                 _, content = self._read(entry)
             except (OSError, ToolError):
