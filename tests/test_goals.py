@@ -84,6 +84,17 @@ class GoalTests(StorageCase):
         self.assertEqual(len(agent.client.requests), 3)
         self.assertTrue(self.pursue(self.agent(tools(report()), completion()), None, resume=True))
 
+    def test_repeated_terminal_audits_cannot_extend_a_status_only_loop(self):
+        agent = self.agent(*(tools(report("complete", cid=str(i))) for i in range(4)))
+        self.assertFalse(self.pursue(agent))
+        self.assertEqual(self.session.data["goal"]["status"], "paused")
+        self.assertEqual(len(agent.client.requests), 4)
+
+    def test_third_round_terminal_audit_still_allows_a_final_answer(self):
+        agent = self.agent(tools(report("active", cid="first")), tools(report("active", cid="second")),
+                           tools(report()), completion())
+        self.assertTrue(self.pursue(agent))
+
     def test_pending_input_invalidates_completion_even_at_round_limit(self):
         agent = self.agent(tools(report()), completion(), max_rounds=2)
         self.ui.has_pending_inputs = lambda: True

@@ -110,14 +110,17 @@ def check(session):
         return
     if reason := limit(goal):
         raise GoalPause(reason)
-    if _only_status_updates(session.messages, goal["audit_from"]) and not decision(session):
-        raise GoalPause("连续三轮只更新计划或目标，已暂停以避免空转。")
+    # An accepted third-round audit earns one final reply. Repeating it
+    # cannot grant another extension without intervening work.
+    rounds = 4 if decision(session) else 3
+    if _only_status_updates(session.messages, goal["audit_from"], rounds):
+        raise GoalPause("连续多轮只更新计划或目标，已暂停以避免空转。")
 
 
-def _only_status_updates(messages, start):
+def _only_status_updates(messages, start, rounds):
     """Count only uninterrupted administrative rounds, never real work or job polling."""
     end = len(messages)
-    for _ in range(3):
+    for _ in range(rounds):
         while end > start and messages[end - 1]["role"] == "tool":
             end -= 1
         if end <= start:
