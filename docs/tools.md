@@ -63,10 +63,9 @@
 | `search_text(query 或 queries, regex=false, path=".", case_sensitive=true, offset=0, limit=100, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次。 |
 | `read_file(path, offset=1, limit=600, column=0)` | 返回带行号的 `content`。`offset` 从第 1 行起，`column` 从第 0 个字符起。 |
 | `view_image(path, detail="high")` | 只读可并行看图工具，读取工作区内 PNG/JPEG/WebP 图像供模型查看。仅在当前模型支持视觉且未设置 `--vision off` 时暴露。`detail` 支持 `high`（默认，最长边 2048 px / 2500 patches）或 `original`（最长边 6000 px / 10000 patches）。单文件上限 20 MiB、解码像素上限 10.24M。 |
-| `list_symbols(path, offset=0, limit=100)` | 静态提取 `.py`/`.pyi`（Python `ast`）及 C/C++/头文件/GLSL（`.c`/`.h`/`.inc`/`.cc`/`.cpp`/`.hpp`/`.glsl`/`.vert`/`.frag`/`.comp` 等）的符号定义，返回 `[限定名, 类型, 起始行, 结束行]`。用 `next_offset` 翻页，再用 `read_file` 读取对应范围。 |
 | `read_tool_result(tool_call_id, offset=0, limit=8000)` | 读取当前会话归档中的完整工具结果，不重新执行（仅在会话发生结果截断/压缩或配置显式指定时暴露 schema）。偏移按序列化结果的字符计数；`limit` 为 1–24,000；返回 `content`、`next_offset`、`truncated`、`total_chars`。 |
 
-目录、查找、搜索和符号列表的 `limit` 范围为 1–200，输出上限约 24,000 字符；`read_file` 的 `limit` 范围为 1–2000（默认 600），单次读取输出最多约 48,000 个文本字符。若返回非零 `next_column`，应连同 `next_offset` 继续读取同一行。`truncated` 表示还有结果，`scan_truncated` 表示需要缩小扫描范围。模型侧只在还有结果时提供下一页偏移。密钥在分页前脱敏，字符偏移对应脱敏后的文本。
+目录、查找和搜索的 `limit` 范围为 1–200（`search_text` 超出上限的 `limit` 与 `context_lines` 会在规范化时自动钳制至上限），输出上限约 24,000 字符；`read_file` 的 `limit` 范围为 1–2000（默认 600），单次读取输出最多约 48,000 个文本字符。若返回非零 `next_column`，应连同 `next_offset` 继续读取同一行。`truncated` 表示还有结果，`scan_truncated` 表示需要缩小扫描范围。模型侧只在还有结果时提供下一页偏移。密钥在分页前脱敏，字符偏移对应脱敏后的文本。
 
 默认按非空、单行字面文本搜索。`queries` 中每项最多 4,096 字符。`include_glob` / `exclude_glob` 使用与 `find_files` 相同的 glob 规则，始终匹配工作区相对路径，排除优先。`context_lines` 为 0–5。模型侧 `matches` 按 `path` 分组，`lines` 和可选的 `context` 均使用 `[行号, 文本]`，同一页的重叠上下文只发送一次。`truncated_lines` 列出文本被缩短的行号。`files_only=true` 返回去重的 `files`，此时偏移计数匹配文件；默认模式计数匹配行。使用标准库搜索并支持取消，翻页仍会重新扫描。
 
@@ -86,7 +85,7 @@
 
 发现文件时默认遵循 `.gitignore`（含多级目录 `.gitignore` 与 `.git/info/exclude`）并跳过 `.git`、`node_modules`、`__pycache__`、`.venv`、`venv`、`build`、`dist`、`target` 及常见缓存目录、常见二进制与 3D/游戏资产扩展名（如 `.obj`/`.fbx`/`.glb`/`.gltf`/`.dds`/`.ktx`/`.ktx2`/`.tga`/`.pak`/`.spv`/`.wav`/`.ogg`/`.mp3`/`.ttf`/`.otf` 等）、符号链接和 Windows 目录联接（junction）。`find_files` 和 `search_text` 遇到受保护的子路径时会跳过该项，无法枚举的子目录计入 `skipped_directories`，扫描继续进行。显式指定受保护的 `path` 会返回 `PATH_DENIED`，指定无法枚举的目录会返回 I/O 错误。
 
-工作区内的发行源码及资源、非密钥配置 `config.json`、`.miniagent/` 和自定义存储目录中的日志与会话均按普通文件处理。可用 `list_directory`、`find_files`、`search_text`、`read_file` 和 Python 的 `list_symbols`，写入沿用当前审批模式。递归搜索可能将其他项目的历史对话带入模型上下文，建议指定所需目录。MiniAgent 用户配置目录下的 `keys/`、`*.key` 凭证文件和 ChatGPT 认证文件仍受保护。
+工作区内的发行源码及资源、非密钥配置 `config.json`、`.miniagent/` 和自定义存储目录中的日志与会话均按普通文件处理。可用 `list_directory`、`find_files`、`search_text` 和 `read_file`，写入沿用当前审批模式。递归搜索可能将其他项目的历史对话带入模型上下文，建议指定所需目录。MiniAgent 用户配置目录下的 `keys/`、`*.key` 凭证文件和 ChatGPT 认证文件仍受保护。
 
 每次发现最多检查 30,000 个目录项、10,000 个文件。超出上限时会保留已检查范围内的结果，并返回 `scan_truncated: true`，此时应缩小 `path` 范围。目录遍历复用枚举时取得的文件类型等信息。`search_text` 遇到 `Project/**/*.py` 这类带固定目录前缀的 `include_glob` 时会跳过无关子目录。默认没有路径过滤时，只为要返回的匹配计算相对路径。
 

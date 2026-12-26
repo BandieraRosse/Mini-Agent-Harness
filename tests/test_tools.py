@@ -483,7 +483,6 @@ class ToolTests(StorageCase):
             self.assertEqual(listing["entries"], [{"path": profile + "/releases", "type": "directory"},
                                                   {"path": profile + "/config.json", "type": "file"}])
             self.assertIn("[redacted]", self.call("read_file", path=source)["content"])
-            self.assertTrue(self.call("list_symbols", path=source)["ok"])
             self.assertTrue(self.call("read_file", path=prompt)["ok"])
             for base in (".", profile, release):
                 expected = {source, prompt, asset, release + "/agent.py"}
@@ -728,6 +727,12 @@ class ToolTests(StorageCase):
         self.assertTrue(self.call("list_directory", path="")["ok"])
         self.assertTrue(self.call("find_files", path="", pattern="")["ok"])
         self.assertTrue(self.call("search_text", query="needle", path="", include_glob="")["ok"])
+        self.assertTrue(self.call("search_text", pattern="needle")["ok"])
+        self.assertTrue(self.call("search_text", query="needle", limit=500)["ok"])
+        self.assertTrue(self.call("search_text", query="", queries=["needle"])["ok"])
+        self.assertTrue(self.call("search_text", queries='["needle"]')["ok"])
+        self.assertEqual(self.call("search_text", query="")["error_code"], "INVALID_ARGUMENT")
+        self.assertEqual(self.call("search_text", queries="not json")["error_code"], "INVALID_ARGUMENT")
         self.assertEqual(self.call("read_file", path="")["error_code"], "INVALID_ARGUMENT")
         self.assertEqual(self.call("list_directory", path="\x00")["error_code"], "INVALID_ARGUMENT")
 
@@ -741,17 +746,10 @@ class ToolTests(StorageCase):
         for args in ({}, {"queries": [""]}, {"queries": [1]}, {"query": "x", "queries": ["x"]}):
             self.assertEqual(self.call("search_text", **args)["error_code"], "INVALID_ARGUMENT")
 
-    def test_python_symbol_listing_preserves_order_and_supports_source_fallback(self):
-        self.write("sample.py", "class Job:\n    @staticmethod\n    async def run():\n"
-                   "        def nested():\n            pass\n        return nested\n")
-        first = self.call("list_symbols", path="sample.py", limit=2)
-        self.assertEqual(first["symbols"], [["Job", "class", 1, 6], ["Job.run", "function", 2, 6]])
-        second = self.call("list_symbols", path="sample.py", offset=first["next_offset"])
-        self.assertEqual(second["symbols"], [["Job.run.nested", "function", 4, 5]])
-        self.assertFalse(second["truncated"])
-        self.write("bad.py", "def invalid(\n")
-        self.assertIn("line 1", self.call("list_symbols", path="bad.py")["error"])
-        self.assertTrue(self.call("read_file", path="bad.py")["ok"])
+    def test_retired_list_symbols_returns_unknown_tool(self):
+        self.write("sample.py", "def run():\n    return 1\n")
+        self.assertNotIn("list_symbols", {s["function"]["name"] for s in self.registry.schemas})
+        self.assertEqual(self.call("list_symbols", path="sample.py")["error_code"], "UNKNOWN_TOOL")
 
     def test_search_cancels_during_scan_and_next_call_can_continue(self):
         for index in range(10):

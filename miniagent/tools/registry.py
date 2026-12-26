@@ -40,6 +40,7 @@ _OPTIONAL_EMPTY_DEFAULTS = {
 _INT_MAX_CLAMPS = {
     ("run_command", "yield_time_ms"): 60_000,
     ("search_text", "context_lines"): 5,
+    ("search_text", "limit"): 200,
 }
 
 
@@ -51,6 +52,18 @@ def _normalize_edit_file(result):
             result["edits"] = json.loads(result["edits"])
         except ValueError as exc:
             raise ToolError("edits must be a JSON array of {old_text, new_text} objects.") from exc
+
+
+def _normalize_search_text(result):
+    if "query" not in result and "queries" not in result and isinstance(result.get("pattern"), str):
+        result["query"] = result.pop("pattern")
+    if isinstance(result.get("queries"), str):
+        try:
+            result["queries"] = json.loads(result["queries"])
+        except ValueError as exc:
+            raise ToolError("queries must be a JSON array of search strings.") from exc
+    if isinstance(result.get("queries"), list) and result["queries"] and result.get("query") == "":
+        result.pop("query", None)
 
 
 def normalize_arguments(name, arguments, spec):
@@ -67,6 +80,8 @@ def normalize_arguments(name, arguments, spec):
             result.pop(key, None)
     if name == "edit_file":
         _normalize_edit_file(result)
+    elif name == "search_text":
+        _normalize_search_text(result)
     elif name == "poll_command" and type(result.get("wait_for_completion")) is bool:
         result.setdefault("wait", "completion" if result.pop("wait_for_completion") else "output")
     for (tool, key), upper in _INT_MAX_CLAMPS.items():
@@ -166,10 +181,6 @@ SCHEMAS = [
             {"path": {"type": "string"},
              "detail": {"type": "string", "enum": ["high", "original"],
                         "description": "high (default) or original"}}, ["path"]),
-    _schema("list_symbols", "List Python/C/C++/GLSL symbols and line ranges.",
-            {"path": {"type": "string"},
-             "offset": {"type": "integer", "minimum": 0},
-             "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, ["path"]),
     _schema("write_file", "Create or overwrite a UTF-8 file (creates parents; supports absolute, ~/ or ..).",
             {"path": _string("Relative, absolute or ~/ path"),
              "content": {"type": "string"}}, ["path", "content"]),
@@ -201,7 +212,7 @@ SCHEMAS = [
 class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, VisionTools, MessagingTools):
     update_plan_enabled = False
     _tool_result_exposed = False
-    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "list_symbols", "read_tool_result", "read_history", "read_skill"} | READ)
+    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "read_tool_result", "read_history", "read_skill"} | READ)
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
         self.skills = skills
@@ -379,7 +390,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
     def execute(self, name: str, arguments: dict) -> dict:
         if name not in EDIT_TOOLS:
             result = self._execute(name, arguments)
-            if self.collaboration and name in ("read_file", "list_symbols"):
+            if self.collaboration and name == "read_file":
                 self.collaboration.observe(name, result, ())
             return result
         start = len(self.changes.records)

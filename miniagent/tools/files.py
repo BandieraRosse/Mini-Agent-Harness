@@ -16,7 +16,6 @@ from ..tool_errors import ToolError, tool_failure
 
 
 from .edits import apply_edits, validate_edits
-from .symbols import PYTHON_SUFFIXES, is_supported_path, list_c_symbols, list_python_symbols
 
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -182,26 +181,6 @@ class FileTools:
                 "content": "\n".join(output), "total_lines": len(lines), "offset": offset,
                 "next_offset": index + 1, "next_column": next_column, "truncated": index < len(lines),
                 "mtime_ns": mtime_ns}
-
-    def _list_symbols(self, path: str, offset: int = 0, limit: int = 100) -> dict:
-        target = self._path(path, read_only=True)
-        if not is_supported_path(target):
-            raise ToolError("Symbol listing supports Python (.py/.pyi) and C/C++/header/GLSL files. Use search_text or read_file for this file.")
-        _, source = self._read(target)
-        rel = self._relative(target)
-        if target.suffix.lower() in PYTHON_SUFFIXES:
-            try:
-                symbols, truncated = list_python_symbols(source, rel, offset, limit, MAX_OUTPUT_CHARS, self._check_cancelled)
-            except SyntaxError as exc:
-                raise ToolError(f"Cannot parse Python at line {exc.lineno}: {exc.msg}. Inspect the source with read_file.") from exc
-            except RecursionError as exc:
-                raise ToolError("Python source is too deeply nested to list symbols. Use read_file.") from exc
-        else:
-            symbols, truncated = list_c_symbols(source, offset, limit, MAX_OUTPUT_CHARS, self._check_cancelled)
-        result = {"ok": True, "path": rel, "symbols": symbols, "truncated": truncated}
-        if truncated:
-            result["next_offset"] = offset + len(symbols)
-        return result
 
     def _diff(self, path: Path, before: str, after: str, *, created: bool = False) -> str:
         name = self._relative(path)

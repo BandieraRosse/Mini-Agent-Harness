@@ -117,7 +117,8 @@ def main():
         session = Session(workspace, "deepseek", "offline", save=False, redact=redactor)
         with ProcessManager(workspace, ui.approve, redactor) as manager:
             tools = ToolRegistry(workspace, manager, ui.approve, redactor)
-            optimized = any(schema["function"]["name"] == "list_symbols" for schema in tools.schemas)
+            optimized = any("queries" in schema["function"]["parameters"]["properties"]
+                            for schema in tools.schemas if schema["function"]["name"] == "search_text")
             args = [sys.executable, "verify.py"]
             if Path(manager.shell).stem.lower() in {"powershell", "pwsh"}:
                 command = "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)

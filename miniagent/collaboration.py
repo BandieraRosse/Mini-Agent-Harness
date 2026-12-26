@@ -126,7 +126,7 @@ class Collaboration:
                 self.failed = True
 
     def observe(self, name, result, changes, target=None):
-        if name in ("read_file", "list_symbols") and result.get("ok") and result.get("path"):
+        if name == "read_file" and result.get("ok") and result.get("path"):
             self.reads[result["path"]] = time.time()
         applied = [r.path for r in changes if r.status == "applied" and not Path(r.path).is_absolute()]
         if applied:

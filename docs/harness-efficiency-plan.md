@@ -86,9 +86,15 @@
     - 位置：`miniagent/tools/files.py`、`miniagent/stale_reads.py`、`miniagent/compaction.py`、`miniagent/core.py`、`miniagent/prompts/compact.md`
     - 落地：`read_file` 在归档结果记录 `mtime_ns`（`model_observation()` 剥离，不发给模型）；压缩时 `stale_read_ids()` 联合历史写入/覆盖式重读与磁盘文件当前 `mtime_ns` 判定过期快照，在索引标注 `[stale]` 并在 `apply_plan()` 自动 `recent` 阶段跳过纯过期读档组、裁剪混合组中的过期读档至单行存根（显式 `keep` 与 `check_view` 调用配对仍完全保留）。
 
+18. **入参宽容归一化与 `list_symbols` 彻底退役（已完成）**
+    - 位置：`miniagent/tools/registry.py`、`miniagent/tools/files.py`、`miniagent/clarification.py`、`miniagent/collaboration.py`、`docs/tools.md`
+    - 落地：
+      - `normalize_arguments()` 对可选目录/过滤参数空串（`path`/`cwd`/`pattern`/`include_glob`）回落默认值，对 `search_text` 的超界 `context_lines`/`limit` 温和钳制至上限，并宽容处理 `pattern` 别名、字符串化 JSON `queries` 与空 `query` 搭配 `queries`，保持必填路径、正则单 `query` 约束与安全边界不变；
+      - 结合实测（359 次真实大仓库工具调用中 `list_symbols` 调用 0 次）与主流 Harness 趋势，彻底退役 `list_symbols` 的 schema 与执行实现（删除 `miniagent/tools/symbols.py`），核心纯编码工具收拢至 **9 个**；按旧会话最小兼容准则，仅在 `budget.py`、`presentation.py`、`tool_groups.py` 保留历史只读展示与观察投影兼容。
+
 ## 保留的 MiniAgent 优势（改版红线）
 
-- 保留跨平台只读代码导航（`list_directory` / `find_files` / `search_text` / `list_symbols`）与 `dispatch.py` 只读并发批处理。
+- 保留跨平台只读代码导航（`list_directory` / `find_files` / `search_text`）与 `dispatch.py` 只读并发批处理。
 - 保留临时文件原子替换（`os.replace`）、路径穿越与凭证保护、写入前统一 diff 审批及多文件预检事务。
 - 保留后台长任务 / 服务进程管理与终态检查。
 

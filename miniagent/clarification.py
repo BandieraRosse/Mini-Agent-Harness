@@ -11,7 +11,7 @@ from .tools import ToolRegistry
 
 
 class InvestigationTools(ToolRegistry):
-    allowed = frozenset({"list_directory", "find_files", "search_text", "read_file", "list_symbols"})
+    allowed = frozenset({"list_directory", "find_files", "search_text", "read_file"})
 
     def permitted(self, name):
         return name in self.allowed and super().permitted(name)
