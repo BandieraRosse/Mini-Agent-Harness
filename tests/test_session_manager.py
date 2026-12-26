@@ -8,7 +8,9 @@ from unittest.mock import Mock, patch
 
 from miniagent import background, commands
 from miniagent.lifecycle import Heartbeat, TerminalPolicy, log_event
-from miniagent.sessions import Session, read_checkpoint
+from miniagent.session_title import _clean_title
+from miniagent.sessions import Session, _short_title, read_checkpoint
+from miniagent.tables import get_cwidth
 from miniagent.storage import workspace_root
 from tests.storage_case import StorageCase
 from tests.test_sessions import tool_message
@@ -127,6 +129,18 @@ class SessionManagementTests(StorageCase):
             app.new_session()
             self.assertFalse(request.apply(app.session))
             self.assertNotIn("title", app.session.data)
+
+    def test_concise_title_cleaning_and_truncation(self):
+        self.assertEqual(_clean_title('"优化会话命名机制。"'), "优化会话命名机制")
+        self.assertEqual(_clean_title("`Fix login error.`"), "Fix login error")
+        self.assertIsNone(_clean_title("这是一个过长的解释性回复" * 6))
+        clipped = _clean_title("Fix authentication session timeout issue")
+        self.assertTrue(clipped.endswith("…"))
+        self.assertLessEqual(get_cwidth(clipped), 24)
+        self.assertNotIn("timeo", clipped)
+        local = _short_title("请帮我完整排查一下 miniagent 里的并发编辑提醒和会话命名")
+        self.assertTrue(local.endswith("…"))
+        self.assertLessEqual(get_cwidth(local), 24)
 
     def test_resume_orders_by_message_instant_and_shows_names(self):
         with patch("miniagent.sessions.now", return_value="2024-01-02T01:00:00+08:00"):

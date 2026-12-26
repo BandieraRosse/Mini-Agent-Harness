@@ -17,6 +17,7 @@ from .lifecycle import log_event
 from .security import Redactor
 from .session_journal import JOURNAL_FIELDS, journal_path, read_checkpoint, read_journal, signature
 from .storage import checked, workspace_root
+from .tables import get_cwidth
 from .tool_errors import tool_failure
 
 
@@ -30,9 +31,27 @@ def _conversation_text(messages):
     ).casefold()
 
 
+def truncate_title(text, max_cells=24):
+    text = " ".join(text.split())
+    if get_cwidth(text) <= max_cells:
+        return text
+    width = 0
+    cut = 0
+    for idx, char in enumerate(text):
+        cell = get_cwidth(char)
+        if width + cell > max_cells - 1:
+            break
+        width += cell
+        cut = idx + 1
+    piece = text[:cut].rstrip()
+    space = piece.rfind(" ")
+    if space >= cut // 2 and text[cut:cut + 1] not in ("", " "):
+        piece = piece[:space].rstrip()
+    return (piece or text[:1]) + "…"
+
+
 def _short_title(text):
-    text = " ".join(text[:2000].split())
-    return text if len(text) <= 60 else text[:59].rstrip() + "…"
+    return truncate_title(text[:2000], max_cells=24)
 
 
 def _compact_lines(line, previous):

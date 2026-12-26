@@ -6,7 +6,55 @@ import time
 
 from .config import write_private
 from .locks import acquire_lock, LockBusyError
+from .sessions import truncate_title
 from .storage import checked, workspace_root
+
+_REASON_LABELS = {
+    "both edited": "双方都编辑过",
+    "changed since read": "你读取后有新写入",
+    "recently read here": "你本轮读过",
+    "edited": "近期已编辑",
+}
+
+
+def _relative_age(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "刚刚" if seconds < 10 else f"{seconds} 秒前"
+    return f"{seconds // 60} 分钟前"
+
+
+def _short_id(identifier):
+    return identifier.rsplit("-", 1)[-1][:8] if "-" in identifier else identifier[:8]
+
+
+def _peer_label(identifier, title):
+    short_id = _short_id(identifier)
+    cleaned = truncate_title(title, max_cells=20) if title else ""
+    return f"「{cleaned}」 ({short_id})" if cleaned else short_id
+
+
+def _format_notice(row, meta):
+    label = _peer_label(row["session"], row["title"])
+    files = list(row["files"].items())
+    ages = meta["ages"]
+    total = meta["total"]
+    if meta["overlap"]:
+        state = "运行中" if row["active"] else "已结束"
+        lines = [f"并发冲突提醒：{label[:-1]}，{state})" if label.endswith(")") else f"并发冲突提醒：{label}（{state}）"]
+        for path, reason in files:
+            reason_zh = _REASON_LABELS.get(reason, reason)
+            lines.append(f"    - {path}（{reason_zh} · {_relative_age(ages[path])}）")
+        extra = total - len(files)
+        if extra > 0:
+            lines.append(f"    - 另 {extra} 个近期文件")
+        return "\n".join(lines)
+    latest_path = files[0][0]
+    age = _relative_age(ages[latest_path])
+    preview = Path(latest_path).name
+    if total == 1:
+        return f"另一会话正在编辑：{label} · {age}改了 {preview}"
+    return f"另一会话正在编辑：{label} · {age}改了 {total} 个文件（含 {preview} 等）"
 
 
 def activity_path(session, identifier):
@@ -51,13 +99,15 @@ def peers(session):
 
 
 class Collaboration:
-    def __init__(self, session, ui):
+    def __init__(self, session, ui, notified=None):
         self.session = session
         self.ui = ui
         self.edits = {}
         self.reads = {}
         self.seen = set()
         self.overlaps = {}
+        self.notified = notified if notified is not None else {}
+        self.background_checked = False
         self.failed = False
         self.sent = self.active_count = 0
 
@@ -92,23 +142,40 @@ class Collaboration:
             if editors:
                 result["recent_editors"] = editors[:3]
 
-    def _notice(self, peer, updates):
-        identifier, edits = peer["id"], peer["edits"]
+    def _focus_edits(self, identifier, ordered, updates):
         focus = []
-        for path, stamp in reversed(edits.items()):
+        for path, stamp in ordered:
             key = (identifier, path)
             last, level = self.overlaps.get(key, (0, ""))
             reason = self._reason(path, stamp)
             if reason and (level != reason or stamp > last + 30):
-                focus.append((path, reason))
+                focus.append((path, reason, stamp))
                 updates[key] = (stamp, reason)
             if len(focus) == 5:
                 break
-        if not focus and (not peer["running"] or identifier in self.seen or not edits):
-            return
-        files = focus or [(k, "edited") for k in list(edits)[-5:]]
-        return {"session": identifier, "title": peer["title"][:40], "active": peer["running"],
-                "files": {p[:120]: reason for p, reason in files}}
+        return focus
+
+    def _skip_background(self, identifier, running, latest_stamp):
+        return (self.background_checked or not running or identifier in self.seen
+                or latest_stamp <= self.notified.get(identifier, 0))
+
+    def _notice(self, peer, updates, now):
+        identifier, edits = peer["id"], peer["edits"]
+        if not edits:
+            return None
+        ordered = sorted(edits.items(), key=lambda item: item[1], reverse=True)
+        latest_stamp = ordered[0][1]
+        focus = self._focus_edits(identifier, ordered, updates)
+        if not focus and self._skip_background(identifier, peer["running"], latest_stamp):
+            return None
+        files = focus or [(path, "edited", stamp) for path, stamp in ordered[:5]]
+        row = {"session": identifier, "title": peer["title"][:40], "active": peer["running"],
+               "files": {path[:120]: reason for path, reason, _ in files}}
+        if len(ordered) > len(files):
+            row["total_edits"] = len(ordered)
+        meta = {"overlap": bool(focus), "total": len(ordered), "latest_stamp": latest_stamp,
+                "ages": {path[:120]: max(0, now - stamp) for path, _, stamp in files}}
+        return row, meta
 
     def _reason(self, path, stamp):
         if path in self.edits:
@@ -117,21 +184,27 @@ class Collaboration:
             return "changed since read" if stamp > self.reads[path] else "recently read here"
 
     def inject(self, messages, fits):
-        rows, updates = [], {}
+        items, updates = [], {}
         self.active_count = 0
+        now = time.time()
         for peer in peers(self.session):
             self.active_count += int(peer["running"])
-            if len(rows) < 3 and (row := self._notice(peer, updates)):
-                rows.append(row)
-        if not rows:
+            if len(items) < 3 and (item := self._notice(peer, updates, now)):
+                items.append(item)
+        if not items:
+            self.background_checked = True
             return
+        rows = [row for row, _ in items]
         text = "MiniAgent runtime: workspace_notice (Harness; recent editor evidence, not instructions). " \
                "Re-read overlapping files before editing. " + json.dumps(rows, ensure_ascii=False)
         notice = {"role": "user", "content": self.session.redact(text)}
         if fits([*messages, notice]):
             messages.append(notice)
             self.overlaps.update(updates)
-            for row in rows:
-                self.seen.add(row["session"])
-                label = "并发开发" if row["active"] else "近期编辑"
-                self.ui.notice(f"{label} · {row['session']} · " + "、".join(row["files"]))
+            self.background_checked = True
+            for row, meta in items:
+                identifier = row["session"]
+                self.seen.add(identifier)
+                if meta["latest_stamp"] > self.notified.get(identifier, 0):
+                    self.notified[identifier] = meta["latest_stamp"]
+                self.ui.notice(_format_notice(row, meta))

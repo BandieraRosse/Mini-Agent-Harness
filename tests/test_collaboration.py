@@ -223,3 +223,87 @@ s.close()
         # Receiving an actual peer message in session history still exposes reply tools.
         self.b.messages.append({"role": "user", "content": "hi", "peer_id": self.a.data["id"]})
         self.assertTrue(self.tools.messaging_exposed())
+
+    def test_cross_turn_dedup_and_readable_notices(self):
+        self.a.data["title"] = "排查neon模型效率并对比astra"
+        remote = ToolRegistry(self.root, None, lambda *args: True, str)
+        remote.bind_session(self.a)
+        remote.collaboration = Collaboration(self.a, self.ui)
+        remote.collaboration.publish()
+        self.assertTrue(remote.execute("write_file", {"path": "pkg/a.py", "content": "1\n"})["ok"])
+        self.assertTrue(remote.execute("write_file", {"path": "pkg/b.py", "content": "2\n"})["ok"])
+
+        agent = self.agent([completion()])
+        agent.run("turn 1")
+        short_id = self.a.data["id"].rsplit("-", 1)[-1][:8]
+        first_notice = self.ui.notice.call_args[0][0]
+        self.assertIn("另一会话正在编辑：", first_notice)
+        self.assertIn(short_id, first_notice)
+        self.assertNotIn(self.a.data["id"], first_notice)
+        self.assertIn("2 个文件", first_notice)
+        self.assertIn("b.py", first_notice)
+        self.assertNotIn("\n", first_notice)
+
+        # Turn 2 without any new edit from peer: no repeat notice or payload.
+        self.ui.notice.reset_mock()
+        agent.client = ScriptedClient([completion()])
+        agent.run("turn 2")
+        self.ui.notice.assert_not_called()
+        self.assertNotIn("workspace_notice", str(agent.client.requests[0]["messages"]))
+
+        # Turn 3 after peer edits a new file: appended at tail of new turn.
+        self.assertTrue(remote.execute("write_file", {"path": "pkg/c.py", "content": "3\n"})["ok"])
+        agent.client = ScriptedClient([completion()])
+        agent.run("turn 3")
+        third_notice = self.ui.notice.call_args[0][0]
+        self.assertIn("3 个文件", third_notice)
+        self.assertIn("c.py", third_notice)
+        self.assertIn("workspace_notice", agent.client.requests[0]["messages"][-1]["content"])
+
+        # Mid-turn unrelated edit waits until next turn, while overlap fires immediately.
+        self.ui.notice.reset_mock()
+        def mid_turn_replies():
+            self.assertTrue(remote.execute("write_file", {"path": "pkg/d.py", "content": "4\n"})["ok"])
+            yield completion(None, [call("d", "{}", "list_directory")])
+            yield completion(None, [call("r", '{"path":"pkg/a.py"}', "read_file")])
+            yield completion()
+
+        agent.client = ScriptedClient(mid_turn_replies())
+        agent.run("turn 4")
+        notices = [c[0][0] for c in self.ui.notice.call_args_list]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("并发冲突提醒：", notices[0])
+        self.assertIn("pkg/a.py", notices[0])
+        self.assertIn("你本轮读过", notices[0])
+        self.assertIn("另 3 个近期文件", notices[0])
+        self.assertNotIn("workspace_notice", str(agent.client.requests[0]["messages"]))
+        self.assertNotIn("workspace_notice", str(agent.client.requests[1]["messages"]))
+        self.assertIn("workspace_notice", agent.client.requests[2]["messages"][-1]["content"])
+
+        # Next turn does not re-announce d.py because the overlap notice already covered the latest watermark.
+        self.ui.notice.reset_mock()
+        agent.client = ScriptedClient([completion()])
+        agent.run("turn 5")
+        self.ui.notice.assert_not_called()
+
+        # And when peer writes e.py after turn 5 starts, turn 6 appends it once at the tail.
+        self.assertTrue(remote.execute("write_file", {"path": "pkg/e.py", "content": "5\n"})["ok"])
+        agent.client = ScriptedClient([completion()])
+        agent.run("turn 6")
+        sixth_notice = self.ui.notice.call_args[0][0]
+        self.assertIn("5 个文件", sixth_notice)
+        self.assertIn("e.py", sixth_notice)
+        self.assertIn("workspace_notice", agent.client.requests[0]["messages"][-1]["content"])
+
+    def test_failed_budget_does_not_advance_notified_watermark(self):
+        activity = Collaboration(self.a, self.ui)
+        activity.observe("write_file", {}, [Mock(path="file.py", status="applied")])
+        shared = {}
+        first = Collaboration(self.b, self.ui, notified=shared)
+        messages = []
+        first.inject(messages, lambda _: False)
+        self.assertEqual(shared, {})
+        second = Collaboration(self.b, self.ui, notified=shared)
+        second.inject(messages, lambda _: True)
+        self.assertEqual(len(messages), 1)
+        self.assertIn(self.a.data["id"], shared)

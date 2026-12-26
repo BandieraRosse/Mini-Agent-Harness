@@ -8,6 +8,15 @@ class SessionChannel(Inbox):
         super().__init__(session, ui)
         self.tools = tools
         self.activity = None
+        self._notified_session = None
+        self._notified = {}
+
+    def _session_notified(self):
+        identifier = self.session.data["id"]
+        if self._notified_session != identifier:
+            self._notified_session = identifier
+            self._notified = {}
+        return self._notified
 
     @property
     def status(self):
@@ -19,7 +28,7 @@ class SessionChannel(Inbox):
     def start(self):
         self.received = 0
         if isinstance(self.tools, MessagingTools) and self.tools.messaging_allowed("list_sessions"):
-            self.activity = self.tools.collaboration = Collaboration(self.session, self.ui)
+            self.activity = self.tools.collaboration = Collaboration(self.session, self.ui, notified=self._session_notified())
             self.activity.publish()
 
     def finish(self):
