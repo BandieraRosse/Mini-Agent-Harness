@@ -526,7 +526,8 @@ class Transport:
                 and getattr(failure, "network_error", False)
                 and self.persistent_reconnect and self.config.max_retries > 0):
             reconnect_attempts += 1
-            delay = max(retry_after, min(RECONNECT_INITIAL_DELAY * 2 ** (reconnect_attempts - 1),
+            # Saturate before exponentiation, even after days offline.
+            delay = max(retry_after, min(RECONNECT_INITIAL_DELAY * 2 ** min(reconnect_attempts - 1, 5),
                                          RECONNECT_MAX_DELAY))
             reason = getattr(failure, "retry_reason", "网络中断")
             if activity := progress.get("activity"):

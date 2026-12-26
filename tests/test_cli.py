@@ -44,6 +44,7 @@ class CLITests(StorageCase):
     def invoke(self, arguments, responses=(), stdin=""):
         queued = iter(responses)
         requests = []
+        self.reconnect_flags = []
 
         class Client:
             def __init__(inner, config, key):
@@ -51,6 +52,7 @@ class CLITests(StorageCase):
 
             def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None, *, on_summary=None, on_reasoning=None, on_thinking=None, phase_diagnostics=False):
                 requests.append(copy.deepcopy(messages))
+                self.reconnect_flags.append(inner.persistent_reconnect)
                 result = copy.deepcopy(next(queued))
                 if phase_diagnostics:
                     result['phase_diagnostic'] = {'transport': 'chat/sse'}
@@ -108,6 +110,13 @@ class CLITests(StorageCase):
                      ["--goal", "-p", "work", "--goal-tokens", "-1"]):
             with self.subTest(args=args), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 parse_options(args)
+
+    def test_noninteractive_requests_use_limited_retries(self):
+        for args, stdin in ((["-p", "one shot"], ""), ([], "piped\n/quit\n")):
+            with self.subTest(args=args):
+                code, _, _, _ = self.invoke(args, [completion()], stdin=stdin)
+                self.assertEqual(code, 0)
+                self.assertEqual(self.reconnect_flags, [False])
 
     def test_one_shot_saves_redacted_conversation_and_displays_answer(self):
         code, output, requests, _ = self.invoke(["-p", "test-secret-key test"], [completion("finished test-secret-key")])

@@ -1015,6 +1015,16 @@ class APITests(unittest.TestCase):
             result = client.complete([])
         self.assertEqual(result['choices'][0]['message']['content'], 'All done')
 
+    def test_persistent_reconnect_saturates_after_extended_outage(self):
+        client = ChatClient(Config(provider='openai', api_mode='chat', max_retries=2), 'secret-token')
+        client.persistent_reconnect = True
+        failure = APIError("offline")
+        failure.network_error = True
+        with patch.object(client, "_sleep_retry") as wait:
+            counts = client.wait_retry(failure, 0, {"generated": False}, None, 0, reconnect_attempts=2048)
+        self.assertEqual(counts, (0, 2049))
+        wait.assert_called_once_with(60.0)
+
     def test_persistent_reconnect_retries_until_network_recovers_and_honors_cancel(self):
         from miniagent.activity import Activity, footer_state
         from miniagent.security import Redactor

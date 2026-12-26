@@ -312,12 +312,16 @@ class GoalTests(StorageCase):
     def test_deadline_stops_a_wait_and_restores_cancellation_hooks(self):
         agent = self.agent()
         agent.client.cancel = Mock()
+        agent.client.config.max_retries = 2
+        agent.client.persistent_reconnect = False
         def wait(*args, **kwargs):
+            self.assertTrue(agent.client.persistent_reconnect)
             self.assertTrue(agent.client.cancel_event.wait(5))
             raise KeyboardInterrupt
         agent.client.complete = wait
         self.assertFalse(self.pursue(agent, until=int(time.time()) + 2))
         self.assertIsNone(agent.client.cancel_event)
+        self.assertFalse(agent.client.persistent_reconnect)
         self.assertIsNone(self.ui._cancel_event)
         self.assertEqual(self.session.data["goal"]["status"], "budget_limited")
         with self.assertRaisesRegex(ValueError, "截止"):

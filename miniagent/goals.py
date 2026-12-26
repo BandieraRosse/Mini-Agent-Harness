@@ -329,6 +329,7 @@ def _alarm(agent, until):
         return
     ui, client, manager = agent.ui, agent.client, agent.tools.process_manager
     saved = ui._cancel_event, getattr(client, "cancel_event", None), getattr(manager, "cancel_event", None)
+    reconnect = getattr(client, "persistent_reconnect", False)
     event = ui._cancel_event or threading.Event()
     ui._cancel_event = client.cancel_event = manager.cancel_event = event
 
@@ -343,11 +344,14 @@ def _alarm(agent, until):
     timer.daemon = True
     timer.start()
     try:
+        if getattr(client.config, "max_retries", 0) > 0:
+            client.persistent_reconnect = True
         yield
     finally:
         timer.cancel()
         timer.join()
         ui._cancel_event, client.cancel_event, manager.cancel_event = saved
+        client.persistent_reconnect = reconnect
 
 
 def pursue(agent, prompt, options, **kwargs):

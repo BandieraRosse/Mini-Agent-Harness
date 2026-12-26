@@ -208,6 +208,7 @@ class Application:
         self.args, self.workspace, self.ui = args, args.workspace, ui
         self.session = self.processes = self.key = None
         self.connected = False
+        self.interactive = False
         self.clarify_next = getattr(args, "clarify", False)
         self.pending_images = []
         self.manager = SessionManager(self)
@@ -289,7 +290,7 @@ class Application:
         ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · /search 联网 · / 查看命令")
         ui.mark_startup()
         task = args.prompt or args.task
-        interactive = not task and not args.goal and ui.tty
+        self.interactive = interactive = not task and not args.goal and ui.tty
         selected = self.initial_source() if interactive and not (args.resume or args.manager) else None
         self.initialize(interactive)
         commands.search(self, "")
@@ -551,7 +552,7 @@ class Application:
         client = DisconnectedClient(config) if self.key is None else ChatClient(config, self.key)
         client.notice = self.ui.notice
         client.record_traffic = self.session.record_traffic
-        client.persistent_reconnect = config.max_retries > 0
+        client.persistent_reconnect = self.interactive and config.max_retries > 0
         if self.ui.editor is not None:
             client.activity = self.ui.activity
         client.ask_mode = lambda: self.ui.approval == "ask"
