@@ -7,6 +7,7 @@ from collections import Counter
 
 from .history_preview import description, line_source, message_kind
 from .prompts import instruction
+from .stale_reads import deprioritize_stale_batch, stale_read_ids
 from .user_history import STATE_SCHEMA, check_user_history
 from .transport import APIError
 from .budget import request_size, estimate_tokens, history_tokens, model_observation, usage_counts
@@ -205,12 +206,14 @@ def message_detail(message, name):
     return "\n".join(filter(None, parts))
 
 
-def history_index(raw, refs, b, *, display=None, sizes=None, details=None, users=None):
-    rows = history_rows(raw, refs, b, display, sizes, details, users)
+def history_index(raw, refs, b, **options):
+    rows = history_rows(raw, refs, b, **options)
     return _fit_index(rows, b)
 
 
-def history_rows(raw, refs, b, display, sizes=None, details=None, users=None):
+def history_rows(raw, refs, b, display=None, **options):
+    sizes, details, users = options.get("sizes"), options.get("details"), options.get("users")
+    stale = options.get("stale") or ()
     rows = []
     names = {}
     for i, ranges in refs.items():
@@ -228,7 +231,8 @@ def history_rows(raw, refs, b, display, sizes=None, details=None, users=None):
         lines = len(line_source(msg)[2].splitlines())
         kind = msg["role"][0].upper() + (users.code(i) if users else "")
         if name:
-            text = f"{name} {text}"
+            tag = " [stale]" if i in stale else ""
+            text = f"{name}{tag} {text}"
         rows.append((f"{i} | {kind} | {size} | {lines} | ", text))
     return rows
 
@@ -407,15 +411,31 @@ def _call_groups(raw, refs):
     return groups
 
 
-def _recent(raw, refs, groups, recent_limit, discarded, fallback):
+@dataclass(frozen=True)
+class CompactPlan:
+    keep: dict
+    users: dict
+    fallback: bool
+    budgets: Budgets
+    stale: frozenset[int] = frozenset()
+
+
+def _recent(raw, refs, groups, recent_limit, discarded, fallback, stale=()):
     recent = {}
     used = 0
     visited = set()
     for i in reversed(refs):
         if i in visited or raw[i-1]["role"] == "user":
             continue
-        batch = {j: refs[j] for j in groups[i]}
-        visited.update(batch)
+        group = groups[i]
+        visited.update(group)
+        batch = deprioritize_stale_batch(raw, refs, group, stale)
+        if batch is None:
+            discarded.append(f"stale read group at archive ID {i}")
+            continue
+        for j, rng in batch.items():
+            if rng != refs[j]:
+                discarded.append(f"stale read trimmed at archive ID {j}")
         size = sum(history_sizes(raw, batch).values())
         if used + size > recent_limit:
             discarded.append(f"recent limit at archive ID {i} (group {size} tokens)")
@@ -427,36 +447,38 @@ def _recent(raw, refs, groups, recent_limit, discarded, fallback):
     return recent
 
 
-def rebuild(raw, refs, keep, users, fallback, b, fits, discarded):
-    protected = {i: users.get(i,r) for i,r in refs.items()
-                 if raw[i-1]["role"] == "user" and users.get(i,r) != []}
-    groups = _call_groups(raw, refs)
-
-    def cost(entries):
-        return sum(history_sizes(raw, entries).values())
-
-    recent = _recent(raw, refs, groups, b.fallback if fallback else b.recent, discarded, fallback)
+def _select_kept(raw, refs, groups, plan, base, fits, discarded):
     selected = {}
     selected_cost = 0
     exhausted = False
-    for i, r in keep.items():
-        if i in recent or i in selected:
+    for i in plan.keep:
+        if i in base or i in selected:
             continue
-        batch = {j: keep.get(j, refs[j]) for j in groups[i]}
-        candidate = selected | batch
-        size = cost(batch)
-        if size > b.keep:
+        batch = {j: plan.keep.get(j, refs[j]) for j in groups[i]}
+        size = sum(history_sizes(raw, batch).values())
+        if size > plan.budgets.keep:
             discarded.append(f"oversized keep {i}")
             continue
-        if not exhausted and selected and not fits(protected | recent | batch):
+        if not exhausted and selected and not fits(base | batch):
             discarded.append(f"oversized keep {i} at context target")
             continue
-        if exhausted or selected_cost + size > b.keep or not fits(protected | recent | candidate):
+        candidate = selected | batch
+        if exhausted or selected_cost + size > plan.budgets.keep or not fits(base | candidate):
             exhausted = bool(selected) or exhausted
             discarded.append(f"keep budget {i}")
             continue
         selected = candidate
         selected_cost += size
+    return selected
+
+
+def apply_plan(raw, refs, plan, fits, discarded):
+    b, keep, users, fallback = plan.budgets, plan.keep, plan.users, plan.fallback
+    protected = {i: users.get(i, r) for i, r in refs.items()
+                 if raw[i-1]["role"] == "user" and users.get(i, r) != []}
+    groups = _call_groups(raw, refs)
+    recent = _recent(raw, refs, groups, b.fallback if fallback else b.recent, discarded, fallback, plan.stale)
+    selected = _select_kept(raw, refs, groups, plan, protected | recent, fits, discarded)
     while recent and not fits(protected | recent | selected):
         oldest = min(recent)
         for j in groups[oldest]:
@@ -467,6 +489,11 @@ def rebuild(raw, refs, keep, users, fallback, b, fits, discarded):
     sources.update(dict.fromkeys(recent, "近期消息"))
     sources.update({i: "模型选取" if i in keep else "调用配对" for i in selected})
     return view, sources
+
+
+def rebuild(raw, refs, keep, users, fallback, b, fits, discarded):
+    plan = CompactPlan(keep, users, fallback, b, frozenset(stale_read_ids(raw, refs)))
+    return apply_plan(raw, refs, plan, fits, discarded)
 
 
 def failure_message():

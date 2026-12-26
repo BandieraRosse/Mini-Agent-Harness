@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 from unittest.mock import Mock
 
-from miniagent.budget import preview_result
+from miniagent.budget import model_observation, parse_observation, preview_result
 from miniagent.edit_recovery import EditRecovery
 from miniagent.presentation import tool_fragments
 from miniagent.security import Redactor
@@ -141,3 +141,26 @@ class PatchRecovery(StorageCase):
         self.assertEqual(preview["recovery"], result["recovery"])
         state.observe("write_file", {"ok": True})
         self.assertEqual(state.failures, 0)
+
+    def test_edit_conflict_includes_context_window_and_projects_plain_text(self):
+        lines = [f"line_{i:02d} = '{i}'" for i in range(1, 41)]
+        lines[24] = "target_value = 'actual'  # test-secret"
+        self.target.write_bytes(("\n".join(lines) + "\n").encode())
+        result = self.edit(("target_value = 'wrong'", "target_value = 'new'"))
+        self.assertEqual(result["error_code"], "EDIT_CONFLICT")
+        self.assertEqual(result["near_line"], 25)
+        self.assertIn("15: line_15 = '15'", result["context"])
+        self.assertIn("25: target_value = 'actual'  # [REDACTED]", result["context"])
+        self.assertIn("35: line_35 = '35'", result["context"])
+        self.assertNotIn("test-secret", json.dumps(result))
+        self.assertIn("context snippet", result["next_action"])
+        projected = model_observation({"role": "tool", "tool_call_id": "e1", "content": json.dumps(result)}, "edit_file")
+        meta, body = parse_observation(projected["content"])
+        self.assertNotIn("context", meta)
+        self.assertIn("25: target_value = 'actual'  # [REDACTED]", body)
+
+        dup = ["alpha", "dup_line", "beta", *[f"pad_{i}" for i in range(15)], "gamma", "dup_line", "delta"]
+        self.target.write_bytes(("\n".join(dup) + "\n").encode())
+        ambiguous = self.edit(("dup_line", "fixed"))
+        self.assertEqual(ambiguous["candidate_lines"], [2, 20])
+        self.assertIn("1: alpha\n2: dup_line\n3: beta\n...\n19: gamma\n20: dup_line\n21: delta", ambiguous["context"])

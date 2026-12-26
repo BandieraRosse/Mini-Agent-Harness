@@ -11,8 +11,8 @@ from .composer import append_followups
 from .edit_recovery import EditRecovery
 from .change_tracker import ChangeTracker
 from .sessions import now
-from .compaction import Budgets, compact_tool, CompactionError, check_view, excerpt, failure_details, failure_message
-from .compaction import guided_index, guidance, GuidanceTooLong, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, rebuild, validated
+from .compaction import apply_plan, Budgets, compact_tool, CompactionError, CompactPlan, check_view, excerpt, failure_details, failure_message
+from .compaction import guided_index, guidance, GuidanceTooLong, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, stale_read_ids, validated
 from .compaction import compact_observation, checked_memory, timed_request, repair_keep, selection_status, legacy_summary
 from .compact_display import CompactRecord
 from .user_history import UserHistory
@@ -143,16 +143,16 @@ class Agent:
         finally:
             self.session.log_compaction(report, time.monotonic() - started)
 
-    def _compact_request(self, report, started, prefix, refs, sizes, history):
-        b = self.compaction_budgets
-        session = self.session
+    def _compact_request(self, report, started, prefix, state):
+        refs, sizes, history, stale = state
+        b, session = self.compaction_budgets, self.session
         raw = session.messages
-        report.diagnostics["messages"] = len(refs)
+        report.diagnostics.update({"messages": len(refs), **({"stale_reads": len(stale)} if stale else {})})
         overview = history.describe(report.diagnostics)
         self.ui.compaction(report, stats=history_stats(raw, sizes), review=history.review, states=history.states.copy())
         rows, details = [], {} if self.ui.editor is not None else None
         extra = guidance(report.instructions)
-        index = guided_index(b, extra, raw, refs, display=rows, sizes=sizes, details=details, users=history)
+        index = guided_index(b, extra, raw, refs, display=rows, sizes=sizes, details=details, users=history, stale=stale)
         request = [*prefix, {"role": "user", "content": compact_prompt(b) + extra + overview + index}]
         self.ui.compaction(report, index=session.redact.value(rows), index_tokens=estimate_tokens(index),
                            details={i: session.redact(text) for i, text in (details or {}).items()})
@@ -187,19 +187,15 @@ class Agent:
         return summary
 
     def _compact_tokens(self, report, started, prefix):
-        b = self.compaction_budgets
-        session = self.session
-        raw = session.messages
-        refs = session.active_refs()
+        b, session = self.compaction_budgets, self.session
+        raw, refs = session.messages, session.active_refs()
         sizes = history_sizes(raw, refs)
+        stale = frozenset(stale_read_ids(raw, refs, getattr(self.tools, "workspace", None)))
         history = UserHistory(session, sizes, b)
         summary = session.data["summary"]
-        discarded = []
-        users, keep = {}, {}
-        failure = None
-        response = {}
+        discarded, users, keep, failure, response = [], {}, {}, None, {}
         try:
-            response, index = self._compact_request(report, started, prefix, refs, sizes, history)
+            response, index = self._compact_request(report, started, prefix, (refs, sizes, history, stale))
             memory, user_items, keep_items, states = parse_strategy(response, report.diagnostics)
             keep = validated(keep_items, raw, refs, False, (), discarded, report.diagnostics)
             memory = checked_memory(self.client, session, self.ui, report, memory, b)
@@ -232,8 +228,8 @@ class Agent:
                 messages.insert(0, session.memory_message(summary))
             return self._request_size(self.request_messages(messages, fit=False))
 
-        view, sources = rebuild(raw, refs, keep, users, failed, b,
-                                lambda v: size(v) <= min(b.target, self.input_budget), discarded)
+        view, sources = apply_plan(raw, refs, CompactPlan(keep, users, failed, b, stale),
+                                   lambda v: size(v) <= min(b.target, self.input_budget), discarded)
         status = selection_status(report.diagnostics, keep, view, failed)
         after = size(view)
         if after > min(b.emergency, self.input_budget):

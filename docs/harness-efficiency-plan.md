@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
-**状态：P0、P1（含 RAG 隔离默认禁用）、P2、P3 与 P4 已全部实施。** 本文档记录面向日常通用编码场景的 Harness 工具效率改进路线，目标是在不削弱 MiniAgent 原子写入、跨平台检索、安全边界与审批机制的前提下，降低无效工具调用、减少上下文膨胀、稳定 Prompt Cache 命中并消除编辑摩擦。
+**状态：P0、P1（含 RAG 隔离默认禁用）、P2、P3、P4 与 P5 已全部实施。** 本文档记录面向日常通用编码场景的 Harness 工具效率改进路线，目标是在不削弱 MiniAgent 原子写入、跨平台检索、安全边界与审批机制的前提下，降低无效工具调用、减少上下文膨胀、稳定 Prompt Cache 命中并消除编辑摩擦。
 
 ## 问题依据（剥离实验干扰后的实测差距）
 
@@ -70,6 +70,21 @@
 13. **微命令合并引导、只读并发放宽与 `/usage` 效率诊断（已完成）**
     - 位置：`miniagent/prompts/instructions.md`、`miniagent/tools/registry.py`、`miniagent/tools/dispatch.py`、`miniagent/usage.py`
     - 落地：提示词引导合并关联只读 Shell 检查为复合命令、`read_file` 已知区段优先使用 `offset` + 较小 `limit`；只读并发线程池上限从 `4` 放宽至 `min(8, len(batch))`；`/usage` 新增缓存命中率、中途缓存骤降次数（`cache_drops`）及连续单条 `run_command` 往返统计（`max_cmd_streak` / `micro_cmd_turns`），便于持续定位模型/Harness 侧效率瓶颈。
+
+### P5：编辑失配上下文、命令观察清洗、Schema 瘦身与压缩过期快照降权（已落地）
+
+14. **`edit_file` 失配附带局部源码窗口（已完成）**
+    - 位置：`miniagent/tools/edits.py`、`miniagent/budget.py`
+    - 落地：单处/多处 `not_found`（附 `near_line` 前后合并行号窗口）与 `ambiguous`（附候选行 ±1 上下文块）直接返回经先脱敏再限长的 `context` 字段，并在 `model_observation()` 投影为 `<紧凑元数据 JSON>\n<原文窗口>`，避免为修一处失配额外发起一轮 `read_file`。
+15. **命令输出投影清洗与失败增量轮询首尾保底（已完成）**
+    - 位置：`miniagent/budget.py`、`miniagent/processes.py`
+    - 落地：`_project_command()` 在模型投影层剥离 ANSI/OSC 转义码、折叠 `\r` 覆盖型进度行并压缩连续空行（归档原文与字节偏移不变）；增量 `poll_command` 观察到失败结束且未读输出超限时同步返回首尾预览（head 25% + tail 75%），一次给出首因与尾部汇总。
+16. **固定前缀 Schema 精简与 `run_command` 隐藏 `yield_time_ms`（已完成）**
+    - 位置：`miniagent/tools/registry.py`、`miniagent/prompts/instructions.md`、`docs/tools.md`
+    - 落地：保持单会话工具 Schema 全程静态以保护 KV Cache，同时精简核心工具（尤其是 `run_command`/`poll_command`/`search_text`/`read_file`）的冗余参数描述；并在 `run_command` 暴露 `background` 布尔参数、隐藏 `yield_time_ms`（`self._specs` 与执行层仍保留兼容，同 `poll_command` 隐藏 `wait_ms` 的策略），避免 GPT-5.6/Codex 类模型因同名参数先验对普通命令传 `yield_time_ms=1000` 触发提前返回与纯 `poll_command` 空转轮次。
+17. **压缩阶段过期 `read_file` 快照联合识别与降权（已完成）**
+    - 位置：`miniagent/tools/files.py`、`miniagent/stale_reads.py`、`miniagent/compaction.py`、`miniagent/core.py`、`miniagent/prompts/compact.md`
+    - 落地：`read_file` 在归档结果记录 `mtime_ns`（`model_observation()` 剥离，不发给模型）；压缩时 `stale_read_ids()` 联合历史写入/覆盖式重读与磁盘文件当前 `mtime_ns` 判定过期快照，在索引标注 `[stale]` 并在 `apply_plan()` 自动 `recent` 阶段跳过纯过期读档组、裁剪混合组中的过期读档至单行存根（显式 `keep` 与 `check_view` 调用配对仍完全保留）。
 
 ## 保留的 MiniAgent 优势（改版红线）
 

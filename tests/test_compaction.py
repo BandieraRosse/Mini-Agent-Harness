@@ -906,3 +906,90 @@ class CompressionTests(StorageCase):
         self.raw.append({"role": "assistant", "content": "line one\nline two"})
         items = [{"id": 1, "ranges": [[2, 2], [1, 1]]}]
         self.assertEqual(validated(items, self.raw, {1: None}, False, 1000, []), {1: None})
+
+    def test_stale_reads_joint_history_and_disk_mtime_deprioritization(self):
+        from dataclasses import replace
+        import os
+        from miniagent.budget import model_observation, parse_observation
+        from miniagent.compaction import CompactPlan, apply_plan, check_view
+        from miniagent.stale_reads import stale_read_ids
+        from miniagent.tools import ToolRegistry
+
+        workspace = self.session.workspace
+        edited = workspace / "edited.py"
+        external = workspace / "external.py"
+        paged = workspace / "paged.py"
+        edited.write_text("\n".join(f"e{i} = {i}" for i in range(1, 25)) + "\n", encoding="utf-8")
+        external.write_text("\n".join(f"x{i} = {i}" for i in range(1, 25)) + "\n", encoding="utf-8")
+        paged.write_text("\n".join(f"p{i} = {i}" for i in range(1, 15)) + "\n", encoding="utf-8")
+        tools = ToolRegistry(workspace, None, lambda *_: True, lambda s: s)
+
+        r_edited = tools.execute("read_file", {"path": "edited.py"})
+        r_external = tools.execute("read_file", {"path": "external.py"})
+        r_page1 = tools.execute("read_file", {"path": "paged.py", "offset": 1, "limit": 5})
+        r_page2 = tools.execute("read_file", {"path": "paged.py", "offset": 6, "limit": 5})
+        r_page3 = tools.execute("read_file", {"path": "paged.py", "offset": 11, "limit": 5})
+        r_page1_again = tools.execute("read_file", {"path": "paged.py", "offset": 1, "limit": 6})
+        self.assertIsInstance(r_edited["mtime_ns"], int)
+        # mtime_ns stays archive-only and is stripped from model observations.
+        proj_meta, _ = parse_observation(model_observation(
+            {"role": "tool", "tool_call_id": "r1", "content": json.dumps(r_edited)}, "read_file")["content"])
+        self.assertNotIn("mtime_ns", proj_meta)
+
+        edit_res = tools.execute("edit_file", {"path": "edited.py", "edits": [{"old_text": "e1 = 1", "new_text": "e1 = 99"}]})
+        self.assertTrue(edit_res["ok"])
+        # Simulate external edit (mtime changed on disk without any edit_file in history).
+        external.write_text("externally modified\n", encoding="utf-8")
+        bumped = r_external["mtime_ns"] + 2_000_000_000
+        os.utime(external, ns=(bumped, bumped))
+
+        def call_msg(cid, name, args):
+            return {"role": "assistant", "content": None,
+                    "tool_calls": [{"id": cid, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
+
+        def tool_msg(cid, payload):
+            return {"role": "tool", "tool_call_id": cid, "content": json.dumps(payload)}
+
+        raw = [
+            {"role": "user", "content": "fix files"},
+            {"role": "assistant", "content": "important fresh analysis"},
+            call_msg("r_ed", "read_file", {"path": "edited.py"}), tool_msg("r_ed", r_edited),
+            call_msg("r_ex", "read_file", {"path": "external.py"}), tool_msg("r_ex", r_external),
+            call_msg("r_p1", "read_file", {"path": "paged.py", "offset": 1, "limit": 5}), tool_msg("r_p1", r_page1),
+            call_msg("r_p2", "read_file", {"path": "paged.py", "offset": 6, "limit": 5}), tool_msg("r_p2", r_page2),
+            call_msg("r_p1b", "read_file", {"path": "paged.py", "offset": 1, "limit": 6}), tool_msg("r_p1b", r_page1_again),
+            call_msg("ed", "edit_file", {"path": "edited.py"}), tool_msg("ed", edit_res),
+            # Mixed group: one stale read + one fresh read in parallel.
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "mix_s", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"external.py"}'}},
+                {"id": "mix_f", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"paged.py","offset":11,"limit":5}'}},
+            ]},
+            tool_msg("mix_s", r_external),
+            tool_msg("mix_f", r_page3),
+        ]
+        refs = {i: None for i in range(1, len(raw) + 1)}
+        stale = stale_read_ids(raw, refs, workspace)
+        # IDs: 4=r_ed (edited), 6=r_ex (disk mtime), 8=r_p1 (superseded by r_p1b), 16=mix_s (disk mtime)
+        # Fresh: 10=r_p2 (disjoint range), 12=r_p1b (latest), 17=mix_f (fresh)
+        self.assertEqual(stale, {4, 6, 8, 16})
+
+        index = history_index(raw, refs, self.agent.compaction_budgets, stale=stale)
+        self.assertIn("4 | T |", index)
+        self.assertIn("read_file [stale]", index)
+
+        dropped = []
+        budgets = replace(self.agent.compaction_budgets, recent=1200)
+        view, _ = apply_plan(raw, refs, CompactPlan({}, {}, False, budgets, frozenset(stale)), lambda _: True, dropped)
+        # Pure stale read groups (3-4, 5-6, 7-8) are skipped from automatic recent; fresh analysis (2) is retained.
+        self.assertNotIn(4, view)
+        self.assertNotIn(6, view)
+        self.assertNotIn(8, view)
+        self.assertIn(2, view)
+        # Mixed group keeps pairing valid and trims stale read (16) to a 1-line stub.
+        self.assertEqual(view[16], [[1, 1]])
+        self.assertIsNone(view[17])
+        check_view(raw, list(view.items()), len(raw))
+        # Explicit model keep still overrides automatic de-prioritization when requested.
+        kept_view, _ = apply_plan(raw, refs, CompactPlan({4: None}, {}, False, budgets, frozenset(stale)), lambda _: True, [])
+        self.assertIn(4, kept_view)
+        check_view(raw, list(kept_view.items()), len(raw))

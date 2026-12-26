@@ -113,7 +113,7 @@
 }
 ```
 
-`edit_file` 对每项 `edits[i]` 在**原始文件内容**上按顺序采用三级安全匹配：精确字面匹配 → LF/CRLF 统一匹配 → 整行尾空白（空格/制表符）归一化匹配。每项必须唯一匹配，且所有命中区间互不重叠、互不嵌套。任意一项未找到、歧义或重叠时整次调用中止（`files_modified: false`，文件零修改），返回 `EDIT_CONFLICT` 以及失败的 `edit_index`、候选行号或附近原文与预期文本对比。空文件无文本可替换，需改用 `write_file`。
+`edit_file` 对每项 `edits[i]` 在**原始文件内容**上按顺序采用三级安全匹配：精确字面匹配 → LF/CRLF 统一匹配 → 整行尾空白（空格/制表符）归一化匹配。每项必须唯一匹配，且所有命中区间互不重叠、互不嵌套。任意一项未找到、歧义或重叠时整次调用中止（`files_modified: false`，文件零修改），返回 `EDIT_CONFLICT` 以及失败的 `edit_index`、候选行号、附近带行号原文窗口（`context`，先脱敏后限长）与预期文本对比。空文件无文本可替换，需改用 `write_file`。
 
 修改前会展示 unified diff 并调用权限回调。在确认模式下等待批准，在信任模式下仍展示修改。使用相同工作目录的 MiniAgent 在批准后取得工作目录写锁，在锁内复查目标原始内容是否被并发修改，若发生变化则返回 `EDIT_CONFLICT` 且不写入；新建文件等待审批期间若同名文件已被创建同样返回 `EDIT_CONFLICT`。等待工作目录写锁期间可用 Ctrl+C 取消。
 
@@ -133,7 +133,7 @@ Linux 交互终端中，用户先输入 `/sudo` 后，`run_command` 可显式指
 
 | 工具及参数 | 行为 |
 | --- | --- |
-| `run_command(command, cwd=".", timeout?, yield_time_ms?, max_output_bytes?, purpose="task", output_mode?)` | 普通任务默认等到退出。能并行做其他工作时可指定 `yield_time_ms`，未完成时返回 `job_id`。`service` 默认立即返回，`launch` 和旧参数 `background=true` 总是立即返回。`timeout` 限制进程总运行时间，普通任务默认 600 秒，`service` 和 `launch` 默认 86,400 秒。显式值须大于 0 且不超过 86,400 秒。 |
+| `run_command(command, cwd=".", timeout?, background?, max_output_bytes?, purpose="task", output_mode?)` | 普通任务默认等到退出。有独立并行工作时可设 `background=true` 立即返回 `job_id`。`service` 和 `launch` 默认立即返回。`timeout` 限制进程总运行时间，普通任务默认 600 秒，`service` 和 `launch` 默认 86,400 秒。显式值须大于 0 且不超过 86,400 秒。 |
 | `poll_command(job_id, wait?, offset?, max_output_bytes?, output_mode?)` | 只传 `job_id` 时默认 `completion` 并返回增量日志。显式传 `offset` 或 `output_mode` 时默认 `immediate`，不推进增量游标。 |
 | `cancel_command(job_id)` | 取消进程及其子进程。任务状态返回 `cancelled`，未完成的命令为 `ok: false`。 |
 
@@ -141,7 +141,7 @@ Linux 交互终端中，用户先输入 `/sudo` 后，`run_command` 可显式指
 
 Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profile 并设置 UTF-8）；两者均不可用时才回退 cmd。POSIX 从 PATH 查找 `sh`，找不到时回退 `/bin/sh`，不依赖登录 Shell；这也允许使用 Termux 自己的解释器。实际可执行文件路径会传入模型的运行环境上下文。
 
-通常只需传 `command`。有独立工作时才传 `yield_time_ms`（0–60,000 的整数毫秒，0 表示立即让出；工具入口将超长窗口截到 60,000）。负数、布尔值和非法进程时限会报错。轮询用 `wait` 选择行为：
+通常只需传 `command`。仅当有独立并行工作需要同时推进时才传 `background=true`（立即返回 `job_id`）。旧调用仍兼容 `yield_time_ms`（0–60,000 整数毫秒，超长截到 60,000，不再向模型暴露以避免 Codex 系模型习惯性传 `1000` 引发额外轮询）。负数、布尔值和非法进程时限会报错。轮询用 `wait` 选择行为：
 
 - `completion`：普通任务等到退出或原进程超时，服务和仅启动任务最多等 5 秒。
 - `output`：最多等 30 秒，进程退出时提前返回。增量或分页读取时，指定位置已有未读内容就立即返回；配合 `tail` 等快照视图时等待调用之后的新输出。交互式短等待仍受本轮剩余预算限制。

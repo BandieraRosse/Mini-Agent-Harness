@@ -539,6 +539,23 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertFalse(self.manager.poll(job["job_id"], -1)["ok"])
         self.assertFalse(self.manager.poll(job["job_id"], 100000)["ok"])
 
+    def test_incremental_poll_on_failed_command_returns_head_and_tail(self):
+        source = ("from pathlib import Path;import sys,time;print('FIRST_ERROR',flush=True);"
+                  "\nwhile not Path('go').exists(): time.sleep(.01)"
+                  "\nprint('UNREAD_HEAD');print('z'*30000);print('FINAL_SUMMARY');sys.exit(2)")
+        started = self.manager.run(python_command(source), yield_time_ms=0)
+        job_id = started["job_id"]
+        self.wait_for(job_id, lambda r: "FIRST_ERROR" in r["output"], output_mode="tail")
+        live = self.manager.poll(job_id, wait_ms=0)
+        self.assertIn("FIRST_ERROR", live["output"])
+        (self.workspace / "go").touch()
+        final = self.manager.poll(job_id)
+        self.assertTrue(final["complete"])
+        self.assertFalse(final["ok"])
+        self.assertEqual(final["exit_code"], 2)
+        self.assertIn("UNREAD_HEAD", final["output"])
+        self.assertIn("FINAL_SUMMARY", final["output_tail"])
+
 
 if __name__ == "__main__":
     unittest.main()

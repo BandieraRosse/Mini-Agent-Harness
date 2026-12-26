@@ -130,7 +130,7 @@ class FileTools:
             raise ToolError("The compact log is read-only.", "PATH_DENIED")
         return target
 
-    def _read(self, path: Path) -> tuple[bytes, str]:
+    def _read_with_stat(self, path: Path) -> tuple[bytes, str, int]:
         try:
             info = path.stat()
         except (FileNotFoundError, NotADirectoryError) as exc:
@@ -143,11 +143,15 @@ class FileTools:
             data = handle.read(MAX_FILE_BYTES + 1)
         if len(data) > MAX_FILE_BYTES:
             raise ToolError(f"File exceeds {MAX_FILE_BYTES} bytes; use a bounded shell read.", "UNSUPPORTED_FILE")
-        return data, _text(data)
+        return data, _text(data), info.st_mtime_ns
+
+    def _read(self, path: Path) -> tuple[bytes, str]:
+        data, text, _ = self._read_with_stat(path)
+        return data, text
 
     def _read_file(self, path: str, offset: int = 1, limit: int = READ_FILE_DEFAULT_LIMIT, column: int = 0) -> dict:
         target = self._path(path, read_only=True)
-        _, content = self._read(target)
+        _, content, mtime_ns = self._read_with_stat(target)
         # Redact before paging so a key split across two pages cannot be reconstructed.
         content = self.redact(content)
         lines = content.splitlines(keepends=True)
@@ -176,7 +180,8 @@ class FileTools:
             next_column = 0
         return {"ok": True, "path": self._relative(target),
                 "content": "\n".join(output), "total_lines": len(lines), "offset": offset,
-                "next_offset": index + 1, "next_column": next_column, "truncated": index < len(lines)}
+                "next_offset": index + 1, "next_column": next_column, "truncated": index < len(lines),
+                "mtime_ns": mtime_ns}
 
     def _list_symbols(self, path: str, offset: int = 0, limit: int = 100) -> dict:
         target = self._path(path, read_only=True)

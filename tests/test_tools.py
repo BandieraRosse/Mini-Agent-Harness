@@ -672,7 +672,9 @@ class ToolTests(StorageCase):
             self.assertEqual(self.call("run_command", command="echo", purpose=purpose, timeout=2)["timeout"], 2)
         self.assertEqual(self.call("run_command", command="echo", yield_time_ms=90000)["yield_time_ms"], 60000)
         schema = next(s['function'] for s in self.registry.schemas if s['function']['name'] == 'run_command')
-        self.assertNotIn('background', schema['parameters']['properties'])
+        run_props = schema['parameters']['properties']
+        self.assertIn('background', run_props)
+        self.assertNotIn('yield_time_ms', run_props)
         self.assertTrue(self.call('run_command', command='echo hello', background=True)['background'])
         self.assertEqual(self.call("run_command", command="echo hello", timeout=120)["timeout"], 120)
         self.assertEqual(self.call("run_command", command="echo hello", yield_time_ms=60000)["yield_time_ms"], 60000)

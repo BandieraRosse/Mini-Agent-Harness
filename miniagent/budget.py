@@ -5,6 +5,8 @@ import json
 import re
 
 _HAN = re.compile(r"[\u4e00-\u9fff]+")
+_ANSI_ESCAPE = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])")
+_EXCESS_BLANKS = re.compile(r"(?:\r?\n){3,}")
 
 CONTEXT_TOKENS = 256_000
 READ_DEDUP_MIN_CHARS = 200
@@ -93,14 +95,33 @@ def _format_text_observation(meta, primary=None, tail=None):
     return header + "\n" + body
 
 
+def _clean_command_output(text):
+    if not isinstance(text, str) or not text:
+        return text
+    cleaned = _ANSI_ESCAPE.sub("", text)
+    if "\r" in cleaned:
+        parts = cleaned.split("\n")
+        last = len(parts) - 1
+        for i, line in enumerate(parts):
+            cr = "\r" if i < last and line.endswith("\r") else ""
+            body = line[:-1] if cr else line
+            if "\r" in body:
+                segments = [seg for seg in body.split("\r") if seg]
+                body = segments[-1] if segments else ""
+            parts[i] = body + cr
+        cleaned = "\n".join(parts)
+    return _EXCESS_BLANKS.sub("\n\n", cleaned)
+
+
 def _project_command(result):
     projected = _command_observation(result)
     if "complete" not in projected:
         return json.dumps(projected, ensure_ascii=False, separators=(",", ":"))
-    output = projected.get("output")
-    tail = projected.get("output_tail")
+    output = _clean_command_output(projected.get("output"))
+    tail = _clean_command_output(projected.get("output_tail"))
     if not ((isinstance(output, str) and output) or (isinstance(tail, str) and tail)):
-        return json.dumps(projected, ensure_ascii=False, separators=(",", ":"))
+        meta = {k: v for k, v in projected.items() if k not in ("output", "output_tail")}
+        return json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
     meta = {k: v for k, v in projected.items() if k not in ("output", "output_tail")}
     return _format_text_observation(meta, output, tail)
 
@@ -175,6 +196,7 @@ def _project_discovery(result, name):
             return None
     if name == "read_file":
         result.pop("offset", None)
+        result.pop("mtime_ns", None)
         if not result.get("next_column"):
             result.pop("next_column", None)
     if not result.get("truncated"):
@@ -206,6 +228,9 @@ def model_observation(message, name):
     if name in COMMAND_TOOLS:
         return {**message, "content": _project_command(result)}
     if result.get("ok") is not True:
+        if name in ALL_EDIT_TOOLS and isinstance(result.get("context"), str) and result["context"]:
+            context = result.pop("context")
+            return {**message, "content": _format_text_observation(result, context)}
         return message
     if name in ALL_EDIT_TOOLS:
         result.pop("diff", None)

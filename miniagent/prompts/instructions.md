@@ -71,7 +71,7 @@ rewrites, not to bypass edit errors.
 
 ## Background tasks
 
-Match the OS and shell. Use default waits unless independent work can proceed;
+Match the OS and shell. Run tasks synchronously by default; set background=true only when independent work can proceed;
 set timeout for long commands. Poll required jobs and inspect retained logs
 instead of rerunning, and observe every required job's terminal status, ok and
 exit code before finishing. Reserve service for servers and launch for

@@ -8,6 +8,12 @@ from ..tool_errors import ToolError, tool_failure
 
 MAX_DIAGNOSTICS = 5
 MAX_EDITS = 64
+CONTEXT_RADIUS = 10
+MULTI_CONTEXT_RADIUS = 4
+CANDIDATE_RADIUS = 1
+MAX_CONTEXT_LINE_CHARS = 240
+MAX_CONTEXT_CHARS = 2000
+MAX_MULTI_CONTEXT_CHARS = 2400
 PUNCT = str.maketrans("“”‘’—–−\u00a0", "\"\"''--- ")
 
 
@@ -177,6 +183,60 @@ def _nearest(rows: list[_Line], old_text: str, redact) -> dict:
     return {"expected": redact(probe[0])[:160]} if nearest is None else _first_diff(rows, probe, nearest, redact)
 
 
+def _merge_intervals(intervals: list[tuple[int, int]], total: int) -> list[tuple[int, int]]:
+    clamped = sorted((max(1, start), min(total, end)) for start, end in intervals if start <= total and end >= 1)
+    merged: list[tuple[int, int]] = []
+    for start, end in clamped:
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _render_intervals(rows: list[_Line], intervals: list[tuple[int, int]], redact, max_chars: int) -> str:
+    merged = _merge_intervals(intervals, len(rows))
+    if not merged:
+        return ""
+    parts: list[str] = []
+    used = 0
+    for block_index, (start, end) in enumerate(merged):
+        if block_index > 0:
+            if used + 4 > max_chars:
+                break
+            parts.append("...")
+            used += 4
+        for line_no in range(start, end + 1):
+            body = redact(rows[line_no - 1].body)
+            if len(body) > MAX_CONTEXT_LINE_CHARS:
+                body = body[:MAX_CONTEXT_LINE_CHARS] + "…"
+            rendered = f"{line_no}: {body}"
+            cost = len(rendered) + (1 if parts else 0)
+            if used + cost > max_chars:
+                if parts and parts[-1] != "...":
+                    parts.append("...")
+                return "\n".join(parts)
+            parts.append(rendered)
+            used += cost
+    return "\n".join(parts)
+
+
+def _failure_context(rows: list[_Line], failures: list[dict], redact) -> str:
+    if not rows:
+        return ""
+    single = len(failures) == 1
+    radius = CONTEXT_RADIUS if single else MULTI_CONTEXT_RADIUS
+    intervals: list[tuple[int, int]] = []
+    for item in failures[:MAX_DIAGNOSTICS]:
+        if item.get("reason") == "ambiguous":
+            for line_no in item.get("candidate_lines", ())[:5]:
+                intervals.append((line_no - CANDIDATE_RADIUS, line_no + CANDIDATE_RADIUS))
+        elif "near_line" in item:
+            line_no = min(item["near_line"], len(rows))
+            intervals.append((line_no - radius, line_no + radius))
+    return _render_intervals(rows, intervals, redact, MAX_CONTEXT_CHARS if single else MAX_MULTI_CONTEXT_CHARS)
+
+
 def _adapt_replacement(matched: str, new_text: str, file_nl: str) -> str:
     target_nl = "\r\n" if "\r\n" in matched else ("\n" if "\n" in matched else file_nl)
     return new_text.replace("\r\n", "\n").replace("\n", target_nl)
@@ -218,7 +278,8 @@ def apply_edits(content: str, rel_path: str, edits: list[tuple[str, str]], redac
 
     if failures:
         first = failures[0]
-        detail = _format_failure(rel_path, first, len(failures))
+        context = _failure_context(rows, failures, redact)
+        detail = _format_failure(rel_path, first, len(failures), bool(context))
         extra = {
             "path": rel_path,
             "edit_index": first["edit_index"],
@@ -230,6 +291,9 @@ def apply_edits(content: str, rel_path: str, edits: list[tuple[str, str]], redac
                 extra[key] = first[key]
         if len(failures) > 1:
             extra["failed_edits"] = failures[:MAX_DIAGNOSTICS]
+        if context:
+            extra["context"] = context
+            extra["next_action"] = "Use the returned context snippet to adjust old_text and retry edit_file, or read_file if more context is needed."
         return None, tool_failure("EDIT_CONFLICT", detail, **extra)
 
     located.sort(key=lambda item: (item[0], item[1]))
@@ -247,7 +311,7 @@ def apply_edits(content: str, rel_path: str, edits: list[tuple[str, str]], redac
     return "".join(parts), None
 
 
-def _format_failure(rel_path: str, first: dict, count: int) -> str:
+def _format_failure(rel_path: str, first: dict, count: int, has_context: bool = False) -> str:
     idx = first["edit_index"]
     reason = first["reason"]
     if reason == "ambiguous":
@@ -255,7 +319,8 @@ def _format_failure(rel_path: str, first: dict, count: int) -> str:
         base = f"{rel_path}: edits[{idx}].old_text matched multiple locations (lines {lines}); include more context."
     else:
         near = f" near line {first['near_line']}" if "near_line" in first else ""
-        base = f"{rel_path}: edits[{idx}].old_text not found{near}; reread the file before retrying."
+        hint = "use context below or reread before retrying." if has_context else "reread the file before retrying."
+        base = f"{rel_path}: edits[{idx}].old_text not found{near}; {hint}"
     if count > 1:
         base += f" ({count} edits failed; no changes were written.)"
     return base

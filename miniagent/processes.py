@@ -43,6 +43,24 @@ def _default_wait(incremental: bool, wait_ms: int | None) -> str:
     return "immediate" if wait_ms is None else "output"
 
 
+def _page_budget(output_mode: str, max_output_bytes: int, *, tail_preview: bool, incremental: bool, ok: bool) -> int:
+    if not tail_preview:
+        return max_output_bytes
+    return max_output_bytes // (4 if not ok and (output_mode == "head_tail" or incremental) else 2)
+
+
+def _needs_tail_preview(job: _Job, output_mode: str, offset: int, max_output_bytes: int,
+                        *, incremental: bool, complete: bool, ok: bool) -> bool:
+    remaining = job.total_bytes - offset
+    if output_mode == "head_tail":
+        return remaining > max_output_bytes
+    if output_mode != "page":
+        return False
+    if incremental:
+        return complete and not ok and remaining > max_output_bytes
+    return bool(job.dropped_bytes and offset < len(job.output))
+
+
 def shell_description() -> str:
     """Return the executable used for command tools, not the parent terminal."""
     if os.name == "nt":
@@ -443,7 +461,7 @@ class ProcessManager:
                 output_mode = "head_tail" if complete else "tail"
             head_end, tail_start = len(job.output), size - len(job.tail)
             requested_offset = offset
-            tail_preview = output_mode == "head_tail" and size > max_output_bytes
+            tail_preview = False
             if output_mode == "tail":
                 latest = job.tail if job.dropped_bytes else job.output
                 text = bytes(latest[-max_output_bytes:]).decode("utf-8", errors="ignore")
@@ -455,11 +473,11 @@ class ProcessManager:
                 local = offset - start
                 if local < len(segment) and segment[local] & 0xC0 == 0x80:
                     return self._error("offset splits a UTF-8 character; use next_offset from a previous result.", "INVALID_OFFSET", job_id=job.job_id)
-                tail_preview |= (output_mode == "page" and not incremental
-                                 and bool(job.dropped_bytes and offset < head_end))
-                page_budget = max_output_bytes
-                if tail_preview:
-                    page_budget //= 4 if output_mode == "head_tail" and not ok else 2
+                tail_preview = _needs_tail_preview(
+                    job, output_mode, offset, max_output_bytes,
+                    incremental=incremental, complete=complete, ok=ok)
+                page_budget = _page_budget(output_mode, max_output_bytes,
+                                           tail_preview=tail_preview, incremental=incremental, ok=ok)
                 text = bytes(segment[local:local + page_budget]).decode("utf-8", errors="ignore")
             end = offset + len(text.encode("utf-8"))
             elapsed = (job.ended if job.ended is not None else time.monotonic()) - job.started

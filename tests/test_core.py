@@ -625,6 +625,17 @@ class AgentTests(StorageCase):
             self.assertEqual(last_msg["role"], "user")
             self.assertIn("/sudo active", last_msg["content"])
 
+    def test_command_projection_strips_ansi_and_collapses_progress_and_blanks(self):
+        raw_out = "\x1b[31mFAIL\x1b[0m \x1b]8;;https://example.com\x07link\x1b]8;;\x07\n10%\r50%\r100%\r\n\r\n\r\n\r\ndone\n"
+        cmd_raw = {"ok": False, "complete": True, "exit_code": 1, "error_code": "COMMAND_FAILED", "output": raw_out}
+        projected = model_observation({"role": "tool", "tool_call_id": "c2", "content": json.dumps(cmd_raw)}, "run_command")
+        meta, body = parse_observation(projected["content"])
+        self.assertEqual(meta, {"ok": False, "complete": True, "exit_code": 1, "error_code": "COMMAND_FAILED"})
+        self.assertEqual(body, "FAIL link\n100%\n\ndone\n")
+        ansi_only = {"ok": True, "complete": True, "exit_code": 0, "output": "\x1b[32m\x1b[0m"}
+        empty_proj = model_observation({"role": "tool", "tool_call_id": "c3", "content": json.dumps(ansi_only)}, "run_command")
+        self.assertEqual(json.loads(empty_proj["content"]), {"ok": True, "complete": True, "exit_code": 0})
+
 
 if __name__ == "__main__":
     unittest.main()
