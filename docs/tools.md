@@ -57,7 +57,7 @@
 
 | 工具及参数 | 行为与继续读取方式 |
 | --- | --- |
-| `read_skill(name, path="SKILL.md", offset=0)` | 只读工具，按当前任务目录检查名称，返回正文或 `references/`、`scripts/`、`assets/`、`templates/` 内 UTF-8 文本。`Available Skills` 元数据目录按压缩窗口冻结（中途 `/skills` 刷新不影响当前前缀缓存），显式点名的 `$skill` 元数据持久附着在对应用户消息上不抽走。单份最多 64 KB，每页 8000 字符，按 `truncated` 和 `next_offset` 续读。不跟随符号链接。 |
+| `read_skill(name, path="SKILL.md", offset=0)` | 按当前任务的可用范围读取正文或 `references/`、`scripts/`、`assets/`、`templates/` 内 UTF-8 文本。单份最多 64,000 字节，每页 8000 字符，按 `truncated` 和 `next_offset` 续读。正文首页另附 `resources`，只列相对路径，最多 32 条、合计 2048 字符，扫描预算 256 项。超限或扫描不完整时 `resources_truncated` 为真，不影响按已知路径读取。跳过隐藏项、受保护路径和符号链接。 |
 | `list_directory(path=".", offset=0, limit=100)` | 列出目录，目录优先。`entries` 含 `path`、`type`；用 `next_offset` 翻页。 |
 | `find_files(pattern="*", path=".", offset=0, limit=100)` | 对工作区内（或外部搜索根目录内）相对路径做 glob 匹配，无斜杠的模式匹配文件名。`**` 可匹配零级或多级目录，`*?[]` 不跨目录；返回 `files`（工作区外返回实际路径），用 `next_offset` 翻页。 |
 | `search_text(query 或 queries, regex=false, path=".", case_sensitive=true, offset=0, limit=50, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录（含工作区外绝对路径、`~/` 与 `..`）。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次；截断时附带 `top_files` 命中分布摘要。 |

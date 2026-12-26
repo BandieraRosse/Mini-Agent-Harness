@@ -3,6 +3,14 @@
 import re
 
 
+def protected_path(parts: tuple[str, ...]) -> bool:
+    return any(part.lower() in {".git", ".deepseek_api_key", ".openai_api_key", ".api_key", ".env", "chatgpt-auth.dat", "chatgpt-auth.lock"}
+               or part.lower().endswith(".key")
+               or part.lower().startswith("chatgpt-auth-")
+               or (part.lower().startswith(".env.") and not part.lower().endswith(".example"))
+               for part in parts)
+
+
 class Redactor:
     def __init__(self, *secrets):
         self.secrets = ()

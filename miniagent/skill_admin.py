@@ -18,6 +18,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from miniagent.skills import BUILTINS, NAME, metadata, instructions
+from miniagent.skill_resources import unavailable_links
 
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_SKILL = 16 * 1024 * 1024
@@ -42,10 +43,13 @@ def _name(name):
     return name
 
 
-def validate(directory):
+def validate(directory, *, warn=False):
     _name(directory.name)
     metadata(directory)
-    instructions(directory)
+    body = instructions(directory)
+    if warn:
+        for path in unavailable_links(directory, body):
+            print("Warning: unavailable Skill resource", json.dumps(path, ensure_ascii=False), file=sys.stderr)
 
 
 def _parts(path):
@@ -177,7 +181,7 @@ def _write(args):
         else:
             _copy(files(), directory)
             (directory / RECEIPT).write_text(origin, encoding="utf-8")
-        validate(directory)
+        validate(directory, warn=True)
         backup = None
         if args.update:
             backup = Path(tempfile.mkdtemp(dir=root, prefix=".backup-")) / name
@@ -213,7 +217,7 @@ def main(argv):
     args = parser.parse_args(argv)
     try:
         if args.action == "validate":
-            validate(args.directory.resolve())
+            validate(args.directory.resolve(), warn=True)
             print("Valid:", args.directory)
         else:
             _write(args)

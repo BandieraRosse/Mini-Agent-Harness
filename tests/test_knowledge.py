@@ -144,6 +144,25 @@ class KnowledgeTests(StorageCase):
         self.act("/agent delete review")
         self.assertTrue(self.tools.execute("read_file", dict(path="a b.md"))["ok"])
 
+    def test_skill_catalog_tracks_agent_scope_in_both_directions(self):
+        self.act("/skills create demo description instructions")
+        self.act("/agent create empty description prompt - - []")
+
+        def check(visible):
+            prefix = self.app.agent.request_messages(fit=False)
+            self.assertEqual("workspace:demo" in str(prefix), visible)
+            names = [item["function"]["name"] for item in self.tools.schemas]
+            self.assertEqual("read_skill" in names, visible)
+            self.assertEqual(self.tools.execute("read_skill", {"name": "workspace:demo"})["ok"], visible)
+
+        check(True)
+        self.act("/agent use empty")
+        check(False)
+        self.app.session.data["summary"] = "new window"
+        check(False)
+        self.act("/agent off")
+        check(True)
+
     def test_skill(self):
         self.seed()
         self.act("/skills create demo description instructions")

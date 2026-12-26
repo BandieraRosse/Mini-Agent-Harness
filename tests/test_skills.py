@@ -162,6 +162,90 @@ class SkillTests(StorageCase):
         self.assertIn("workspace:large", tools.skill_catalog())
         self.assertFalse(tools.execute("read_skill", {"name": "large"})["ok"])
 
+    def test_catalog_deltas_are_incremental_scoped_and_reset_on_compaction(self):
+        folder = self.skill("demo")
+        tools = self.registry()
+        client = ScriptedClient([completion() for _ in range(7)])
+        agent = Agent(client, self.session, tools, [], self.ui)
+
+        def run(prompt):
+            tools.skills.refresh()
+            self.assertTrue(agent.run(prompt))
+            return client.requests[-1]["messages"]
+
+        baseline = run("first")
+        self.skill("added", body="never eagerly read")
+        self.skill("hidden", implicit=False)
+        added = run("second")
+        self.assertEqual(added[:len(baseline)], baseline)
+        self.assertIn("workspace:added", str(added[len(baseline):]))
+        self.assertNotIn("workspace:hidden", str(added))
+        self.assertNotIn("never eagerly read", str(added))
+        self.assertNotIn("workspace:demo", str(added[len(baseline):]))
+        (folder / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: revised private-token\n---\nnew body", encoding="utf-8")
+        edited = run("third")
+        self.assertEqual(edited[:len(added)], added)
+        self.assertIn("revised [REDACTED]", str(edited[len(added):]))
+        self.assertNotIn("private-token", str(edited))
+        self.assertNotIn("workspace:added", str(edited[len(added):]))
+        tools.skills.disabled.add("workspace:demo")
+        removed = run("fourth")
+        self.assertIn("removed", str(removed[len(edited):]))
+        self.assertIn("workspace:demo", str(removed[len(edited):]))
+        self.assertFalse(tools.execute("read_skill", {"name": "demo"})["ok"])
+        unchanged = run("fifth")
+        self.assertEqual(unchanged[:len(removed)], removed)
+        self.assertNotIn("workspace:", str(unchanged[len(removed):]))
+        self.assertNotIn("workspace:added", str(self.session.messages))
+        tools.skills.disabled.clear()
+        self.session.data["context_start"] = len(self.session.messages)
+        self.session.data["context_refs"] = [(1, None)]
+        compacted = run("sixth")
+        self.assertIn("workspace:added", compacted[0]["content"])
+        self.assertIn("revised [REDACTED]", compacted[0]["content"])
+        self.assertNotIn("workspace:", str(compacted[1:]))
+        self.skill("another")
+        self.assertIn("workspace:another", str(run("seventh")[1:]))
+
+    def test_auto_off_and_profile_restrictions_also_apply_to_catalog_changes(self):
+        self.skill("demo")
+        tools = self.registry(auto=False)
+        client = ScriptedClient([completion(), completion(), completion()])
+        agent = Agent(client, self.session, tools, [], self.ui)
+        self.assertTrue(agent.run("first"))
+        self.skill("added")
+        tools.skills.refresh()
+        self.assertTrue(agent.run("second"))
+        self.assertNotIn("workspace:added", str(client.requests[-1]))
+        self.assertTrue(agent.run("$added third"))
+        self.assertIn("workspace:added", str(client.requests[-1]))
+
+    def test_resource_index_is_bounded_filtered_and_only_on_first_page(self):
+        folder = self.skill("demo", body="a" * 8001)
+        for path in ("references/sub/note.md", "assets/image.png", "scripts/example.py", "templates/out.md",
+                     "references/.local/path", "references/test.key", "references/chatgpt-auth.dat", "other/file"):
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_bytes(b"resource data")
+        tools = self.registry()
+
+        def read(**args):
+            return tools.execute("read_skill", {"name": "demo", **args})
+
+        result = read()
+        self.assertEqual(sorted(result["resources"]), [
+            "assets/image.png", "references/sub/note.md", "scripts/example.py", "templates/out.md"])
+        self.assertFalse(result["resources_truncated"])
+        self.assertNotIn("resource data", str(result))
+        self.assertNotIn("resources", read(offset=8000))
+        self.assertNotIn("resources", read(path="references/sub/note.md"))
+        for i in range(50):
+            (folder / "references" / f"doc-{i}.md").touch()
+        result = read()
+        self.assertTrue(result["resources_truncated"])
+        self.assertLessEqual(len(result["resources"]), 32)
+        self.assertLessEqual(sum(map(len, result["resources"])), 2048)
+
     def test_skill_prefix_stays_frozen_and_explicit_mentions_persist_without_removal(self):
         from miniagent.prompts import instruction
         self.skill("review", body="Review body")

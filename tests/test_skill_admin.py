@@ -9,7 +9,7 @@ from unittest.mock import patch
 import zipfile
 
 from miniagent.cli import main
-from miniagent.skills import SkillLibrary
+from miniagent.skills import BUILTINS, SYSTEM, SkillLibrary
 
 
 URL = "https://github.com/example/project/tree/main/skills/.curated/demo"
@@ -108,6 +108,53 @@ class SkillAdminTests(unittest.TestCase):
         self.assertFalse(skill.implicit)
         self.assertEqual((skill.directory / "assets/file").read_bytes(), b"\x00\xff")
         self.assertFalse(self.target.exists())
+
+    def test_builtin_examples_do_not_trigger_resource_warnings(self):
+        for name in BUILTINS:
+            self.assertNotIn("Warning", self.invoke("validate", SYSTEM / name))
+
+    def test_policy_uses_yaml_types_and_rejects_null_policy_and_bad_keys(self):
+        (self.source / "agents").mkdir()
+        policy = self.source / "agents/openai.yaml"
+        for value in ("policy:\n", "policy:\n  allow_implicit_invocation: tRuE\n",
+                      "policy:\n  allow_implicit_invocation:false\n"):
+            with self.subTest(value=value):
+                policy.write_text(value, encoding="utf-8")
+                self.invoke("validate", self.source, ok=False)
+        policy.write_text("policy:\n  allow_implicit_invocation: false\n", encoding="utf-8")
+        self.invoke("validate", self.source)
+        for text in (TEXT.replace(": ", ":"), TEXT.replace("Test skill", "# missing description")):
+            (self.source / "SKILL.md").write_text(text, encoding="utf-8")
+            self.invoke("validate", self.source, ok=False)
+
+    def test_validate_warns_only_for_unavailable_local_resources(self):
+        refs = self.source / "references"
+        refs.mkdir()
+        (refs / "real file.md").write_text("data", encoding="utf-8")
+        (refs / "real(1).md").touch()
+        (self.source / "SKILL.md").write_text(TEXT + """
+[present](./references/real%20file.md#section)
+[parentheses](references/real(1).md)
+[missing](references/missing.md#details)
+[repeat](references/missing.md)
+![diagram](assets/chart.png)
+[web](https://example.org/references/external.md)
+[local](#heading)
+`[example](references/inline.md)`
+
+    [sample](references/indented.md)
+
+```md
+[example](references/example.md)
+```
+""", encoding="utf-8")
+        output = self.invoke("validate", self.source)
+        self.assertIn("Warning", output)
+        self.assertEqual(output.count("references/missing.md"), 1)
+        self.assertIn("assets/chart.png", output)
+        for name in ("real", "external.md", "inline.md", "indented.md", "example.md", "heading"):
+            self.assertNotIn(name, output)
+        self.assertIn("Valid:", output)
 
     def test_install_conflict_changed_source_invalid_update_and_backup(self):
         args = ("install", self.source, "-C", self.root)

@@ -11,6 +11,7 @@ import tempfile
 
 from ..budget import token_units
 from ..locks import acquire_lock
+from ..security import protected_path as _protected
 from .. import config
 from ..storage import workspace_root
 from ..sessions import COMPACT_LOG, safe_compact_log
@@ -33,14 +34,6 @@ _MD_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
 _MD_FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _MAX_REMAINING_HEADINGS = 20
 _REPARSE_NAME_SURROGATE = 0x20000000
-
-
-def _protected(parts: tuple[str, ...]) -> bool:
-    return any(part.lower() in {".git", ".deepseek_api_key", ".openai_api_key", ".api_key", ".env", "chatgpt-auth.dat", "chatgpt-auth.lock"}
-               or part.lower().endswith(".key")
-               or part.lower().startswith("chatgpt-auth-")
-               or (part.lower().startswith(".env.") and not part.lower().endswith(".example"))
-               for part in parts)
 
 
 def _credential_directory() -> Path:

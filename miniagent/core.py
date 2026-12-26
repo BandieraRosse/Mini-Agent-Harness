@@ -94,6 +94,12 @@ class Agent:
     def request_messages(self, active=None, *, preview_count=None, fit=True):
         if active is None:
             active = self.session.active_messages()
+            if changes := getattr(self.tools, "skill_catalog_changes", None):
+                # New turns follow the compacted prefix, whose length can differ from the archive.
+                shift = len(active) - len(self.session.messages)
+                for position, delta in reversed(changes()):
+                    active.insert(position + shift, {"role": "user", "content":
+                                  "MiniAgent runtime: Available Skills changes (metadata only): " + delta})
             if preview_count is None:
                 preview_count = self._preview_count(self.session.data["context_preview_until"], self.session.data["context_start"])
         preview_count = preview_count or 0
@@ -587,6 +593,8 @@ class Agent:
         sync_cache_key(self.client, self.session)
         self._sync_vision()
         self._wait_notice = False
+        if sync := getattr(self.tools, "sync_skill_catalog", None):
+            sync()
         self._select_turn(prompt)
         turn = self.session.data["active_turn"]
         key = (id(self.session), turn.get("start"))

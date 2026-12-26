@@ -563,6 +563,7 @@ def context_usage_key(agent, image_reserve):
     measurement = agent.calibration.measurement
     catalog_fn = getattr(agent.tools, "base_skill_catalog", None) or getattr(agent.tools, "skill_catalog", None)
     catalog = catalog_fn() if getattr(agent.tools, "skills", None) and catalog_fn else ""
+    changes = getattr(agent.tools, "skill_catalog_changes", None)
     msg_sig = tuple(
         (id(m), len(m["content"]) if isinstance(m.get("content"), str) else id(m.get("content")),
          len(m["tool_calls"]) if isinstance(m.get("tool_calls"), list) else 0)
@@ -581,7 +582,7 @@ def context_usage_key(agent, image_reserve):
         getattr(config, "provider", None), getattr(config, "base_url", None), getattr(config, "model", None),
         getattr(config, "uses_responses", None), getattr(config, "search_mode", None),
         getattr(config, "reasoning_effort", None), getattr(config, "grammar_mode", None),
-        tuple(s.get("function", {}).get("name") for s in schemas), catalog,
+        tuple(s.get("function", {}).get("name") for s in schemas), catalog, tuple(changes()) if changes else (),
         measurement.get("count"), measurement.get("digest"), measurement.get("measured"),
         image_reserve, agent.context_chars, agent.context_tokens,
     )

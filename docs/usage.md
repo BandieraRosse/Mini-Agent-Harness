@@ -208,6 +208,20 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 
 默认将可自动使用的名称和描述发给模型，由模型判断任务是否需要 Skill。用 `--no-auto-skills` 限制为只提供显式点名的条目。单个 Skill 可在 `agents/openai.yaml` 设置 `policy.allow_implicit_invocation` 为 `false`。此设置控制 Skill 目录和读取工具，不限制普通工作区文件工具。模型读取的正文和参考资料会进入工具历史。请勿在其中放入密钥。
 
+### SKILL.md 与参考资料
+
+简单流程只需 `SKILL.md`。在 YAML 头的 `description` 里写适用场景，在正文里写通用步骤、必做检查和输出要求。某类任务才用到的规则可以放进同目录下的 `references/`，并在正文写明读取条件。例如给上面的 Skill 增加 `references/dates.md` 后，可在正文中添加以下一行。
+
+```markdown
+遇到“下周五”等相对时间时，先读 [日期换算规则](references/dates.md)，再检查截止日期。
+```
+
+模型通过 `read_skill` 读取正文，首页附有限的资源路径列表。链接不会自动展开。需要时，模型再以相同的 Skill 名称和 `path="references/dates.md"` 读取规则。模板、素材和脚本可分别放在 `templates/`、`assets/`、`scripts/`。读取脚本不会执行它。
+
+`miniagent skill validate`、`create` 和 `install` 会检查正文中指向上述四个目录的行内 Markdown 链接和图片。缺失、受保护或指向链接文件的路径会给出警告，退出码仍可为 0，方便分步创建。检查跳过代码示例，忽略外部网址和页内锚点，不验证参考文件正文、脚本依赖或任意文本中的路径。可用 `miniagent skill validate .agents/skills/review-notes` 复查。
+
+修改文件后在空闲时输入 `/skills` 刷新。下次发起或继续任务时，模型会收到可见目录的增删和描述变化。切换 Agent 的 Skill 范围会立即重建目录。调用策略文件由 YAML 解析器校验，`policy` 若存在必须是映射，`allow_implicit_invocation` 请使用布尔值 `true` 或 `false`。
+
 ## 交互命令
 
 增强终端输入 `/` 默认列出 `/clear`、`/resume`、`/status`、`/model`、`/permissions`、`/skills`、`/search`、`/settings`、`/shell`、`/compact`、`/clarify`、`/help`、`/quit`。有待续任务时增加 `/continue`，有进程记录时增加 `/jobs`。只读查看会话时仅推荐允许的操作，并提供 `/takeover`。可输入命令前缀查找高级和兼容操作。启动参数分为 `miniagent --help`（常用）和 `miniagent --help-all`（全部）。

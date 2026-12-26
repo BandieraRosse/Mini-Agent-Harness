@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import sys
 
+from .skill_resources import ROOTS, resource_index, skill_file as _file
+
 
 NAME = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 MENTION = re.compile(r"\$((?:(?:workspace|global|system):)?" + NAME + r")(?=\s|$)")
@@ -16,8 +18,8 @@ MAX_TEXT = 64_000
 
 
 _SIMPLE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
-_YAML_SPECIAL_START = frozenset("'\">&*!|%@`[{?-")
-_YAML_BOOL_OR_NULL = {"true": True, "false": False, "null": None, "~": None}
+_YAML_SPECIAL_START = frozenset("'\">&*!|%@`[{?-#,]}")
+_YAML_BOOL_OR_NULL = {"true", "false", "null", "~"}
 
 
 def _fast_scalar(raw):
@@ -33,9 +35,8 @@ def _fast_scalar(raw):
         return value if isinstance(value, str) else None
     if raw[0] in _YAML_SPECIAL_START or " #" in raw or ": " in raw or raw.endswith(":"):
         return None
-    lower = raw.lower()
-    if lower in _YAML_BOOL_OR_NULL:
-        return _YAML_BOOL_OR_NULL[lower]
+    if raw.lower() in _YAML_BOOL_OR_NULL:
+        return None
     if raw[0] in "0123456789+-.":
         return None
     return raw
@@ -44,55 +45,50 @@ def _fast_scalar(raw):
 _YAML_MISS = object()
 
 
-def _parse_fast_value(value_text):
-    value = _fast_scalar(value_text)
-    if value is None and value_text.lower() not in ("null", "~"):
-        return _YAML_MISS
-    return value
-
-
 def _fast_line(raw_line):
     stripped = raw_line.strip()
     if not stripped or stripped.startswith("#"):
         return None
     indent = len(raw_line) - len(raw_line.lstrip(" "))
     key, sep, rest = stripped.partition(":")
-    if stripped in ("---", "...") or not sep or not _SIMPLE_KEY.fullmatch(key):
+    if not sep or not _SIMPLE_KEY.fullmatch(key) or (rest and not rest.startswith(" ")):
         return _YAML_MISS
-    return indent, key, rest.strip()
+    scalar = rest.strip()
+    if not scalar and not indent:
+        return indent, key, {}
+    value = _fast_scalar(scalar)
+    return (indent, key, value) if value is not None else _YAML_MISS
 
 
 def _fast_yaml(text):
-    """Parse flat or single-nested key/scalar YAML without importing ruamel.yaml."""
-    if "\t" in text:
+    """Accept only simple string mappings. Delegate ambiguous syntax to YAML."""
+    if not text.replace("\n", "").replace("\r", "").isprintable():
         return None
-    result, nested = {}, None
+    result, nested, nested_indent = {}, None, 0
     for raw_line in text.splitlines():
         parsed = _fast_line(raw_line)
         if parsed is None:
             continue
         if parsed is _YAML_MISS:
             return None
-        indent, key, value_text = parsed
-        if indent == 0 and not value_text:
-            if key in result:
+        indent, key, value = parsed
+        if not indent:
+            if nested == {} or key in result:
                 return None
-            nested = result[key] = {}
-            continue
-        target = result if indent == 0 else nested
-        value = _parse_fast_value(value_text) if target is not None and value_text and key not in target else _YAML_MISS
-        if value is _YAML_MISS:
+            result[key] = value
+            nested = value if isinstance(value, dict) else None
+            nested_indent = 0
+        elif nested is None or nested_indent not in (0, indent) or key in nested:
             return None
-        target[key] = value
-        if indent == 0:
-            nested = None
-    return result or None
+        else:
+            nested_indent = indent
+            nested[key] = value
+    return None if nested == {} else result or None
 
 
-def _yaml(data):
+def _yaml(data, *, front_matter=False):
     text = data.decode("utf-8")
-    fast = _fast_yaml(text)
-    if fast is not None:
+    if front_matter and (fast := _fast_yaml(text)) is not None:
         return fast
     from ruamel.yaml import YAML, YAMLError
 
@@ -114,20 +110,9 @@ def _front_matter(stream):
         if not line:
             break
         if line.rstrip(b" \t\r\n") == b"---":
-            return _yaml(block)
+            return _yaml(block, front_matter=True)
         block.extend(line)
     raise ValueError("Missing or oversized SKILL.md front matter")
-
-
-def _file(directory, relative):
-    parts = relative.split("/")
-    if ("\\" in relative or ":" in relative or any(not part or part.startswith(".") for part in parts)
-            or any(ord(char) < 32 or ord(char) == 127 for char in relative)):
-        raise ValueError("Invalid Skill resource path")
-    path = directory.joinpath(*parts)
-    if path.resolve() != path or not path.is_file():
-        raise ValueError("Skill file missing or linked outside its location")
-    return path
 
 
 @dataclass(frozen=True)
@@ -171,6 +156,30 @@ def instructions(directory, path="SKILL.md"):
     if path == "SKILL.md" and not text.strip():
         raise ValueError("Empty Skill instructions")
     return text
+
+
+class CatalogWindow:
+    """Keep the initial catalog and replay only changes made in this prompt window."""
+
+    def __init__(self, key, library, selected, redact):
+        self.key = key
+        self.selected = selected
+        self._current = library.catalog_rows(selected)
+        self.base = redact(encode_catalog(self._current))
+        self.changes = []
+
+    def update(self, library, position, redact):
+        current = library.catalog_rows(self.selected)
+        changed = [row for name, row in current.items() if self._current.get(name) != row]
+        removed = sorted(self._current.keys() - current.keys())
+        self._current = current
+        if changed or removed:
+            delta = json.dumps({"added_or_updated": changed, "removed": removed}, ensure_ascii=False)
+            self.changes.append((position, redact(delta)))
+
+
+def encode_catalog(rows):
+    return json.dumps(list(rows.values()), ensure_ascii=False) if rows else ""
 
 
 class SkillLibrary:
@@ -250,17 +259,19 @@ class SkillLibrary:
                     result[key] = self.entries[key]
         return result
 
+    def catalog_rows(self, selected):
+        return {key: {"name": key, "description": skill.description, "requested": key in selected}
+                for key, skill in self.available(selected).items()}
+
     def catalog(self, selected):
-        rows = [{"name": key, "description": skill.description, "requested": key in selected}
-                for key, skill in self.available(selected).items()]
-        return json.dumps(rows, ensure_ascii=False) if rows else ""
+        return encode_catalog(self.catalog_rows(selected))
 
     def read(self, selected, name, path, offset):
         key = self.key(name)
         skill = self.available(selected).get(key)
         if not skill:
             raise ValueError("Skill unavailable for this task")
-        if path != "SKILL.md" and path.split("/")[0] not in {"references", "scripts", "assets", "templates"}:
+        if path != "SKILL.md" and path.split("/")[0] not in ROOTS:
             raise ValueError("Expected SKILL.md or a resource under references/, scripts/, templates/ or assets/")
         text = instructions(skill.directory, path)
         if offset > len(text):
@@ -268,6 +279,8 @@ class SkillLibrary:
         end = min(offset + 8000, len(text))
         result = {"ok": True, "name": key, "directory": str(skill.directory), "path": path,
                   "content": text[offset:end], "next_offset": end, "truncated": end < len(text)}
+        if path == "SKILL.md" and offset == 0:
+            result["resources"], result["resources_truncated"] = resource_index(skill.directory)
         if key.startswith("system:"):
             result["skill_command"] = [sys.executable, str(SYSTEM.parent / "skill_admin.py")]
         return result

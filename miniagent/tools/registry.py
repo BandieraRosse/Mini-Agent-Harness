@@ -14,6 +14,7 @@ from ..tool_errors import ToolError, tool_failure
 from ..budget import EDIT_TOOLS
 from ..edit_recovery import edit_result
 from ..change_tracker import ChangeTracker
+from ..skills import CatalogWindow
 
 
 from .files import MAX_FILE_BYTES, READ_FILE_DEFAULT_LIMIT, READ_FILE_MAX_LIMIT, FileTools, _bounded_text, _protected
@@ -139,7 +140,7 @@ SCHEMAS = [
             {"url": _string("Public HTTP(S) URL"),
              "offset": {"type": "integer", "minimum": 0},
              "limit": {"type": "integer", "minimum": 1, "maximum": 24000}}, ["url"]),
-    _schema("read_skill", "Read a catalog Skill's SKILL.md or resource. Page via next_offset.",
+    _schema("read_skill", "Read SKILL.md (first page lists resource paths) or one resource. Page via next_offset.",
             {"name": _string("Scoped skill name"),
              "path": _string("Default SKILL.md or relative resource"),
              "offset": {"type": "integer", "minimum": 0}}, ["name"]),
@@ -216,8 +217,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
         self.skills = skills
-        self._frozen_skill_key = None
-        self._frozen_skill_window = (False, "")
+        self._catalog_window = None
         self.workspace = Path(workspace).resolve(strict=True)
         if not self.workspace.is_dir():
             raise ValueError("Workspace must be a directory.")
@@ -288,7 +288,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         if not self._allowed(name):
             return False
         if name == "read_skill":
-            return self._skill_window()[0]
+            return self._skill_window() is not None
         if name in ("read_history", "read_tool_result"):
             return self.session is not None
         return True
@@ -297,19 +297,26 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         turn = self.session.data.get("active_turn") if self.session else None
         return [*(turn or {}).get("skills", []), *(self.profile or {}).get("skills", [])]
 
-    def _base_skills(self):
-        return list((self.profile or {}).get("skills", []))
-
     def _skill_window(self):
-        """Freeze skill visibility and base catalog per compaction window to preserve KV cache."""
-        if not self.skills or not self._allowed("read_skill"):
-            return False, ""
+        """A change of scope takes effect even when the session hasn't compacted."""
+        if not self.skills or not self.skills.entries or not self._allowed("read_skill"):
+            self._catalog_window = None
+            return None
         data = getattr(self.session, "data", None) or {}
-        key = (id(self.session), data.get("context_start", 0), data.get("summary", ""), tuple(self._base_skills()))
-        if self._frozen_skill_key != key:
-            self._frozen_skill_window = (bool(self.skills.entries), self.redact(self.skills.catalog(self._base_skills())))
-            self._frozen_skill_key = key
-        return self._frozen_skill_window
+        selected = (self.profile or {}).get("skills")
+        scope = None if selected is None else tuple(selected)
+        key = (id(self.session), data.get("context_start", 0), data.get("summary", ""), scope, self.skills.auto)
+        if self._catalog_window is None or self._catalog_window.key != key:
+            self._catalog_window = CatalogWindow(key, self.skills, scope or (), self.redact)
+        return self._catalog_window
+
+    def sync_skill_catalog(self):
+        if window := self._skill_window():
+            window.update(self.skills, len(self.session.messages), self.redact)
+
+    def skill_catalog_changes(self):
+        window = self._skill_window()
+        return window.changes if window else ()
 
     def skill_catalog(self):
         if not self.skills or not self._allowed("read_skill"):
@@ -317,7 +324,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         return self.redact(self.skills.catalog(self._selected_skills()))
 
     def base_skill_catalog(self):
-        return self._skill_window()[1]
+        window = self._skill_window()
+        return window.base if window else ""
 
     def _read_skill(self, name: str, path: str = "SKILL.md", offset: int = 0):
         if not self.skills:
@@ -335,8 +343,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
     def bind_session(self, session):
         if self.session is not session:
             self.changes = ChangeTracker()
-            self._frozen_skill_key = None
-            self._frozen_skill_window = (False, "")
+            self._catalog_window = None
         self.session = session
 
     def _read_history(self, id: int, offset: int = 0, limit: int = 8000):
