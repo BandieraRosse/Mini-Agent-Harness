@@ -222,6 +222,25 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 
 修改文件后在空闲时输入 `/skills` 刷新。下次发起或继续任务时，模型会收到可见目录的增删和描述变化。切换 Agent 的 Skill 范围会立即重建目录。调用策略文件由 YAML 解析器校验，`policy` 若存在必须是映射，`allow_implicit_invocation` 请使用布尔值 `true` 或 `false`。
 
+## JSON Lines 事件
+
+给单次任务或目标加上 `--json`，可从标准输出按行读取 JSON 对象。标准错误保留人类可读的进度、错误和审批提示。接入脚本时分别处理两个流，避免把终端记录混入数据。例子中的 `--read-only` 允许检查文件并禁用 Shell 和写入。
+
+```bash
+miniagent --json --read-only --no-save -p "检查配置加载顺序并列出覆盖关系"
+miniagent --json --ask --goal --goal-check "python -m unittest" -p "修复解析失败的用例并验证"
+```
+
+| `type` | 如何读取 |
+| --- | --- |
+| `run.started` | `session_id` 为会话 ID，内存模式为 `null`。`goal` 表示是否在执行目标 |
+| `model.response` | 主循环回复的消息序号 `index`、`usage` 和 `deferred`。缺失的 token 数保留为 `null`，自动压缩等独立请求不在此事件中 |
+| `tool.requested` | 调用已记录。`name` 和 `call_id` 可用于跟踪后续结果，尚不能据此断定操作已执行 |
+| `tool.result` | 按 `call_id` 关联，含 `ok`、`error_code`、`duration_ms`。后台命令还要检查 `complete` 和 `exit_code` |
+| `run.finished` | `exit_code`、`status` 及已采纳的最终答复 `text`。未采纳正文时为 `null`。启动失败可能只有此行 |
+
+只报告本次新消息，`index` 在整个会话中从 1 开始，允许跳号。工具参数、工具返回正文和中间草稿不进入 JSON 流。最终答复和标准错误可能包含项目内容。只将退出码 0 且状态 `complete` 视为完成。未收到结束事件时先检查会话和工作区，避免重复执行命令。模式沿用原有审批设置，默认信任当前运行。自动化任务请按需要选择 `--read-only` 或 `--ask`。
+
 ## 目标模式
 
 终端的 `/goal` 适合需要反复实现、检查、修正的工作。写明要改变什么、如何验证、哪些文件不能改。可以在目标中引用项目里的验收清单，保留持久约定在 `AGENTS.md`。普通任务不启用目标工具。

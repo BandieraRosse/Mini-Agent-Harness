@@ -41,7 +41,7 @@ class CLITests(StorageCase):
         patched.start()
         self.addCleanup(patched.stop)
 
-    def invoke(self, arguments, responses=(), stdin=""):
+    def invoke(self, arguments, responses=(), stdin="", *, events=False):
         queued = iter(responses)
         requests = []
         self.reconnect_flags = []
@@ -63,7 +63,62 @@ class CLITests(StorageCase):
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch("miniagent.cli.load_api_key", return_value="test-secret-key") as keys, patch("miniagent.cli.ChatClient", Client), patch("sys.stdin", io.StringIO(stdin)), redirect_stdout(stdout), redirect_stderr(stderr):
             status = main(["--workspace", str(self.workspace), "--plain", *arguments])
+        if events:
+            return status, [json.loads(line) for line in stdout.getvalue().splitlines()], stderr.getvalue()
         return status, stdout.getvalue() + stderr.getvalue(), requests, keys.call_count
+
+    def test_json_pairs_tool_events_without_disclosing_inputs_or_output(self):
+        from tests.test_core import call
+        (self.workspace / "private").write_text("sensitive body", encoding="utf-8")
+        action = call("c1", '{"path":"private"}', "read_file")
+        first = completion(None, [action])
+        first["usage"] = {"prompt_tokens": 45, "completion_tokens": 2}
+        code, rows, err = self.invoke(["--json", "--no-save", "-p", "original user text"],
+                                      [first, completion("中文 test-secret-key")], events=True)
+        self.assertEqual(code, 0)
+        self.assertEqual([r["type"] for r in rows], [
+            "run.started", "model.response", "tool.requested", "tool.result", "model.response", "run.finished"])
+        self.assertIsNone(rows[0]["session_id"])
+        self.assertEqual(rows[1]["usage"]["prompt"], 45)
+        self.assertEqual(rows[2]["name"], "read_file")
+        self.assertEqual(rows[2]["call_id"], rows[3]["call_id"])
+        self.assertTrue(rows[3]["ok"])
+        self.assertEqual(rows[-1]["text"], "中文 [REDACTED]")
+        self.assertNotIn("test-secret-key", err)
+        for private in ("private", "sensitive body", "original user text", "test-secret-key"):
+            self.assertNotIn(private, str(rows))
+
+    def test_json_resume_excludes_old_results_and_deferred_answers(self):
+        from tests.test_goals import report, tools
+        code, first, _ = self.invoke(["--goal", "--max-rounds", "1", "--json", "inspect"],
+                                     [completion("discarded")], events=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(first[-1]["status"], "paused")
+        self.assertTrue(first[1]["deferred"])
+        self.assertNotIn("discarded", str(first))
+        code, second, _ = self.invoke(["--goal", "--resume", first[0]["session_id"], "--json"],
+                                      [tools(report("blocked")), completion("needs data")], events=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(second[0], first[0])
+        self.assertGreater(second[1]["index"], first[1]["index"])
+        self.assertEqual(second[-1], dict(type="run.finished", text="needs data", status="blocked", exit_code=1))
+        self.assertNotIn("discarded", str(second))
+
+    def test_json_failure_and_no_permission_bypass(self):
+        from tests.test_core import call
+        action = call("edit", '{"path":"unsafe","content":"x"}', "write_file")
+        for mode in ("--ask", "--read-only"):
+            code, rows, _ = self.invoke(["--json", mode, "--no-save", "inspect"],
+                                         [completion(None, [action]), completion("denied")], events=True)
+            self.assertEqual(code, 0)
+            self.assertFalse(rows[3]["ok"])
+            self.assertFalse((self.workspace / "unsafe").exists())
+        code, rows, _ = self.invoke(["--json", "--goal", "--resume", "unknown"], events=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(rows, [dict(type="run.finished", text=None, status="error", exit_code=1)])
+        for options in ([], ["--list-skills"], ["--list-sessions", "query"]):
+            with self.subTest(options=options), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                main(["--json", *options])
 
     def test_plan_prompt_requires_explicit_opt_in_each_run(self):
         for flags in ([], ["--update-plan"], []):

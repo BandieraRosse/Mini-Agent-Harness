@@ -24,7 +24,7 @@ from .lifecycle import IdleTimeout, TerminalPolicy, log_event
 from .skills import SkillLibrary
 from .tools import ToolRegistry
 from .ui import Terminal, TurnPaused
-from . import background, commands, images, reattach
+from . import background, commands, events, goal_commands, images, reattach
 
 
 def positive_int(value):
@@ -42,8 +42,7 @@ def nonnegative(value):
 
 
 def _terminal_options(result):
-    from .goal_commands import add_options
-    add_options(result, positive_int)
+    goal_commands.add_options(result, positive_int)
     result.add_argument("--clarify", action="store_true", help="Clarify the next new task before execution")
     result.add_argument("--max-questions", type=positive_int, default=3, help="Maximum answers per clarification (default 3)")
     result.add_argument("--no-auto-title", action="store_true", help="Use the first message as title without an extra model request")
@@ -59,6 +58,7 @@ def _terminal_options(result):
     result.add_argument("--list-workspaces", action="store_true", help="List stored workspace paths and session counts")
     result.add_argument("--list-sessions", action="store_true")
     result.add_argument("--plain", action="store_true", help="Disable colors and enhanced input")
+    result.add_argument("--json", action="store_true", help="Stream one-shot task events on stdout as JSON Lines")
     result.add_argument("--no-update-check", action="store_true", help="Skip the startup update check")
     result.add_argument("--verbose", action="store_true", help="Show complete tool arguments and results")
 
@@ -144,6 +144,8 @@ def main(argv=None, *, link=None):
         from .web import main as web_main
         return web_main(arguments[1:])
     args = parse_options(arguments)
+    if args.json:
+        return events.run(args, run_application)
     if argv is None and background.can_launch(args):
         return background.launch(arguments, args.workspace)
     return run_application(args, link)
@@ -176,7 +178,6 @@ def run_application(args, link):
 
 
 def parse_options(arguments, argparser=None):
-    from .goal_commands import validate
     argparser = argparser or parser()
     args = argparser.parse_args(arguments)
     if args.view:
@@ -185,7 +186,8 @@ def parse_options(arguments, argparser=None):
         argparser.error("--view and --manager cannot run a task")
     if args.task and args.prompt:
         argparser.error("use either a positional task or --prompt")
-    validate(argparser, args)
+    goal_commands.validate(argparser, args)
+    events.validate(argparser, args)
     if args.context_chars is not None and args.context_chars < 16_000:
         argparser.error("--context-chars must be at least 16000")
     if args.context_tokens < 16_384:
@@ -306,12 +308,9 @@ class Application:
         if args.manager:
             self.manager.menu()
         self.queue_files(args.image)
-        if args.goal:
-            from .goals import Options
-            goal = Options(resume=not task, until=args.goal_until, tokens=args.goal_tokens, check=args.goal_check)
+        if task or args.goal:
+            goal = goal_commands.options(args, task) if args.goal else None
             return 0 if self.run_task(task, interactive=False, goal=goal) else 1
-        if task:
-            return 0 if self.run_task(task, interactive=False) else 1
         return self.interact()
 
     def configure_terminal(self):
@@ -628,6 +627,8 @@ class Application:
             attachments, self.pending_images = self.pending_images, []
         if prompt is None and goal is None and continuing(self.agent):
             goal = Options(resume=True)
+        if stream := getattr(self.args, "events", None):
+            stream.start(self.session, goal is not None)
         def action():
             options = dict(interactive=interactive and self.ui.tty, attachments=attachments)
             return (pursue(self.agent, prompt, goal, **options) if goal else

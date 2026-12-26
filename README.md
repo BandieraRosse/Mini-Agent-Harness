@@ -51,6 +51,9 @@ miniagent -C /path/to/project
 # 一次任务，信任本次运行中的命令和文件修改
 miniagent -C /path/to/project --trust -p "修复失败的测试并验证"
 
+# 脚本读取 JSON Lines 事件，仅读文件
+miniagent --json --read-only -p "检查入口和配置加载路径"
+
 # 恢复当前项目的最近会话
 miniagent --resume
 

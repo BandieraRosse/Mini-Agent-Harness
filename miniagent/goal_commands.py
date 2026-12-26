@@ -16,6 +16,10 @@ def add_options(parser, positive_int):
                         help="Require this exact final command to exit 0 in the workspace")
 
 
+def options(args, task):
+    return goals.Options(resume=not task, until=args.goal_until, tokens=args.goal_tokens, check=args.goal_check)
+
+
 def validate(parser, args):
     if not getattr(args, "goal", False):
         if any(getattr(args, key, None) for key in ("goal_until", "goal_tokens", "goal_check")):
