@@ -15,6 +15,7 @@ from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .lifecycle import log_event
 from .security import Redactor
+from . import goals
 from .session_journal import JOURNAL_FIELDS, journal_path, read_checkpoint, read_journal, signature
 from .storage import checked, workspace_root
 from .tables import get_cwidth
@@ -408,6 +409,8 @@ class Session:
     def record_usage(self, usage, *, compact=False, manual=False):
         totals = self.data["usage"].copy()
         counts = usage_counts(usage)
+        if not manual:
+            goals.account(self, counts)
         add_usage(totals, counts)
         if compact:
             compression = totals.get("compression", {}).copy()
@@ -604,6 +607,7 @@ class Session:
                     message.setdefault("deepseek_thinking", True)
         self._restore_context(data, messages)
         self._check_usage(data, messages)
+        goals.restore(data, live)
         if not isinstance(data.get("draft", ""), str):
             raise ValueError("Invalid session draft")
         if live:

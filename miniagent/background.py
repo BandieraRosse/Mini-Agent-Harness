@@ -126,7 +126,8 @@ def can_launch_tty():
 
 
 def can_launch(args):
-    if (args.plain or args.no_save or args.task or args.prompt or args.list_workspaces or args.list_sessions
+    if (args.plain or args.no_save or args.task or args.prompt or getattr(args, "goal", False)
+            or args.list_workspaces or args.list_sessions
             or args.list_skills):
         return False
     return can_launch_tty()

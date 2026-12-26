@@ -27,7 +27,7 @@ class Command:
     aliases: tuple = ()
 
 
-COMMON = frozenset("clear resume status model permissions skills search settings compact clarify shell help quit".split())
+COMMON = frozenset("clear resume status model permissions skills search settings compact clarify goal shell help quit".split())
 
 
 COMMANDS = (
@@ -63,6 +63,7 @@ COMMANDS = (
     Command("provider", "切换 API 来源", "[deepseek|openai]", ("deepseek", "openai")),
     Command("compact", "压缩较早的对话上下文", "[本次压缩要求]"),
     Command("clarify", "先只读调查，再澄清影响交付的要求", "[任务]"),
+    Command("goal", "设定目标、查看进度或恢复执行", "[目标|status|resume|clear]", ("status", "resume", "clear")),
     Command("help", "显示命令和快捷键"),
     Command("media", "添加附件或截图", "[路径|paste|screenshot|#编号|clear]",
             ("paste", "screenshot", "clear"), ("image",)),

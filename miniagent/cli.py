@@ -42,6 +42,8 @@ def nonnegative(value):
 
 
 def _terminal_options(result):
+    from .goal_commands import add_options
+    add_options(result, positive_int)
     result.add_argument("--clarify", action="store_true", help="Clarify the next new task before execution")
     result.add_argument("--max-questions", type=positive_int, default=3, help="Maximum answers per clarification (default 3)")
     result.add_argument("--no-auto-title", action="store_true", help="Use the first message as title without an extra model request")
@@ -64,7 +66,7 @@ def _terminal_options(result):
 class CommonHelp(argparse.HelpFormatter):
     """Keep expert switches parseable without listing them in the short help."""
     visible = frozenset("help help_all task prompt image workspace model resume trust ask read_only "
-                        "clarify no_save plain verbose version".split())
+                        "clarify goal no_save plain verbose version".split())
 
     def add_usage(self, usage, actions, groups, prefix=None):
         super().add_usage(usage, [a for a in actions if a.dest in self.visible], groups, prefix)
@@ -174,6 +176,7 @@ def run_application(args, link):
 
 
 def parse_options(arguments, argparser=None):
+    from .goal_commands import validate
     argparser = argparser or parser()
     args = argparser.parse_args(arguments)
     if args.view:
@@ -182,6 +185,7 @@ def parse_options(arguments, argparser=None):
         argparser.error("--view and --manager cannot run a task")
     if args.task and args.prompt:
         argparser.error("use either a positional task or --prompt")
+    validate(argparser, args)
     if args.context_chars is not None and args.context_chars < 16_000:
         argparser.error("--context-chars must be at least 16000")
     if args.context_tokens < 16_384:
@@ -285,7 +289,7 @@ class Application:
         ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · /search 联网 · / 查看命令")
         ui.mark_startup()
         task = args.prompt or args.task
-        interactive = not task and ui.tty
+        interactive = not task and not args.goal and ui.tty
         selected = self.initial_source() if interactive and not (args.resume or args.manager) else None
         self.initialize(interactive)
         commands.search(self, "")
@@ -301,13 +305,17 @@ class Application:
         if args.manager:
             self.manager.menu()
         self.queue_files(args.image)
+        if args.goal:
+            from .goals import Options
+            goal = Options(resume=not task, until=args.goal_until, tokens=args.goal_tokens)
+            return 0 if self.run_task(task, interactive=False, goal=goal) else 1
         if task:
             return 0 if self.run_task(task, interactive=False) else 1
         return self.interact()
 
     def configure_terminal(self):
         args = self.args
-        if not self.ui.editor or args.prompt or args.task or not (self.ui.attachment or sys.stdout.isatty()):
+        if not self.ui.editor or args.prompt or args.task or args.goal or not (self.ui.attachment or sys.stdout.isatty()):
             return
         settings = self.preferences.data.get("terminal", {})
         minutes = settings.get("idle_timeout", 30)
@@ -413,7 +421,7 @@ class Application:
             ui.approval_rules.clear()
         ui.sync_viewer = self.manager.sync
         ui.running_command = lambda text: commands.running(self, text)
-        if ui.editor and self.session.enabled and not (args.prompt or args.task):
+        if ui.editor and self.session.enabled and not (args.prompt or args.task or getattr(args, "goal", False)):
             self.session.on_message = self.manager.update_title
         ui.thinking_display = self.config.thinking_display
         self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key, self.exa_key))
@@ -601,7 +609,8 @@ class Application:
         self.agent.tools.search_mode = config.search_mode
         self.ui.thinking_display = config.thinking_display
 
-    def run_task(self, prompt=None, *, interactive=True):
+    def run_task(self, prompt=None, *, interactive=True, goal=None):
+        from .goals import Options, continuing, pursue
         self.manager.prepare_write()
         if prompt is not None and not prompt.strip():
             return False
@@ -616,26 +625,16 @@ class Application:
         if self.pending_images and prompt:
             images.require_images(self.config, self.args.vision)
             attachments, self.pending_images = self.pending_images, []
-        result = self.ui.run_action(lambda: self.agent.run(prompt, interactive=interactive and self.ui.tty,
-                                                          attachments=attachments),
+        if prompt is None and goal is None and continuing(self.agent):
+            goal = Options(resume=True)
+        def action():
+            options = dict(interactive=interactive and self.ui.tty, attachments=attachments)
+            return (pursue(self.agent, prompt, goal, **options) if goal else
+                    self.agent.run(prompt, **options))
+        result = self.ui.run_action(action,
                                     client=self.agent.client, processes=self.processes, allow_input=True)
         self.skills.refresh()
         return result
-
-    def _show_pause(self):
-        self.ui.end_stream()
-        running = sum(not row["complete"] for row in self.processes.list_jobs())
-        self.ui.notice("已暂停，可用 /continue 继续。" if self.agent.can_continue else "操作已中断。")
-        if running:
-            self.ui.notice(f"仍有 {running} 个进程在运行。用 /jobs 查看，/cancel ID 停止。")
-
-    def _show_interrupt(self):
-        ui = self.ui
-        ui.end_stream()
-        if ui.editor is None:
-            self.processes.cancel_all()
-        ui.notice("当前工作已中断；输入 /continue 可继续任务。" if self.agent.can_continue
-                  else "当前工作已中断；可以继续输入。")
 
     def handle_input(self, prompt):
         self.manager.apply_title()
@@ -658,7 +657,7 @@ class Application:
         if self.ui.exit_requested:
             self.session.flush()
             return True
-        self._show_interrupt()
+        commands.show_stop(self, paused=False)
         return False
 
     def interact(self):
@@ -680,7 +679,7 @@ class Application:
                 if self.idle_exit(error.draft):
                     break
             except TurnPaused:
-                self._show_pause()
+                commands.show_stop(self, paused=True)
             except KeyboardInterrupt:
                 if self.interrupted():
                     break

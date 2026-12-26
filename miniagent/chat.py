@@ -48,7 +48,7 @@ def _clean_message(message, config):
         clean["content"] = "Previous reply with unconfirmed phase:\n" + (clean.get("content") or "")
     if clean.pop("completion_deferred", False):
         phase = "commentary"
-        clean["content"] = "Unaccepted draft; required job results were still pending:\n" + (clean.get("content") or "")
+        clean["content"] = "Unaccepted draft; required checks were still pending:\n" + (clean.get("content") or "")
     if clean.get("role") == "assistant" and isinstance(clean.get("content"), str):
         clean["content"] = sanitize_for_replay(clean["content"])
     if phase and isinstance(clean.get("content"), str):

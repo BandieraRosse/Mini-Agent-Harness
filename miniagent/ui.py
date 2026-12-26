@@ -773,7 +773,7 @@ class Terminal(Transcript):
         # Server-side search (with its lead-in text) runs before the reply it supports.
         self.events.extend(search_records(message, self._safe, self._group))
         if message.get('completion_deferred'):
-            self.events.append(TextRecord('必需任务结果未齐，曾暂缓最终答复。\n', 'notice'))
+            self.events.append(TextRecord('必需任务或目标验收尚未完成，曾暂缓最终答复。\n', 'notice'))
         elif message.get('phase_confirmation'):
             self.events.append(TextRecord(PHASE_CONFIRMED_NOTICE + '\n', 'notice'))
         elif message.get('content'):

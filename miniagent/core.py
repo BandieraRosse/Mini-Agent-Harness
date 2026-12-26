@@ -5,12 +5,11 @@ import json
 import time
 import uuid
 
-from . import images
+from . import goals, images
 from .activity import phase
 from .composer import append_followups
 from .edit_recovery import EditRecovery
 from .change_tracker import ChangeTracker
-from .sessions import now
 from .compaction import apply_plan, Budgets, compact_tool, CompactionError, CompactPlan, check_view, excerpt, failure_details, failure_message
 from .compaction import guided_index, guidance, GuidanceTooLong, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, stale_read_ids, validated
 from .compaction import compact_observation, checked_memory, timed_request, repair_keep, selection_status, legacy_summary
@@ -21,9 +20,9 @@ from .transport import OutputLimitError
 from .config import DEFAULT_OUTPUT_TOKENS
 from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute, observation
 from .messages import unapplied_marker
-from .reply import ReplyDisplay, discard_reply, validate_reply
+from .reply import ReplyDisplay, discard_reply, failure_diagnostic, validate_reply
 from .budget import CONTEXT_TOKENS, PromptCalibration, context_usage_key, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
-from .prompts import collect_turn_skills, fixed_messages, inject_sudo_notice, instruction
+from .prompts import active_messages, collect_turn_skills, fixed_messages, inject_sudo_notice, instruction
 from .responses import sync_cache_key
 from .tools.messaging import SessionChannel
 
@@ -93,17 +92,12 @@ class Agent:
 
     def request_messages(self, active=None, *, preview_count=None, fit=True):
         if active is None:
-            active = self.session.active_messages()
-            if changes := getattr(self.tools, "skill_catalog_changes", None):
-                # New turns follow the compacted prefix, whose length can differ from the archive.
-                shift = len(active) - len(self.session.messages)
-                for position, delta in reversed(changes()):
-                    active.insert(position + shift, {"role": "user", "content":
-                                  "MiniAgent runtime: Available Skills changes (metadata only): " + delta})
+            active = active_messages(self.session, self.tools)
             if preview_count is None:
                 preview_count = self._preview_count(self.session.data["context_preview_until"], self.session.data["context_start"])
         preview_count = preview_count or 0
         fixed = fixed_messages(self.fixed, self.tools)
+        fixed.extend(goals.context(self.session))
         messages = [*fixed, *model_history(active, preview_count)]
         if not fit or self._request_size(messages) <= self.input_budget:
             return messages
@@ -309,6 +303,12 @@ class Agent:
     def _paused_jobs(self):
         return [turn for turn in self.session.data.get('paused_turns', []) if turn.get('jobs')]
 
+    def continuation_start(self):
+        data = self.session.data
+        if data["status"] in RESUMABLE:
+            return (data.get("active_turn") or {}).get("start")
+        return paused[-1]["start"] if (paused := self._paused_jobs()) else None
+
     def _select_turn(self, prompt):
         data = self.session.data
         paused = self._paused_jobs()
@@ -462,6 +462,7 @@ class Agent:
         return self.inbox.drain() or followup
 
     def _prepare_request(self, managed_wait, wait_before_request, resuming):
+        goals.check(self.session)
         self.ui.check_cancelled()
         followup = self._append_pending_inputs()
         pending_jobs = self._completion_blockers()
@@ -490,7 +491,9 @@ class Agent:
         return followup
 
     def _request_reply(self, pending_jobs, number):
-        display = ReplyDisplay(self.ui, self.client.config, pending_jobs)
+        goals.check(self.session)
+        audit = goals.needs_audit(self.session)
+        display = ReplyDisplay(self.ui, self.client.config, pending_jobs or audit)
         callbacks = display.callbacks()
         if self.phase_diagnostics:
             callbacks["phase_diagnostics"] = True
@@ -508,8 +511,9 @@ class Agent:
         self.session.data.pop("last_failure", None)
         display.finish_summary(message, ids)
         blockers = self._completion_blockers() if not calls else []
-        if final and blockers:
+        if final and (blockers or audit or (goals.active(self.session) and self._has_followup())):
             message["completion_deferred"] = True
+            final = bool(blockers)
         self.session.data["status"] = "running"
         if request is messages:
             reply = next(model_history([message]))
@@ -524,6 +528,7 @@ class Agent:
             if self._has_more_rounds(number) and self._append_pending_inputs():
                 return None
             self._flush_turn_elapsed()
+            goals.finish(self.session)
             self.session.data["status"] = "complete"
             self.session.save()
             return True
@@ -537,7 +542,10 @@ class Agent:
                 self.session.save()
                 self.ui.notice("连续多次仅输出中间说明且没有进展；任务未标记完成，请检查回复阶段。")
                 return False
-            if getattr(self.client.config, "uses_responses", False):
+            if message.get("completion_deferred"):
+                self.ui.notice("目标尚未验收，继续核对完成条件。")
+                continuation = goals.CONTINUE
+            elif getattr(self.client.config, "uses_responses", False):
                 continuation = instruction("native_continue")
             else:
                 marker = unapplied_marker(message)
@@ -564,16 +572,7 @@ class Agent:
             self.session.data.pop("last_failure", None)
         if isinstance(error, (APIError, OSError, ValueError)) and (
                 stage == "model_request" or prompt is None or awaiting or isinstance(error, OutputLimitError)):
-            detail = "Provider returned an error" if getattr(error, "provider_error", False) else str(error)
-            diagnostic = self.session.redact.value({
-                'session_id': self.session.data['id'], 'stage': stage,
-                'provider': self.session.data['provider'], 'model': self.session.data['model'],
-                'error_type': type(error).__name__, 'time': now(),
-                'request_id': getattr(error, 'request_id', None), 'http_status': getattr(error, 'status', None),
-                'error': self.session.redact(' '.join(detail.split()))[:1000],
-                **({'stream_started': True} if getattr(error, 'stream_started', False) else {}),
-                **({'transport': 'chat/sse', 'stream': error.stream} if hasattr(error, 'stream') else {}),
-            })
+            diagnostic = failure_diagnostic(self.session, error, stage)
             self.session.data['last_failure'] = diagnostic
             self.ui.notice('请求诊断：' + json.dumps(diagnostic, ensure_ascii=False))
         self.session.repair('awaiting_model' if awaiting else 'interrupted')

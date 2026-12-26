@@ -222,9 +222,34 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 
 修改文件后在空闲时输入 `/skills` 刷新。下次发起或继续任务时，模型会收到可见目录的增删和描述变化。切换 Agent 的 Skill 范围会立即重建目录。调用策略文件由 YAML 解析器校验，`policy` 若存在必须是映射，`allow_implicit_invocation` 请使用布尔值 `true` 或 `false`。
 
+## 目标模式
+
+终端的 `/goal` 适合需要反复实现、检查、修正的工作。写明要改变什么、如何验证、哪些文件不能改。可以在目标中引用项目里的验收清单，保留持久约定在 `AGENTS.md`。普通任务不启用目标工具。
+
+```text
+/goal --until 09:00 检查导出流程，修复重试时重复写入的问题。增加失败重试测试，运行完整测试，报告结果和剩余风险。
+/goal
+/goal resume --until 11:00
+/goal clear
+```
+
+也可以执行一次后退出。第一条命令建立目标，第二条只在需要继续时使用。
+
+```sh
+miniagent --goal --goal-tokens 500000 --max-rounds 50 -p "根据验收清单修复导出流程并验证"
+miniagent --resume SESSION_ID --goal --goal-tokens 800000
+```
+
+- 运行时用 `/status` 查看摘要，增强终端按 Esc 暂停。空闲时用 `/goal` 或 `/goal status` 查看目标、预算和模型最近记录。暂停后可先问别的问题，再用 `/goal resume` 回到原目标。只加载会话不会执行任务。若当前待续回合就是目标，`/continue` 也沿用目标。
+- 每个会话只保留一个目标。完成后可直接设新目标。要放弃未完成的目标，先输入 `/goal clear`，历史、文件改动和已启动的作业会保留。以保留字开头的任务可用 `/goal -- resume 功能排查`。目标正文最多 8000 字符。
+- `--until HH:MM` 对应启动参数 `--goal-until HH:MM`，取下一次出现的本地时间。截止时发起暂停，已在连接、等待系统调用或执行中的操作可能稍后才停止。原有后台进程按普通暂停和退出规则处理。完成或确实受阻可以提前结束。
+- `--tokens N` 对应 `--goal-tokens N`，限制服务端上报的累计输入加输出，包含缓存输入和自动压缩。已发出的请求可能超出预算。若缺失用量且设置了上限，停止后续请求和工具执行，需清除目标后重新设定。自动标题、前置澄清和手动压缩独立计量。该限制不保证账单金额。
+- 提高上限用 `/goal resume --tokens 800000`，数值为新的总额，未指定的限制保持不变。`--max-rounds` 仍限制每次启动或恢复的轮数。使用 `--no-save` 只能在当前进程内恢复。
+- 权限沿用当前进程的设置。只读时可做调查和验收记录。启用工具白名单的 Agent 需允许 `update_goal`。模型提交[验收依据](tools.md#目标验收)且最终答复通过检查后，完成返回退出码 0。受阻、预算耗尽或轮次用尽返回 1。验收依据由模型提供，重要结果仍需核对测试记录。
+
 ## 交互命令
 
-增强终端输入 `/` 默认列出 `/clear`、`/resume`、`/status`、`/model`、`/permissions`、`/skills`、`/search`、`/settings`、`/shell`、`/compact`、`/clarify`、`/help`、`/quit`。有待续任务时增加 `/continue`，有进程记录时增加 `/jobs`。只读查看会话时仅推荐允许的操作，并提供 `/takeover`。可输入命令前缀查找高级和兼容操作。启动参数分为 `miniagent --help`（常用）和 `miniagent --help-all`（全部）。
+增强终端输入 `/` 默认列出 `/clear`、`/resume`、`/status`、`/model`、`/permissions`、`/skills`、`/search`、`/settings`、`/shell`、`/compact`、`/clarify`、`/goal`、`/help`、`/quit`。有待续任务时增加 `/continue`，有进程记录时增加 `/jobs`。只读查看会话时仅推荐允许的操作，并提供 `/takeover`。可输入命令前缀查找高级和兼容操作。启动参数分为 `miniagent --help`（常用）和 `miniagent --help-all`（全部）。
 
 在本机前台终端单独输入 `/shell`，从工作区启动交互 Shell，输入 `exit` 返回原会话。Linux、macOS 和 Termux 优先使用 `$SHELL`，再找 Bash、sh；Windows 依次尝试 PowerShell 7、Windows PowerShell、cmd。`ask` 模式确认启动一次，`read-only` 禁用。内部命令以当前用户权限直接执行，不逐条审批，不受 `/jobs` 管理。MiniAgent 不采集 Shell 输入输出，也不发送给模型；Shell 自身可能保存历史。`cd` 和环境变量变动不会带回会话，文件修改会保留。
 
@@ -242,6 +267,7 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 | `/rename 标题`、`/archive [ID]` | 重命名当前会话、归档指定或当前会话 |
 | `/resume` | 搜索和恢复会话，→ 查看更多操作；列表底部或 `/resume manage` 进入归档、工作区和存储管理。支持 `/resume ID` 和 `/resume latest` |
 | `/continue` | 继续未完成的任务，或重试失败的模型请求；不接受参数 |
+| `/goal [目标]` | [设置或查看目标](#目标模式)，用 `/goal resume` 恢复，`/goal clear` 清除 |
 | `/jobs` | 查看进程详情；增强终端有运行中的进程时可选择并确认停止 |
 | `/cancel JOB_ID` | 停止指定的后台任务及其子进程 |
 | `/save` | 保存；`--no-save` 下提示当前不保存 |

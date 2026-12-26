@@ -69,6 +69,45 @@ class CLITests(StorageCase):
             self.assertEqual(code, 0, output)
             self.assertEqual("## Planning" in requests[0][0]["content"], bool(flags))
 
+    def test_goal_cli_explicit_resume_and_clear(self):
+        from tests.test_goals import report, tools
+        code, output, _, _ = self.invoke(["--goal", "--max-rounds", "1", "-p", "verify"],
+                                         [tools(report("active", "read files", "progress"))])
+        self.assertEqual(code, 1, output)
+        self.assertIn("已暂停", output)
+        code, output, requests, _ = self.invoke(["--resume"], stdin="/goal\n/quit\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("read files", output)
+        self.assertFalse(requests)
+        code, output, requests, _ = self.invoke(["--resume", "--goal"], [tools(report()), completion("finished")])
+        self.assertEqual(code, 0, output)
+        self.assertIn("finished", output)
+        self.assertIn("已完成", output)
+        self.assertEqual(len(requests), 2)
+        code, output, requests, _ = self.invoke(["--resume"], stdin="/goal clear\n/goal\n/quit\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("暂无目标", output)
+        self.assertFalse(requests)
+
+    def test_goal_slash_command_and_cli_blocked_exit(self):
+        from tests.test_goals import report, tools
+        code, output, requests, _ = self.invoke(["--read-only", "--no-save"], [tools(report()), completion()],
+                                                stdin="/goal inspect\n/goal\n/quit\n")
+        self.assertEqual(code, 0, output)
+        self.assertIn("已完成", output)
+        self.assertEqual(requests[0][-1]["content"], "inspect")
+        code, output, _, _ = self.invoke(["--goal", "inspect"], [tools(report("blocked")), completion()])
+        self.assertEqual(code, 1, output)
+        self.assertIn("受阻", output)
+
+    def test_goal_flag_constraints(self):
+        from miniagent.cli import parse_options
+        for args in (["--goal"], ["--goal-until", "09:00", "-p", "work"],
+                     ["--goal", "--view", "latest"], ["--goal", "--resume", "--clarify"],
+                     ["--goal", "-p", "work", "--goal-tokens", "-1"]):
+            with self.subTest(args=args), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                parse_options(args)
+
     def test_one_shot_saves_redacted_conversation_and_displays_answer(self):
         code, output, requests, _ = self.invoke(["-p", "test-secret-key test"], [completion("finished test-secret-key")])
         self.assertEqual(code, 0)

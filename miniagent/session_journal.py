@@ -2,7 +2,8 @@
 import json
 
 JOURNAL_FIELDS = ("provider", "model", "updated_at", "last_message_at", "last_user_input_at",
-                  "summary", "context_start", "status", "active_turn", "paused_turns", "usage", "context_measurement")
+                  "summary", "context_start", "status", "active_turn", "paused_turns", "usage", "context_measurement",
+                  "goal")
 
 
 def journal_path(path):

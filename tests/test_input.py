@@ -83,7 +83,8 @@ class EnhancedInputTests(unittest.TestCase):
         choices = self.choices("/")
         self.assertEqual({c.text for c in choices}, {
             "/clear", "/resume", "/status", "/model", "/permissions", "/skills",
-            "/search", "/compact", "/clarify", "/settings", "/shell", "/help", "/quit"})
+            "/search", "/compact", "/clarify", "/goal", "/settings", "/shell", "/help", "/quit"})
+        self.assertEqual([c.text for c in self.choices("/goal r")], ["resume"])
         self.assertEqual([c.text for c in self.choices("/", menu=lambda: {"jobs"})], ["/jobs"])
         self.assertEqual([c.text for c in self.choices("/image s")], ["screenshot"])
         self.assertEqual([c.text for c in self.choices("/resume m")], ["manage"])

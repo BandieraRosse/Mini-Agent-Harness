@@ -8,6 +8,16 @@ def rendered(record, detailed=False):
 
 
 class PresentationTests(unittest.TestCase):
+    def test_goal_evidence_is_visible_and_detailed_view_preserves_arguments(self):
+        evidence = "验证结果" * 50
+        record = ToolRecord("update_goal", {"status": "complete", "evidence": evidence},
+                            {"ok": True, "status": "complete"})
+        text = rendered(record)
+        self.assertIn("提交验收", text)
+        self.assertIn("验证结果", text)
+        self.assertNotIn(evidence, text)
+        self.assertIn(evidence, rendered(record, True))
+
     def test_plan_summary_and_full_steps(self):
         step = "检查" * 70
         args = dict(plan=[dict(step=step, status="pending")], explanation="新增验证")

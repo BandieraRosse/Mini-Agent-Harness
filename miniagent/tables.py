@@ -1,4 +1,6 @@
 """Terminal tables made from styled cells, measured in display columns."""
+import unicodedata
+
 _get_cwidth = None
 
 
@@ -9,13 +11,31 @@ def get_cwidth(text):
             from prompt_toolkit.utils import get_cwidth as pt_cwidth
             _get_cwidth = pt_cwidth
         except ImportError:  # Plain mode also works without the enhanced terminal.
-            import unicodedata
-
             def _fallback(value):
                 return sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1
                            for c in value if not unicodedata.combining(c))
             _get_cwidth = _fallback
     return _get_cwidth(text)
+
+
+def clip_middle(text, limit):
+    """Keep both ends of paths and diagnostics within a terminal cell budget."""
+    def cells(c):
+        if unicodedata.combining(c):
+            return 0
+        return 2 if unicodedata.east_asian_width(c) in "WF" else 4 if c == "\t" else 1
+
+    def take(chars, budget):
+        for char in chars:
+            budget -= cells(char)
+            if budget < 0:
+                break
+            yield char
+
+    if len(text) <= limit and sum(map(cells, text)) <= limit:
+        return text
+    left = limit // 2
+    return "".join(take(text, left)) + "…" + "".join(take(reversed(text), limit - left - 1))[::-1]
 
 
 def _wrap(cell, limit):

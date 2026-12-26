@@ -1,7 +1,21 @@
 """Display a provisional response and reconcile it after validation."""
 
 from .messages import MessageDisplay, classify
+from .sessions import now
 from .transport import APIError
+
+
+def failure_diagnostic(session, error, stage):
+    detail = "Provider returned an error" if getattr(error, "provider_error", False) else str(error)
+    return session.redact.value({
+        'session_id': session.data['id'], 'stage': stage,
+        'provider': session.data['provider'], 'model': session.data['model'],
+        'error_type': type(error).__name__, 'time': now(),
+        'request_id': getattr(error, 'request_id', None), 'http_status': getattr(error, 'status', None),
+        'error': session.redact(' '.join(detail.split()))[:1000],
+        **({'stream_started': True} if getattr(error, 'stream_started', False) else {}),
+        **({'transport': 'chat/sse', 'stream': error.stream} if hasattr(error, 'stream') else {}),
+    })
 
 
 def validate_reply(choice, history):

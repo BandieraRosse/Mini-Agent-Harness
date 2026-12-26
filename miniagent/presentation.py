@@ -9,10 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import re
-import unicodedata
 
 from .activity import command_times
 from .budget import ALL_EDIT_TOOLS
+from .tables import clip_middle as _clip
 
 
 def terminal_text(value):
@@ -93,26 +93,6 @@ def preview_args(name, arguments):
     except ValueError:
         return {}
     return {"path": path} if isinstance(path, str) and path else {}
-
-
-def _clip(text, limit):
-    """Keep both ends of paths and diagnostics within a terminal cell budget."""
-    def cells(c):
-        if unicodedata.combining(c):
-            return 0
-        return 2 if unicodedata.east_asian_width(c) in "WF" else 4 if c == "\t" else 1
-
-    def take(chars, budget):
-        for char in chars:
-            budget -= cells(char)
-            if budget < 0:
-                break
-            yield char
-
-    if len(text) <= limit and sum(map(cells, text)) <= limit:
-        return text
-    left = limit // 2
-    return "".join(take(text, left)) + "…" + "".join(take(reversed(text), limit - left - 1))[::-1]
 
 
 def _short(value, limit=160):
@@ -261,6 +241,9 @@ def _edit_heading(record, name, args, result):
 
 def _action_heading(record, width, path):
     name, args, result = record.name, record.args, record.result or {}
+    if name == "update_goal":
+        state = {"active": "进度", "complete": "提交验收", "blocked": "报告阻碍"}
+        return "目标", state.get(str(args.get("status")), ""), ""
     if name == "update_plan":
         progress = f" · {result.get('completed')}/{result.get('total')}" if result.get("ok") else ""
         return "任务计划", "", progress
@@ -644,7 +627,13 @@ def _plan_body(args, width, detailed):
 
 
 def _tool_content(record, result, detailed, failed, width, interactive, generic_exit):
-    if record.name == "update_plan" and result.get("ok"):
+    if record.name == "update_goal" and result.get("ok"):
+        text = terminal_text(record.args.get("evidence", ""))
+        if detailed:
+            yield from _block("模型记录", text)
+        else:
+            yield "class:tool.muted", "  " + _clip(" ".join(text.split()), max(8, width - 4)) + "\n"
+    elif record.name == "update_plan" and result.get("ok"):
         yield from _plan_body(record.args, width, detailed)
     elif detailed:
         if record.preview_arguments:

@@ -82,7 +82,7 @@ def payload(config, messages, tools, stream, *, allow_grammar=True, prompt_cache
         phase = message.get("phase")
         if message.get("completion_deferred"):
             phase = "commentary"
-            content = "Unaccepted draft; required job results were still pending:\n" + (content or "")
+            content = "Unaccepted draft; required checks were still pending:\n" + (content or "")
         elif message.get("phase_missing"):
             content = "Previous reply with unconfirmed phase:\n" + (content or "")
         message = for_replay(message, config)

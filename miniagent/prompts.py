@@ -42,6 +42,17 @@ def runtime_notice(message):
     return f"{message['runtime_notice']}\n发送给模型的提示原文\n{message['content']}"
 
 
+def active_messages(session, tools):
+    active = session.active_messages()
+    if changes := getattr(tools, "skill_catalog_changes", None):
+        # Compaction can change the length of the prefix relative to the archive.
+        shift = len(active) - len(session.messages)
+        for position, delta in reversed(changes()):
+            active.insert(position + shift, {"role": "user", "content":
+                          "MiniAgent runtime: Available Skills changes (metadata only): " + delta})
+    return active
+
+
 def fixed_messages(fixed, tools):
     messages = active_instructions(fixed, tools.schemas)
     catalog_fn = getattr(tools, "base_skill_catalog", None) or getattr(tools, "skill_catalog", None)

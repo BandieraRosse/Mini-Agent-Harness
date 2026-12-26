@@ -188,6 +188,9 @@ def status_rows(app):
                  ("会话", f"{session.data['id']} · {session.data['status']} · {len(session.messages)} 条消息")])
     if session.data.get("agent_profile") and not ui.browser:
         rows.append(("配置预设", session.data["agent_profile"]))
+    if goal := session.data.get("goal"):
+        from .goals import summary
+        rows.append(("目标", summary(goal) + " · " + goal["objective"][:120]))
     rows.extend([("接口", detail), ("能力", capability_status(agent, args.vision, compact=True, search_visible=ui.browser)),
                  ("限制", f"输入预算 {agent.input_budget:,} {unit} · 输出上限 {config.max_tokens:,} tokens")])
     if not ui.has_status_bar or ui.browser:
@@ -243,6 +246,23 @@ def work(app, command, argument):
         if not ui.run_action(lambda: agent.compact(force=True, **options), client=agent.client,
                              processes=app.processes, allow_input=True):
             ui.notice("当前没有需要压缩的较早上下文。")
+
+
+def show_stop(app, *, paused):
+    ui = app.ui
+    ui.end_stream()
+    if not paused and ui.editor is None:
+        app.processes.cancel_all()
+    from .goals import continuing
+    if continuing(app.agent) and app.session.data["goal"]["status"] == "budget_limited":
+        ui.notice("用 /goal 查看目标，用 /goal resume 调整预算后继续。")
+    elif paused:
+        ui.notice("已暂停，可用 /continue 继续。" if app.agent.can_continue else "操作已中断。")
+    else:
+        ui.notice("当前工作已中断；输入 /continue 可继续任务。" if app.agent.can_continue
+                  else "当前工作已中断；可以继续输入。")
+    if paused and (running := sum(not row["complete"] for row in app.processes.list_jobs())):
+        ui.notice(f"仍有 {running} 个进程在运行。用 /jobs 查看，/cancel ID 停止。")
 
 
 def manage_jobs(app):
@@ -393,6 +413,10 @@ def dispatch(app, prompt):
     command, argument = parts[0], parts[1].strip() if len(parts) == 2 else ""
     if command == "/stats":  # Legacy spelling, deliberately absent from completion.
         command = "/usage"
+    if command == "/goal":
+        from .goal_commands import command as goal_command
+        goal_command(app, argument)
+        return False
     if command in {"/exit", "/quit"}:
         app.session.flush()
         return True
