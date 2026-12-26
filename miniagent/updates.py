@@ -13,6 +13,7 @@ from .tables import get_cwidth
 
 
 UPDATE_SOURCE = 'http://124.221.221.10:8765'
+UPDATE_CHECK_COOLDOWN = 6 * 3600
 
 UPDATE_STYLES = {
     'update.box': 'bg:#34373d #e5e7eb',
@@ -471,28 +472,95 @@ def version_details():
     return f"Commit: {COMMIT}\nRelease: {release}\nSHA-256: {digest or 'unknown'}\nUpdate source: {UPDATE_SOURCE}"
 
 
-def check_for_update(ui):
+def _release_markers():
     release = Path(__file__).resolve().parent.parent
     marker = release / '.release-sha256'
     launcher_record = release / '.launcher-directory'
     if not marker.is_file() or not launcher_record.is_file():
-        return False
+        return None
+    return release, marker, launcher_record
 
+
+def _cooldown_active(stamp_path, cooldown):
+    if cooldown <= 0:
+        return False
+    try:
+        last = float(stamp_path.read_text(encoding='ascii').strip())
+    except (OSError, ValueError):
+        return False
+    return 0 <= time.time() - last < cooldown
+
+
+def _touch_check_stamp(stamp_path):
+    try:
+        stamp_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        stamp_path.write_text(f'{int(time.time())}\n', encoding='ascii')
+    except OSError:
+        pass
+
+
+def _probe_update(marker, launcher_record, *, ignore_skipped=False):
     from . import _installer as installer  # Included by the portable release builder.
 
     skipped = user_directory() / 'skipped-update'
-    try:
-        installed_digest = marker.read_text(encoding='ascii').strip()
-        manifest = installer.release_manifest(installer.download(
-            UPDATE_SOURCE + '/manifest.json', 16_384, timeout=2, direct=True, quiet=True))
-        version, digest = manifest['version'], manifest['sha256']
-        if digest == installed_digest or not _supported_version(version):
-            return False
-        if skipped.is_file() and skipped.read_text(encoding='ascii').strip() == digest:
-            return False
-        bin_dir = Path(launcher_record.read_text(encoding='utf-8'))
-    except (OSError, ValueError, KeyboardInterrupt):
+    installed_digest = marker.read_text(encoding='ascii').strip()
+    manifest = installer.release_manifest(installer.download(
+        UPDATE_SOURCE + '/manifest.json', 16_384, timeout=2, direct=True, quiet=True))
+    version, digest = manifest['version'], manifest['sha256']
+    if digest == installed_digest or not _supported_version(version):
+        return None
+    if not ignore_skipped and skipped.is_file() and skipped.read_text(encoding='ascii').strip() == digest:
+        return None
+    bin_dir = Path(launcher_record.read_text(encoding='utf-8'))
+    return installer, manifest, version, digest, bin_dir, skipped
+
+
+def start_background_update_check(ui, *, cooldown=UPDATE_CHECK_COOLDOWN):
+    """Check for portable release updates without blocking interactive startup."""
+    markers = _release_markers()
+    if markers is None:
+        return None
+    _, marker, launcher_record = markers
+    stamp = user_directory() / 'last-update-check'
+    if _cooldown_active(stamp, cooldown):
+        return None
+
+    def worker():
+        _touch_check_stamp(stamp)
+        try:
+            found = _probe_update(marker, launcher_record)
+        except (OSError, ValueError, KeyboardInterrupt):
+            return
+        if found is None:
+            return
+        _, manifest, version, _, _, _ = found
+        size_note = f'（{_format_size(manifest["size"])}）' if manifest.get('size') else ''
+        ui.notice(f'发现 MiniAgent 更新 {__version__} → {version}{size_note}；输入 /update 查看并安装。')
+
+    thread = threading.Thread(target=worker, name='miniagent-update-check', daemon=True)
+    thread.start()
+    return thread
+
+
+def check_for_update(ui, *, announce_current=False):
+    markers = _release_markers()
+    if markers is None:
+        if announce_current:
+            ui.notice('当前为源码或开发安装，不支持在线更新。')
         return False
+    release, marker, launcher_record = markers
+    _touch_check_stamp(user_directory() / 'last-update-check')
+    try:
+        found = _probe_update(marker, launcher_record, ignore_skipped=announce_current)
+    except (OSError, ValueError, KeyboardInterrupt) as error:
+        if announce_current:
+            ui.notice(f'检查更新失败：{error}')
+        return False
+    if found is None:
+        if announce_current:
+            ui.notice(f'当前已是最新版本（MiniAgent {__version__}）。')
+        return False
+    installer, manifest, version, digest, bin_dir, skipped = found
 
     try:
         size_note = f'（{_format_size(manifest["size"])}）' if manifest.get('size') else ''

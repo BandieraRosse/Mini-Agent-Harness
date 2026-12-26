@@ -17,7 +17,7 @@ pdf = ["pypdf>=5"]
 dev = ["lizard==1.26.1", "ruff==0.12.12", "coverage==7.10.6"]
 
 [project.scripts]
-miniagent = "miniagent.cli:main"
+miniagent = "miniagent.launcher:main"
 
 [tool.setuptools]
 packages = ["miniagent", "miniagent.tools", "miniagent.rag"]

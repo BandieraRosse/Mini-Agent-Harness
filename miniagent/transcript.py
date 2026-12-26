@@ -340,15 +340,63 @@ class Transcript:
                 last_group = None
             yield from self._record_parts(event, width)
 
+    def _event_cache_key(self, event, width):
+        secrets = len(self.redact.secrets) if hasattr(self.redact, 'secrets') else 0
+        enhanced = self.editor is not None
+        if isinstance(event, TextRecord):
+            if event is getattr(self, 'stream_record', None):
+                return None
+            return ('text', width, self.detailed, event.expanded, enhanced, secrets,
+                    len(event.text), event.elapsed, event.body_tokens, event.style, event.markdown)
+        if isinstance(event, ToolRecord):
+            if event.streaming or event.status_provider is not None or event.result is None:
+                return None
+            detailed = self.detailed or event.expanded
+            if detailed and not self.detailed and event.name == 'run_command':
+                return None
+            return ('tool', width, self.detailed, event.expanded, enhanced, secrets,
+                    event.linked_poll, event.compact_hidden, event.elapsed)
+        if isinstance(event, SummaryRecord):
+            if event is getattr(self, 'summary_record', None):
+                return None
+            return ('summary', width, self.detailed, event.expanded, enhanced, secrets,
+                    len(event.text), event.elapsed, event.interrupted, event.full)
+        if isinstance(event, (TableRecord, ChangeSummary)):
+            return (type(event).__name__, width, self.detailed, event.expanded, enhanced, secrets)
+        return None
+
+    def _safe_parts(self, event, parts, width):
+        cache = getattr(self, '_event_cache', None)
+        if cache is None:
+            cache = self._event_cache = {}
+        key = self._event_cache_key(event, width)
+        if key is None:
+            return [(style, self._safe(text)) for style, text in parts]
+        cached = cache.get(id(event))
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        safe = [(style, self._safe(text)) for style, text in parts]
+        if len(cache) > max(256, len(self.events) * 2):
+            cache.clear()
+        cache[id(event)] = (key, safe)
+        return safe
+
     def _record_parts(self, event, width):
         if isinstance(event, CompactRecord) and event.use_sections(self.detailed):
             yield from event.records(width, self.detailed)
             return
+        cache = getattr(self, '_event_cache', None)
+        key = self._event_cache_key(event, width)
+        if cache is not None and key is not None:
+            cached = cache.get(id(event))
+            if cached is not None and cached[0] == key:
+                yield event, cached[1]
+                return
         parts = list(self._event_parts(event, width))
         if event.expanded and not self.detailed and not isinstance(event, TextRecord):
             if sum(text.count('\n') for _, text in parts) > 6:
                 parts.append(('class:fold', '  ▴ 收起\n'))
-        yield event, parts
+        yield event, self._safe_parts(event, parts, width) if key is not None else parts
 
     def toggle_record(self, event):
         with self._lock:
@@ -371,10 +419,14 @@ class Transcript:
                 if isinstance(event, (ToolRecord, Fold, ChangeSummary, SummaryRecord, CompactRecord, CompactSection)) or (
                         isinstance(event, TextRecord) and event.long_input()):
                     targets[len(result)] = (event, len(parts))
-                result.extend(parts)
+                if event is not None and self._event_cache_key(event, width) is not None:
+                    result.extend(parts)
+                else:
+                    result.extend((style, self._safe(text)) for style, text in parts)
             if self._approval is not None:
-                self._approval_fragments(result)
-            result = [(style, self._safe(text)) for style, text in result]
+                approval = []
+                self._approval_fragments(approval)
+                result.extend((style, self._safe(text)) for style, text in approval)
             if start == 0:
                 self._fold_targets = targets
                 self._fragment_width = width

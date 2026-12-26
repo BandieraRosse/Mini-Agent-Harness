@@ -516,3 +516,36 @@ class PromptCalibration:
         # A compact request replaces the tools. Reserve its own schema in full.
         local = request_size(messages[:count], [], config) if compact else row["local"]
         return row["measured"] + max(0, size - local)
+
+
+def context_usage_key(agent, image_reserve):
+    """Cheap structural key for caching Agent.context_usage() across UI redraws."""
+    data = agent.session.data
+    messages = agent.session.messages
+    config = agent.client.config
+    schemas = agent.tools.schemas
+    measurement = agent.calibration.measurement
+    catalog_fn = getattr(agent.tools, "base_skill_catalog", None) or getattr(agent.tools, "skill_catalog", None)
+    catalog = catalog_fn() if getattr(agent.tools, "skills", None) and catalog_fn else ""
+    msg_sig = tuple(
+        (id(m), len(m["content"]) if isinstance(m.get("content"), str) else id(m.get("content")),
+         len(m["tool_calls"]) if isinstance(m.get("tool_calls"), list) else 0)
+        if isinstance(m, dict) else id(m)
+        for m in messages
+    )
+    fixed_sig = tuple(
+        (id(m), len(m["content"]) if isinstance(m, dict) and isinstance(m.get("content"), str) else id(m))
+        for m in agent.fixed
+    )
+    return (
+        msg_sig, fixed_sig,
+        data.get("context_start", 0), data.get("context_preview_until", 0),
+        data.get("summary", ""), data.get("context_observation", ""), bool(data.get("context_failure")),
+        json.dumps(data.get("context_refs"), sort_keys=True) if "context_refs" in data else None,
+        getattr(config, "provider", None), getattr(config, "base_url", None), getattr(config, "model", None),
+        getattr(config, "uses_responses", None), getattr(config, "search_mode", None),
+        getattr(config, "reasoning_effort", None), getattr(config, "grammar_mode", None),
+        tuple(s.get("function", {}).get("name") for s in schemas), catalog,
+        measurement.get("count"), measurement.get("digest"), measurement.get("measured"),
+        image_reserve, agent.context_chars, agent.context_tokens,
+    )

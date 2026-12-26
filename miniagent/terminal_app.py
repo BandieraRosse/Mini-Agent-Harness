@@ -32,7 +32,7 @@ from .input import (MenuBack, menu_hint, register_approval, TaskMenu, cancel_hin
                     register_completion_bindings, register_editing_bindings, register_paging)
 from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
                               draw_transcript_bar, fold_rows, follow_frame, highlight_range, pinned_user, root_layout,
-                              wrap_transcript)
+                              wrap_transcript_incremental)
 from .session_picker import register_picker_keys
 from .transcript import format_duration
 
@@ -184,7 +184,7 @@ def build_app(terminal, styles):
     user_rows, indented = set(), set()
     user_headings = []
     snapshot, rows, row_starts = [], [Point(0, 0)], [0]
-    cached, fold_map, viewport_width = None, {}, 1
+    cached, fold_map, viewport_width, wrap_state = None, {}, 1, None
     selection = {'start': None, 'end': None, 'dragging': False, 'edge': 0, 'text': '', 'tabs': [], 'decorations': []}
     drag_task, activity = None, TranscriptActivity()
     history_generation, shown_approval = terminal._history_generation, None
@@ -216,7 +216,7 @@ def build_app(terminal, styles):
         return ''
 
     def content():
-        nonlocal snapshot, rows, row_starts, cached
+        nonlocal snapshot, rows, row_starts, cached, wrap_state
         nonlocal user_rows, indented, history_generation, shown_approval
         width = viewport_width
         with terminal._lock:
@@ -242,7 +242,7 @@ def build_app(terminal, styles):
             (snapshot, selection['tabs'], selection['decorations'],
              user_rows, indented) = _transcript_layout(fragments)
             selection['text'] = fragment_list_to_text(snapshot)
-            rows, row_starts = wrap_transcript(selection['text'], width, line_prefix)
+            rows, row_starts, wrap_state = wrap_transcript_incremental(selection['text'], width, line_prefix, wrap_state)
             cached = (fragments, width, targets)
         if not held:
             return snapshot
@@ -685,7 +685,7 @@ def build_app(terminal, styles):
         _menu_pane(terminal, task_menu, menu_window, choosing), footer, lambda: app.output.get_size().columns)
     app = UnifiedApplication(layout=Layout(root, focused_element=control), key_bindings=bindings,
                       full_screen=True, mouse_support=True, style=Style.from_dict(styles),
-                      min_redraw_interval=0.1, terminal_size_polling_interval=0.1,
+                      min_redraw_interval=0.03, terminal_size_polling_interval=0.1,
                       input=terminal.editor.app.input, output=terminal.editor.app.output)
 
     app.before_render += lambda _: highlight_command(buffer)

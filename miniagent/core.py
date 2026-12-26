@@ -22,7 +22,7 @@ from .config import DEFAULT_OUTPUT_TOKENS
 from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute, observation
 from .messages import unapplied_marker
 from .reply import ReplyDisplay, discard_reply, validate_reply
-from .budget import CONTEXT_TOKENS, PromptCalibration, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
+from .budget import CONTEXT_TOKENS, PromptCalibration, context_usage_key, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
 from .prompts import fixed_messages, inject_sudo_notice, inject_turn_skills, instruction
 from .responses import sync_cache_key
 from .tools.messaging import SessionChannel
@@ -46,6 +46,7 @@ class Agent:
         self.context_tokens = context_tokens
         self.phase_diagnostics = phase_diagnostics
         self.vision = "auto"
+        self._usage_cache = None
         self.inbox = SessionChannel(session, ui, tools)
         if hasattr(ui, "inbox"):
             ui.inbox = self.inbox
@@ -68,7 +69,10 @@ class Agent:
         return len(json.dumps(value, ensure_ascii=False)) if self.context_chars is not None else estimate_tokens(value)
 
     def context_usage(self):
-        return self._request_size(self.request_messages(fit=False), tokens=True), self.context_tokens
+        key = context_usage_key(self, images.reserve(self.session))
+        if self._usage_cache is None or self._usage_cache[0] != key:
+            self._usage_cache = (key, (self._request_size(self.request_messages(fit=False), tokens=True), self.context_tokens))
+        return self._usage_cache[1]
 
     def compaction_threshold(self):
         b = self.compaction_budgets

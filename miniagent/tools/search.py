@@ -10,7 +10,6 @@ from pathlib import Path
 from ..tool_errors import ToolError
 
 
-from .regex_worker import regex_worker
 from .files import _bounded_text, _protected, _credential_directory, MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE
 from .rg_search import GitIgnore, RgContext, detect_rg, rg_find_files, rg_search_text
 
@@ -289,7 +288,11 @@ class SearchTools:
             rg_result = rg_search_text(ctx, base, params, terms, regex=regex, prefix=prefix)
             if rg_result is not None:
                 return rg_result
-        context = regex_worker(query, params.case_sensitive, self._check_cancelled) if regex else nullcontext()
+        if regex:
+            from .regex_worker import regex_worker
+            context = regex_worker(query, params.case_sensitive, self._check_cancelled)
+        else:
+            context = nullcontext()
         with context as worker:
             return self._scan_text(base, params, terms, worker)
 

@@ -39,7 +39,7 @@ class Console:
             if keys:
                 self.channel.send("keys", [(key.key, key.data) for key in keys])
             if not flush:
-                delay = 1.0 if ssh_terminal() else .5
+                delay = 0.5 if ssh_terminal() else 0.05
                 self.timer = asyncio.get_running_loop().call_later(delay, self.read, True)
         except (OSError, EOFError, ValueError):
             self.channel.close()

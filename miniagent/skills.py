@@ -15,11 +15,89 @@ MAX_HEADER = 16_384
 MAX_TEXT = 64_000
 
 
+_SIMPLE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+_YAML_SPECIAL_START = frozenset("'\">&*!|%@`[{?-")
+_YAML_BOOL_OR_NULL = {"true": True, "false": False, "null": None, "~": None}
+
+
+def _fast_scalar(raw):
+    if not raw:
+        return None
+    if raw[0] == '"':
+        if len(raw) < 2 or raw[-1] != '"':
+            return None
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return None
+        return value if isinstance(value, str) else None
+    if raw[0] in _YAML_SPECIAL_START or " #" in raw or ": " in raw or raw.endswith(":"):
+        return None
+    lower = raw.lower()
+    if lower in _YAML_BOOL_OR_NULL:
+        return _YAML_BOOL_OR_NULL[lower]
+    if raw[0] in "0123456789+-.":
+        return None
+    return raw
+
+
+_YAML_MISS = object()
+
+
+def _parse_fast_value(value_text):
+    value = _fast_scalar(value_text)
+    if value is None and value_text.lower() not in ("null", "~"):
+        return _YAML_MISS
+    return value
+
+
+def _fast_line(raw_line):
+    stripped = raw_line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    indent = len(raw_line) - len(raw_line.lstrip(" "))
+    key, sep, rest = stripped.partition(":")
+    if stripped in ("---", "...") or not sep or not _SIMPLE_KEY.fullmatch(key):
+        return _YAML_MISS
+    return indent, key, rest.strip()
+
+
+def _fast_yaml(text):
+    """Parse flat or single-nested key/scalar YAML without importing ruamel.yaml."""
+    if "\t" in text:
+        return None
+    result, nested = {}, None
+    for raw_line in text.splitlines():
+        parsed = _fast_line(raw_line)
+        if parsed is None:
+            continue
+        if parsed is _YAML_MISS:
+            return None
+        indent, key, value_text = parsed
+        if indent == 0 and not value_text:
+            if key in result:
+                return None
+            nested = result[key] = {}
+            continue
+        target = result if indent == 0 else nested
+        value = _parse_fast_value(value_text) if target is not None and value_text and key not in target else _YAML_MISS
+        if value is _YAML_MISS:
+            return None
+        target[key] = value
+        if indent == 0:
+            nested = None
+    return result or None
+
+
 def _yaml(data):
+    text = data.decode("utf-8")
+    fast = _fast_yaml(text)
+    if fast is not None:
+        return fast
     from ruamel.yaml import YAML, YAMLError
 
     try:
-        result = YAML(typ="safe", pure=True).load(data.decode("utf-8"))
+        result = YAML(typ="safe", pure=True).load(text)
     except (YAMLError, RecursionError, OverflowError) as exc:
         raise ValueError("Invalid Skill YAML") from exc
     if not isinstance(result, dict):
@@ -128,9 +206,12 @@ class SkillLibrary:
                     errors.append(f"{scope}:{name}")
 
         self.discovered = entries
-        self.entries = {k: v for k, v in entries.items() if k not in self.disabled
-                        and (self.allowed is None or k in self.allowed)}
+        self.apply_filters()
         self.errors = errors
+
+    def apply_filters(self):
+        self.entries = {k: v for k, v in self.discovered.items() if k not in self.disabled
+                        and (self.allowed is None or k in self.allowed)}
 
     def list(self, scope=None):
         seen = set()

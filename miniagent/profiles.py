@@ -5,22 +5,21 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from . import images, rag, skills
-from .rag import knowledge
+from . import rag, skills
 from .config import write_private
-from .skill_admin import _name, validate
-from .storage import checked
-from .tools.files import _protected
+from .storage import checked, workspace_root
 
 
-def bind(app):
+def bind(app, *, refresh_skills=True):
     tools = app.agent.tools
     name = app.session.data.get("agent_profile")
     app.skills.disabled = set()
     tools.links = {}
     tools.has_corpus = False
     profile = None
-    if knowledge.location(app.workspace).is_file():
+    db_path = checked(workspace_root(app.workspace) / "knowledge.sqlite3")
+    if db_path.is_file():
+        from .rag import knowledge
         with knowledge.connect(app.workspace) as db:
             rag_enabled = bool(getattr(tools, "rag_enabled", False))
             tools.has_corpus = bool(db.libraries()) if rag_enabled else False
@@ -33,7 +32,10 @@ def bind(app):
     tools.profile = profile
     app.agent.fixed = fixed(app)
     app.skills.allowed = (profile or {}).get("skills")
-    app.skills.refresh()
+    if refresh_skills:
+        app.skills.refresh()
+    else:
+        app.skills.apply_filters()
 
 
 def select(app, name, profile):
@@ -80,6 +82,7 @@ def agents(app, db, op, args):
         return dict(active=current, agents=profiles, tools=list(app.agent.tools._specs))
     if op == "off":
         return select(app, None, {})
+    from .rag import knowledge
     name = knowledge.valid(args[0])
     if op != "create" and name not in profiles:
         raise ValueError("Agent 不存在")
@@ -101,11 +104,13 @@ def agents(app, db, op, args):
 
 
 def folder(app, name):
+    from .skill_admin import _name
     root = app.workspace / ".agents" / "skills" / _name(name)
     return checked(root)
 
 
 def write_skill(app, op, args):
+    from .skill_admin import validate
     name, description, body = args
     target = folder(app, name)
     if (op == "create") == target.exists():
@@ -133,6 +138,7 @@ def fixed(app):
 
 
 def destination(root, path):
+    from .tools.files import _protected
     parts = path.split("/")
     if (
         parts[0] not in ("assets", "templates", "references")
@@ -145,6 +151,9 @@ def destination(root, path):
 
 
 def resource(app, op, args):
+    from . import images
+    from .skill_admin import validate
+    from .tools.files import _protected
     root = folder(app, args[0])
     validate(root)
     if op == "show":
@@ -184,6 +193,7 @@ def manage_skill(app, db, op, args):
             k: dict(description=v.description, enabled=k in app.skills.entries)
             for k, v in app.skills.discovered.items()
         }
+    from .skill_admin import _name
     key = "workspace:" + _name(args[0])
     if key not in app.skills.discovered:
         raise ValueError("未找到工作区 Skill")

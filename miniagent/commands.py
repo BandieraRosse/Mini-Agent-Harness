@@ -1,14 +1,24 @@
 """Interactive slash commands. Application owns session transitions."""
-from . import images, management, profiles
-from .capture import capture
 from .capabilities import capability_status
 from .config import API_MODES, DISPLAYS, key_path, user_directory, write_private
 from .input import COMMON, MenuBack
 from .local_shell import open_shell, running_shell, shell_request
 from .panels import Panel, TITLES, is_panel
-from .session_picker import SessionPicker
 from .settings import edit_key, select_source
 from .ui import HELP
+
+
+def __getattr__(name):
+    if name == "capture":
+        from .capture import capture
+        globals()["capture"] = capture
+        return capture
+    if name in {"management", "images", "profiles", "session_picker"}:
+        from importlib import import_module
+        module = import_module(f".{name}", __package__)
+        globals()[name] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def skill_errors(ui, skills):
@@ -145,6 +155,7 @@ def _setting(app, action):
         ui.notice("凭据已就绪。")
     elif action == "exa":
         key, save = edit_key(ui, app.redact, "Exa API key")
+        from . import profiles
         app.agent.fixed = profiles.fixed(app)
         app.exa_key = app.agent.tools.exa_key = key
         if save:
@@ -288,6 +299,7 @@ def show_workspaces(ui):
 
 
 def image_command(app, argument):
+    from . import images
     if not argument or argument == "clear":
         if argument:
             app.pending_images.clear()
@@ -296,7 +308,8 @@ def image_command(app, argument):
         return
     images.require_images(app.config, app.args.vision)
     if argument in ("paste", "screenshot"):
-        app.add_images([capture(argument)])
+        capture_fn = globals().get("capture") or __getattr__("capture")
+        app.add_images([capture_fn(argument)])
     elif argument.startswith("#") and argument[1:].isdigit():
         app.add_images(images.archived(app.session, int(argument[1:])))
     else:
@@ -328,6 +341,7 @@ def session_command(app, command, argument):
     elif command == "/resume" and argument:
         app.load(argument)
     elif command in ("/session", "/sessions", "/resume"):
+        from .session_picker import SessionPicker
         SessionPicker(manager, argument).run()
     elif command == "/send":
         parts = argument.split(maxsplit=1)
@@ -382,10 +396,17 @@ def dispatch(app, prompt):
     if command in {"/exit", "/quit"}:
         app.session.flush()
         return True
+    if command == "/update":
+        from .updates import check_for_update
+        if check_for_update(app.ui, announce_current=True):
+            app.session.flush()
+            return True
+        return False
     if command not in VIEW_COMMANDS:
         app.manager.prepare_write()
     if session_command(app, command, argument):
         return False
+    from . import management
     if not management.handle(app, command, argument):
         local(app, command, argument)
     return False

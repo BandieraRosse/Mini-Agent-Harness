@@ -1,12 +1,22 @@
 """Build only the fixed context needed at startup; files are read on demand."""
 
-import platform
+import sys
 from pathlib import Path
 
 from .config import user_directory
 from .prompts import instruction
 from .processes import shell_description
 from .storage import workspace_root
+
+
+def _os_description():
+    if sys.platform == "win32":
+        info = sys.getwindowsversion()
+        release = "11" if info.major == 10 and info.build >= 22000 else str(info.major)
+        sp = info.service_pack.removeprefix("Service Pack ") if info.service_pack else "0"
+        return f"Windows-{release}-{info.major}.{info.minor}.{info.build}-SP{sp}"
+    import platform
+    return platform.platform()
 
 MAX_INSTRUCTIONS_BYTES = 64_000
 PROJECT_INSTRUCTION_FILES = ("AGENTS.override.md", "AGENTS.md", "Agent.md")
@@ -74,7 +84,7 @@ def fixed_messages(workspace):
     instructions = instruction("instructions")
     shell = shell_description()
     environment = (
-        f"Workspace: {workspace}\nOS: {platform.platform()}\nShell: {shell}\n"
+        f"Workspace: {workspace}\nOS: {_os_description()}\nShell: {shell}\n"
         f"MiniAgent source: {Path(__file__).resolve().parent}\n"
         f"Preferences: {user_directory() / 'config.json'}\n"
         f"MiniAgent data for this workspace: {workspace_root(workspace)}\n"

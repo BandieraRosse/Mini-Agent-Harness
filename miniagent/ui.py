@@ -19,7 +19,6 @@ from .presentation import ToolRecord, terminal_text, tool_fragments, preview_arg
 from .inline_markup import AssistantStreamFilter
 from .security import StreamRedactor
 from .reply import thought
-from .updates import UPDATE_STYLES
 
 HELP = help_text()
 STYLES = {
@@ -36,7 +35,10 @@ STYLES = {
     'pending.title': 'ansiyellow', 'pending': '#a1a8b3',
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
     'compact': '#8da8cc bold', 'usage': 'ansibrightblack', 'stats': 'ansicyan',
-    **UPDATE_STYLES,
+    'update.box': 'bg:#34373d #e5e7eb', 'update.border': 'bg:#34373d #6b7888', 'update.title': 'bg:#34373d #9adcec bold', 'update.version': 'bg:#34373d #e5e7eb bold',
+    'update.stage': 'bg:#34373d #e5e7eb bold', 'update.accent': 'bg:#34373d #7dcfff bold', 'update.bar.fill': 'bg:#34373d #7dcfff', 'update.bar.done': 'bg:#34373d #a6e3a1',
+    'update.bar.warn': 'bg:#34373d #e5c07b', 'update.bar.track': 'bg:#34373d #525866', 'update.pct': 'bg:#34373d #9adcec bold', 'update.muted': 'bg:#34373d #9aa3b2',
+    'update.value': 'bg:#34373d #e5e7eb', 'update.warn': 'bg:#34373d #e5c07b bold', 'update.ok': 'bg:#34373d #a6e3a1 bold',
     'completion-menu.completion': 'bg:#34373d #e5e7eb',
     'completion-menu.meta.completion': 'bg:#34373d #a1a8b3',
     'completion-menu.completion.current': 'bg:#9adcec #17212b bold noreverse',

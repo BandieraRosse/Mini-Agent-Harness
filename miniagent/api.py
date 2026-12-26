@@ -66,7 +66,7 @@ class ChatClient(Transport):
             "Authorization": f"Bearer {self._api_key}", "Accept": "application/json",
             "User-Agent": f"MiniAgent/{__version__}"}, method="GET")
         try:
-            with self._opener.open(request, timeout=self.config.timeout) as response:
+            with self._opener.open(request, timeout=min(self.config.timeout, 10)) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
             self.check_cancelled()
             if len(raw) > MAX_RESPONSE_BYTES:

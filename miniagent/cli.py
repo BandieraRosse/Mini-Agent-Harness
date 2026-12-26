@@ -9,6 +9,7 @@ from . import __version__, profiles, rag
 from .api import APIError, ChatClient
 from .config import DEFAULT_OUTPUT_TOKENS, PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
 from .config import API_MODES, EFFORTS, DISPLAYS, GRAMMAR_MODES, SEARCH_MODES
+from .model_cache import ModelCache
 from .model_menu import model_menu, pick_model, resolve_model_argument
 from .settings import select_source, credentials, DisconnectedClient, reuse_source
 from .context import fixed_messages
@@ -209,12 +210,15 @@ class Application:
         self.policy = None
         self.exit_reason = "normal_exit"
         self.closed = False
+        self._model_cache = ModelCache()
 
     def close(self):
         if self.closed:
             return
         self.closed = True
         try:
+            if getattr(self, "agent", None) is not None and hasattr(self.agent.client, "close"):
+                self.agent.client.close()
             if self.processes is not None:
                 self.processes.close()
         finally:
@@ -282,10 +286,6 @@ class Application:
         ui.mark_startup()
         task = args.prompt or args.task
         interactive = not task and ui.tty
-        if interactive and not args.no_update_check:
-            from .updates import check_for_update
-            if check_for_update(ui):
-                return 0
         selected = self.initial_source() if interactive and not (args.resume or args.manager) else None
         self.initialize(interactive)
         commands.search(self, "")
@@ -297,6 +297,7 @@ class Application:
                 self.change_model("", announce=False)
             except (APIError, ValueError, OSError, EOFError) as error:
                 ui.error(str(error))
+        self._model_cache.start_background_tasks(self, interactive)
         if args.manager:
             self.manager.menu()
         self.queue_files(args.image)
@@ -430,7 +431,7 @@ class Application:
                            ui, args.max_rounds, args.context_chars, args.context_tokens,
                            phase_diagnostics=args.phase_diagnostics)
         self.agent.vision = self.args.vision
-        profiles.bind(self)
+        profiles.bind(self, refresh_skills=False)
         ui.context_provider = self.agent.context_usage
         ui.threshold_provider = lambda: self.agent.compaction_threshold() if self.agent.context_chars is None else None
         ui.usage_provider = lambda: self.session.data["usage"]
@@ -562,22 +563,14 @@ class Application:
         self.agent.fixed = profiles.fixed(self)
         self.connected = True
 
-    def refresh_models(self):
-        config, ui = self.config, self.ui
-        try:
-            self.connect(saved_only=True)
-            if self.connected:
-                client = self.agent.client
-                available = ui.run_action(client.list_models, client=client)
-                self.known_models = model_menu(config, available)
-        except (APIError, ValueError, OSError) as error:
-            ui.notice(f"未能获取模型列表：{error}；可手动输入模型名称。")
+    def refresh_models(self, *, force=False):
+        self._model_cache.refresh(self, force=force)
 
     def change_model(self, model, *, announce=True, back=False):
         model, _, effort = model.partition(" ")
-        interactive = not model
-        if interactive:
-            self.refresh_models()
+        force_refresh = model == "refresh" and not effort
+        if not model or force_refresh:
+            self.refresh_models(force=force_refresh)
             picked = pick_model(self.ui, self.config, self.known_models,
                                 lambda name: self.model_config(name).reasoning_effort, back=back)
             if not picked:
@@ -587,6 +580,8 @@ class Application:
             model, effort = resolve_model_argument(self.config, self.known_models, model, effort)
         config = self.model_config(model, effort)
         client = self.make_client(config)
+        if hasattr(self.agent.client, "handoff_pool"):
+            self.agent.client.handoff_pool(client)
         self.preferences.save(config)
         self.config, self.agent.client = config, client
         self.update_header()

@@ -219,18 +219,41 @@ def follow_frame(composer, activity, visible, jump):
 
 
 def wrap_transcript(text, width, prefix):
-    rows, row_starts = [], []
-    for y, line in enumerate(text.split('\n')):
+    rows, row_starts, _ = wrap_transcript_incremental(text, width, prefix)
+    return rows, row_starts
+
+
+def wrap_transcript_incremental(text, width, prefix, previous=None):
+    lines = text.split('\n')
+    rows, row_starts, prefixes = [], [], []
+    start = 0
+    if previous is not None and previous[0] == width:
+        _, prev_lines, prev_rows, prev_starts, prev_prefixes = previous
+        limit = min(len(lines), len(prev_lines))
+        while start < limit:
+            pair = (len(prefix(start, 0)), len(prefix(start, 1)))
+            if lines[start] != prev_lines[start] or pair != prev_prefixes[start]:
+                break
+            start += 1
+        if start:
+            end_row = prev_starts[start] if start < len(prev_starts) else len(prev_rows)
+            rows = prev_rows[:end_row]
+            row_starts = prev_starts[:start]
+            prefixes = prev_prefixes[:start]
+    for y in range(start, len(lines)):
+        line = lines[y]
+        first, cont = len(prefix(y, 0)), len(prefix(y, 1))
+        prefixes.append((first, cont))
         row_starts.append(len(rows))
         rows.append(Point(0, y))
-        used = len(prefix(y, 0))
+        used = first
         for x, char in enumerate(line):
             cells = get_cwidth(Char.display_mappings.get(char, char))
             if used and used + cells > width:
                 rows.append(Point(x, y))
-                used = len(prefix(y, 1))
+                used = cont
             used += cells
-    return rows, row_starts
+    return rows, row_starts, (width, lines, rows, row_starts, prefixes)
 
 
 def highlight_range(fragments, start, end):

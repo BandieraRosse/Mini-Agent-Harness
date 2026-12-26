@@ -21,7 +21,9 @@ from .config import Config, _clean_key
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_EVENT_BYTES = 1024 * 1024
+KEEPALIVE_TTL = 60.0
 TRANSIENT_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
+_ORIG_DO_OPEN = urllib.request.AbstractHTTPHandler.do_open
 
 
 def _retry_after(value: str) -> float:
@@ -95,13 +97,64 @@ def _connection_failure(error):
     return "Connection failed; check the endpoint, network and proxy settings"
 
 
+def _raw_socket(sock):
+    return getattr(sock, "_sock", sock)
+
+
+def _close_quietly(conn):
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+def _socket_idle_healthy(sock):
+    raw = _raw_socket(sock)
+    if raw is None:
+        return False
+    try:
+        ready, _, _ = select.select([raw], [], [], 0)
+        return not ready
+    except (OSError, ValueError):
+        return False
+
+
+def _prepare_headers(req):
+    headers = dict(req.unredirected_hdrs)
+    headers.update(req.headers)
+    headers["Connection"] = "keep-alive"
+    headers = {name.title(): val for name, val in headers.items()}
+    tunnel_headers = {}
+    if req._tunnel_host and "Proxy-Authorization" in headers:
+        tunnel_headers["Proxy-Authorization"] = headers.pop("Proxy-Authorization")
+    return headers, tunnel_headers
+
+
+def _drain_chunked_eof(resp, raw_sock):
+    if resp.chunk_left not in (None, 0) or raw_sock is None:
+        return False
+    previous = raw_sock.gettimeout()
+    try:
+        raw_sock.settimeout(0.02)
+        return resp.read(1) == b"" and resp.isclosed()
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        try:
+            raw_sock.settimeout(previous)
+        except OSError:
+            pass
+
+
 class _HTTPHandler(urllib.request.HTTPHandler):
     def __init__(self, client):
         super().__init__()
         self.client = client
 
     def http_open(self, request):
-        return self.do_open(lambda host, **kw: self.client._connection(http.client.HTTPConnection, host, **kw), request)
+        if urllib.request.AbstractHTTPHandler.do_open is not _ORIG_DO_OPEN:
+            return self.do_open(lambda host, **kw: self.client._connection(http.client.HTTPConnection, host, **kw), request)
+        return self.client._open_pooled(http.client.HTTPConnection, request, "http")
 
 
 class _HTTPSHandler(urllib.request.HTTPSHandler):
@@ -110,8 +163,10 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         self.client = client
 
     def https_open(self, request):
-        return self.do_open(lambda host, **kw: self.client._connection(http.client.HTTPSConnection, host, **kw), request,
-                            context=self._context)
+        if urllib.request.AbstractHTTPHandler.do_open is not _ORIG_DO_OPEN:
+            return self.do_open(lambda host, **kw: self.client._connection(http.client.HTTPSConnection, host, **kw), request,
+                                context=self._context)
+        return self.client._open_pooled(http.client.HTTPSConnection, request, "https", context=self._context)
 
 
 def _terminal_event(pending, terminal_events):
@@ -171,13 +226,18 @@ class Transport:
         self.cancel_event: threading.Event | None = None
         self._active_socket = None
         self._socket_lock = threading.Lock()
+        self._pool = None
+        self._pool_lock = threading.Lock()
         # An explicit empty handler disables urllib's environment/system proxy
         # discovery for this client without changing the process environment.
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), _NoRedirect(), _HTTPHandler(self), _HTTPSHandler(self))
 
+    def _is_cancelled(self) -> bool:
+        return self.cancel_event is not None and self.cancel_event.is_set()
+
     def check_cancelled(self) -> None:
-        if self.cancel_event is not None and self.cancel_event.is_set():
+        if self._is_cancelled():
             raise KeyboardInterrupt()
 
     def cancel(self) -> None:
@@ -203,16 +263,136 @@ class Transport:
             if active is not None:
                 active.close()
 
+    def _track_socket(self, sock):
+        with self._socket_lock:
+            old, self._active_socket = self._active_socket, socket.socket(
+                sock.family, sock.type, sock.proto, fileno=socket.dup(sock.fileno()))
+        if old is not None:
+            old.close()
+
+    def _take_pooled(self, key, timeout):
+        with self._pool_lock:
+            entry, self._pool = self._pool, None
+        if entry is None:
+            return None
+        pooled_key, conn, idle_since = entry
+        if pooled_key != key or time.monotonic() - idle_since > KEEPALIVE_TTL or not _socket_idle_healthy(conn.sock):
+            _close_quietly(conn)
+            return None
+        conn._owner = self
+        conn.timeout = timeout
+        raw = _raw_socket(conn.sock)
+        try:
+            raw.settimeout(timeout)
+            self._track_socket(raw)
+        except OSError:
+            _close_quietly(conn)
+            return None
+        return conn
+
+    def _return_pooled(self, key, conn):
+        if conn.sock is None or self._is_cancelled():
+            _close_quietly(conn)
+            return
+        self._release_socket()
+        with self._pool_lock:
+            old, self._pool = self._pool, (key, conn, time.monotonic())
+        if old is not None:
+            _close_quietly(old[1])
+
+    def handoff_pool(self, other) -> None:
+        with self._pool_lock:
+            entry, self._pool = self._pool, None
+        if entry is None:
+            return
+        same_origin = (isinstance(other, Transport)
+                       and (self.config.provider, self.config.endpoint) == (other.config.provider, other.config.endpoint)
+                       and self._api_key == other._api_key)
+        if not same_origin:
+            _close_quietly(entry[1])
+            return
+        entry[1]._owner = other
+        with other._pool_lock:
+            old, other._pool = other._pool, entry
+        if old is not None:
+            _close_quietly(old[1])
+
+    def close(self) -> None:
+        with self._pool_lock:
+            entry, self._pool = self._pool, None
+        if entry is not None:
+            _close_quietly(entry[1])
+        self._release_socket()
+
+    def _attach_pool_release(self, resp, key, conn):
+        orig_close = resp.close
+        released = False
+
+        def pooled_close():
+            nonlocal released
+            if released:
+                return
+            released = True
+            reusable = False
+            try:
+                if not resp.will_close and resp.status < 400 and conn.sock is not None and not self._is_cancelled():
+                    reusable = resp.isclosed() or (resp.chunked and _drain_chunked_eof(resp, _raw_socket(conn.sock)))
+            except Exception:
+                reusable = False
+            orig_close()
+            if reusable:
+                self._return_pooled(key, conn)
+            else:
+                _close_quietly(conn)
+
+        resp.close = pooled_close
+        return resp
+
+    def _open_pooled(self, kind, req, scheme, **conn_args):
+        host = req.host
+        if not host:
+            raise urllib.error.URLError("no host given")
+        headers, tunnel_headers = _prepare_headers(req)
+        key = (scheme, host, req._tunnel_host)
+        for attempt in range(2):
+            conn = self._take_pooled(key, req.timeout) if attempt == 0 else None
+            reused = conn is not None
+            if conn is None:
+                conn = self._connection(kind, host, timeout=req.timeout, **conn_args)
+                if req._tunnel_host:
+                    conn.set_tunnel(req._tunnel_host, headers=tunnel_headers)
+            sent_at = time.monotonic()
+            try:
+                try:
+                    conn.request(req.get_method(), req.selector, req.data, headers,
+                                 encode_chunked=req.has_header("Transfer-encoding"))
+                except OSError as err:
+                    raise urllib.error.URLError(err)
+                resp = conn.getresponse()
+                break
+            except (urllib.error.URLError, OSError, http.client.HTTPException):
+                _close_quietly(conn)
+                self._release_socket()
+                if reused and not self._is_cancelled() and (time.monotonic() - sent_at) < 1.0:
+                    continue
+                raise
+            except BaseException:
+                _close_quietly(conn)
+                raise
+        resp.url = req.get_full_url()
+        resp.msg = resp.reason
+        return self._attach_pool_release(resp, key, conn)
+
     def _connection(self, kind, host, **kwargs):
         connection = kind(host, **kwargs)
+        connection._owner = self
         connect = connection.connect
 
         def tracked_connect():
-            self.check_cancelled()
+            connection._owner.check_cancelled()
             connect()
-            # urllib closes the connection socket after handing its makefile to
-            # HTTPResponse. Keep a separate handle so shutdown still interrupts
-            # that reader. A plain socket handle also works for TLS shutdown.
+            # Keep a separate socket handle so shutdown interrupts buffered reads
+            # even if the HTTPResponse owns its own makefile wrapper.
             sock = connection.sock
             makefile = sock.makefile
 
@@ -228,7 +408,7 @@ class Transport:
                     timeout = sock.gettimeout()
                     deadline = None if timeout is None else time.monotonic() + timeout
                     while True:
-                        self.check_cancelled()
+                        connection._owner.check_cancelled()
                         if isinstance(sock, ssl.SSLSocket) and sock.pending():
                             break
                         remaining = None if deadline is None else deadline - time.monotonic()
@@ -238,17 +418,15 @@ class Transport:
                                                    min(0.1, remaining) if remaining is not None else 0.1)
                         if ready:
                             break
-                    self.check_cancelled()
+                    connection._owner.check_cancelled()
                     return readinto(buffer)
 
                 raw.readinto = cancellable_readinto
                 return handle
 
             connection.sock = _ReadSocket(sock, cancellable_makefile)
-            with self._socket_lock:
-                self._active_socket = socket.socket(
-                    sock.family, sock.type, sock.proto, fileno=socket.dup(sock.fileno()))
-            self.check_cancelled()
+            connection._owner._track_socket(sock)
+            connection._owner.check_cancelled()
 
         connection.connect = tracked_connect
         return connection
