@@ -420,21 +420,18 @@ def _known_outcome(result):
             and result.get("error_code") != "OUTCOME_UNKNOWN")
 
 
-def _read_line_span(body):
-    first = body.partition("\n")[0].partition(":")[0]
-    last = body.rsplit("\n", 1)[-1].partition(":")[0]
-    if first.isdigit() and last.isdigit():
-        return [int(first), int(last)]
-    return None
-
-
 def _parse_numbered_lines(body):
     lines = {}
-    for raw in body.splitlines():
+    previous = None
+    for raw in body.split("\n"):
         head, sep, rest = raw.partition(": ")
-        if not sep or not head.isdigit():
+        if not sep or not head.isascii() or not head.isdigit() or len(head) > 10 or head.startswith("0"):
             return None
-        lines[int(head)] = rest
+        number = int(head)
+        if previous is not None and number != previous + 1:
+            return None
+        lines[number] = rest
+        previous = number
     return lines or None
 
 
@@ -447,6 +444,46 @@ def _matching_read_snapshot(seen_reads, path, digest, current_lines):
         ):
             return prev_id
     return None
+
+
+def _shared_edge(lines, previous, reverse):
+    """Leave two matching lines visible beside any new or edited text."""
+    count = 0
+    for n in reversed(lines) if reverse else lines:
+        if lines[n] != previous.get(n):
+            break
+        count += 1
+    return max(0, count - 2)
+
+
+def _reuse_edges(projected, meta, body, lines, snapshots):
+    """Point only at rows that are fully visible in a single prior tool result."""
+    if not snapshots or not lines or len(body) < 1200:
+        return None
+    best = 0
+    for call_id, _, previous in snapshots:
+        if not previous:
+            continue
+        left = _shared_edge(lines, previous, False)
+        right = _shared_edge(lines, previous, True)
+        if left + right > best:
+            best = left + right
+            start, end, source = left, len(lines) - right, call_id
+    if not best:
+        return None
+    first = next(iter(lines))
+    spans = []
+    if start:
+        spans.append([first, first + start - 1])
+    if end < len(lines):
+        spans.append([first + end, first + len(lines) - 1])
+    visible = "\n".join(body.split("\n")[start:end])
+    updated = dict(meta, reuse_lines=spans, from_call=source,
+                   note="Omitted ranges are identical to the indicated earlier read.")
+    content = _format_text_observation(updated, visible)
+    if len(projected["content"]) - len(content) < 800:
+        return None
+    return {**projected, "content": content}, visible
 
 
 def _dedup_read_file(projected, seen_reads, truncated):
@@ -463,15 +500,20 @@ def _dedup_read_file(projected, seen_reads, truncated):
     if prev_id is not None:
         pointer = {"ok": True, "path": path, "unchanged_since": prev_id,
                    "note": "Identical to earlier read in active context; reuse that snapshot."}
-        span = _read_line_span(body)
-        if span:
-            pointer["lines"] = span
+        if current_lines:
+            pointer["lines"] = [next(iter(current_lines)), next(reversed(current_lines))]
         for field in ("total_lines", "next_offset", "truncated", "remaining_headings"):
             if field in meta:
                 pointer[field] = meta[field]
         return {**projected, "content": json.dumps(pointer, ensure_ascii=False, separators=(",", ":"))}
     if not truncated:
-        seen_reads.setdefault(path, []).append((projected["tool_call_id"], digest, current_lines))
+        snapshots = seen_reads.setdefault(path, [])
+        if reuse := _reuse_edges(projected, meta, body, current_lines, snapshots):
+            projected, body = reuse
+            # Future references must never rely on rows already omitted here.
+            digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            current_lines = _parse_numbered_lines(body)
+        snapshots.append((projected["tool_call_id"], digest, current_lines))
     return projected
 
 
@@ -492,15 +534,24 @@ def _project_non_tool(item):
     return projected
 
 
+def _whole_lines(function):
+    try:
+        args = json.loads(function.get("arguments", "{}"))
+    except (ValueError, TypeError):
+        return False
+    return isinstance(args, dict) and not args.get("column")
+
+
 def model_history(messages, preview_count=0, limit=None):
-    names = {}
+    functions = {}
     seen_reads = {}
     for index, item in enumerate(messages):
         if item["role"] != "tool":
-            names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
+            functions = {call["id"]: call["function"] for call in item.get("tool_calls", ())}
             yield _project_non_tool(item)
         else:
-            name = names.get(item["tool_call_id"])
+            function = functions.get(item["tool_call_id"], {})
+            name = function.get("name")
             stripped = {k: v for k, v in item.items() if k in {"role", "tool_call_id", "content"}}
             projected = model_observation(stripped, name)
             cap = limit
@@ -508,7 +559,7 @@ def model_history(messages, preview_count=0, limit=None):
                 old_limit = 600 if name == "poll_command" else 2000
                 cap = old_limit if cap is None else min(cap, old_limit)
             will_truncate = cap is not None and len(projected["content"]) > cap
-            if name == "read_file":
+            if name == "read_file" and _whole_lines(function):
                 projected = _dedup_read_file(projected, seen_reads, will_truncate)
             yield preview_result(projected, cap) if cap is not None else projected
 

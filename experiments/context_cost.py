@@ -12,11 +12,11 @@ import time
 from zipfile import ZipFile
 
 
-def history(count):
+def history(count, stride):
     yield {"role": "user", "content": "Investigate the configuration loader."}
     for i in range(count):
         path, cid = f"module_{i % 8}.py", f"call_{i}"
-        offset = 1 + 64 * (i // 8)
+        offset = 1 + stride * (i // 8)
         args = json.dumps({"path": path, "offset": offset, "limit": 64})
         call = {"type": "function", "id": cid, "function": {"name": "read_file", "arguments": args}}
         yield {"role": "assistant", "content": None, "tool_calls": [call]}
@@ -26,7 +26,7 @@ def history(count):
     yield {"role": "assistant", "content": "Inspected files.", "phase": "final_answer"}
 
 
-def measure(root, api, count, repeats):
+def measure(root, api, count, repeats, stride):
     from miniagent.config import Config
     from miniagent.core import Agent
     from miniagent.processes import ProcessManager
@@ -54,7 +54,7 @@ def measure(root, api, count, repeats):
         for _ in range(repeats + 1):
             client = LocalClient()
             session = Session(root, "openai", "test", save=False, redact=redact)
-            session.messages.extend(history(count))
+            session.messages.extend(history(count, stride))
             tools = ToolRegistry(root, processes, ui.approve, redact, lambda: "trust")
             agent = Agent(client, session, tools, fixed, ui)
             start = time.process_time_ns()
@@ -67,7 +67,7 @@ def measure(root, api, count, repeats):
             session.close()
     if len(digests) != 1:
         raise RuntimeError("Unstable request")
-    return dict(api=api, reads=count, repeats=repeats, median_cpu_ms=round(median(elapsed[1:]), 3),
+    return dict(api=api, reads=count, stride=stride, repeats=repeats, median_cpu_ms=round(median(elapsed[1:]), 3),
                 request_sha256=digests.pop(), request_bytes=len(raw))
 
 
@@ -75,6 +75,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="trusted git archive of miniagent (default working tree)")
     parser.add_argument("--repeats", type=int, default=15)
+    parser.add_argument("--stride", type=int, choices=range(1, 65), default=64, metavar="LINES",
+                        help="step between 64-line reads of each file, e.g. 16 for 75%% overlap")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -88,7 +90,7 @@ def main():
             sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         for api in ("chat", "responses"):
             for count in (10, 100):
-                stats = measure(root, api, count, args.repeats)
+                stats = measure(root, api, count, args.repeats, args.stride)
                 print(json.dumps(dict(commit=commit, python=sys.version.split()[0], **stats)), flush=True)
 
 

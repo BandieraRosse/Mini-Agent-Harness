@@ -78,3 +78,5 @@ python "$REPO/experiments/verified_report.py" ../runs/goal-3 --export ../runs/co
 | Responses 100 次读取 | 45.770 | 21.853 |
 
 同一负载下传给客户端的消息与工具定义摘要一致。优化只在本轮压缩检查未触发时复用结果。后续 `202c2d3` 保留了旧实验脚本重载 `compact()` 的入口。复测可用 `python experiments/context_cost.py --source /tmp/miniagent-snapshot.zip`，省略存档则测当前工作树。
+
+另用 `--stride 16` 模拟同一文件相邻 64 行窗口间重叠 48 行的情况。与 `4983984` 对照，启用[重叠行复用](architecture.md)后，100 次读取的消息和工具定义序列化长度从 430188 字节降到 291980 字节（约 32%）。这里比较的是假客户端收到的数据，不能直接换算为网络字节、计费 token 或真实仓库的平均降幅。回归测试按行从引用重建原始页，另测有修改、预览截断、列分片和不连续行号。
