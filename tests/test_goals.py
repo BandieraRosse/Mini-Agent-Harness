@@ -276,6 +276,25 @@ class GoalTests(StorageCase):
         self.assertTrue(self.session.data["goal"]["missing"])
         self.assertEqual(len(agent.client.requests), 1)
 
+    def _exhaust_budget_during_compression(self, summary, keep):
+        self.session.append({"role": "user", "content": "earlier task"})
+        self.session.append({"role": "assistant", "content": "previous decision"})
+        args = json.dumps(dict(summary=summary, keep=keep, compress_users=[]))
+        agent = self.agent(metered(tools(call("strategy", args, "compact_context"))))
+        agent.compaction_threshold = lambda: 0
+        self.assertFalse(self.pursue(agent, tokens=14))
+        self.assertEqual(len(agent.client.requests), 1)
+        goal = self.session.data["goal"]
+        self.assertEqual((goal["status"], goal["used"]), ("budget_limited", 14))
+        self.assertEqual(self.session.messages[1]["content"], "previous decision")
+        self.assertEqual(self.session.messages[-1]["content"], "inspect")
+
+    def test_exhausted_budget_prevents_summary_shortening_request(self):
+        self._exhaust_budget_during_compression("x" * 6001, [])
+
+    def test_exhausted_budget_prevents_selection_repair_request(self):
+        self._exhaust_budget_during_compression("previous decision", [{"id": 99}])
+
     def test_interrupted_checkpoint_restore_requires_explicit_resume_and_fresh_audit(self):
         agent = self.agent(tools(report(evidence="test-secret-key")), APIError("offline"))
         with self.assertRaises(APIError):
