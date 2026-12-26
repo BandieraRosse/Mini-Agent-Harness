@@ -50,17 +50,21 @@ def fixed_messages(fixed, tools):
     return messages
 
 
-def inject_turn_skills(messages, fixed_len, session, tools):
-    notice_fn = getattr(tools, "turn_skill_notice", None)
-    if not notice_fn or not (skills_json := notice_fn()):
-        return
-    turn_start = (session.data.get("active_turn") or {}).get("start", 0)
-    tail = max(0, len(session.messages) - turn_start)
-    pos = max(fixed_len, len(messages) - tail)
-    messages.insert(pos, {
-        "role": "user",
-        "content": "MiniAgent runtime: Requested Skills for this turn (read via read_skill): " + skills_json,
-    })
+def collect_turn_skills(tools, session, prompt):
+    skills = getattr(tools, "skills", None)
+    if not skills:
+        return []
+    turn = session.data["active_turn"]
+    allowed = getattr(tools, "_allowed", lambda _: True)("read_skill")
+    requested = []
+    seen = set()
+    for key in skills.mentions(prompt):
+        if key not in turn.setdefault("skills", []):
+            turn["skills"].append(key)
+        if allowed and key in skills.entries and key not in seen:
+            seen.add(key)
+            requested.append({"name": key, "description": session.redact(skills.entries[key].description)})
+    return requested
 
 
 def inject_sudo_notice(messages, tools, fits):

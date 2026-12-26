@@ -19,11 +19,92 @@ from . import __version__
 from .activity import byte_count
 
 
-def root_layout(terminal, body, composer_pane, menu_pane, footer, get_columns):
-    has_card = Condition(lambda: getattr(terminal, 'live_card', None) is not None)
+class FrameState:
+    """Freeze cross-thread UI flags across one prompt_toolkit render pass.
+
+    Worker threads toggle activity/menu/live_card concurrently with rendering.
+    Snapshotting them in before_render keeps layout filters consistent between
+    preferred_height() and write_to_screen(), preventing mid-frame HSplit
+    height-budget mismatches (red 'Window too small...') and partial UI tears.
+    """
+
+    def __init__(self, terminal, task_menu, get_activity):
+        self.terminal = terminal
+        self.task_menu = task_menu
+        self.get_activity = get_activity
+        self._snapshot = None
+
+    def capture(self):
+        with self.terminal._lock:
+            request = self.task_menu.request()
+            header = self.terminal._header is not None
+            self._snapshot = {
+                'activity': self.get_activity(self.terminal),
+                'has_pending': self.terminal.has_pending_inputs(),
+                'live_card': getattr(self.terminal, 'live_card', None),
+                'menu_request': request,
+                'has_header': header,
+                'show_welcome': header and self.terminal.show_welcome(),
+            }
+
+    def release(self):
+        self._snapshot = None
+
+    def bind(self, app, before_capture=None):
+        def before(_):
+            if before_capture is not None:
+                before_capture()
+            self.capture()
+        app.before_render += before
+        app.after_render += lambda _: self.release()
+
+    def activity(self):
+        return self._snapshot['activity'] if self._snapshot is not None else self.get_activity(self.terminal)
+
+    def has_pending(self):
+        return self._snapshot['has_pending'] if self._snapshot is not None else self.terminal.has_pending_inputs()
+
+    def live_card(self):
+        if self._snapshot is not None:
+            return self._snapshot['live_card']
+        return getattr(self.terminal, 'live_card', None)
+
+    def menu_request(self):
+        return self._snapshot['menu_request'] if self._snapshot is not None else self.task_menu.request()
+
+    def choosing(self):
+        return self.menu_request() is not None
+
+    def has_header(self):
+        return self._snapshot['has_header'] if self._snapshot is not None else self.terminal._header is not None
+
+    def show_welcome(self):
+        if self._snapshot is not None:
+            return self._snapshot['show_welcome']
+        return self.terminal._header is not None and self.terminal.show_welcome()
+
+
+def _hide_with_card(pane, show):
+    # Merge ~has_card into each child's ConditionalContainer instead of wrapping
+    # composer_pane in a nested HSplit: a nested HSplit recalculates
+    # _divide_heights() inside a fixed parent budget and falls back to red
+    # 'Window too small...' if an optional row (e.g. activity progress) appears
+    # between outer layout and inner draw.
+    if isinstance(pane, ConditionalContainer) and pane.alternative_content is None:
+        return ConditionalContainer(pane.content, filter=pane.filter & show)
+    return ConditionalContainer(pane, filter=show)
+
+
+def root_layout(terminal, body, composer_pane, menu_pane, footer, get_columns, *, frame=None):
+    get_card = frame.live_card if frame is not None else lambda: getattr(terminal, 'live_card', None)
+    has_card = Condition(lambda: get_card() is not None)
+    has_header = Condition(frame.has_header if frame is not None else lambda: terminal._header is not None)
+    show_welcome = Condition(
+        frame.show_welcome if frame is not None else lambda: terminal._header is not None and terminal.show_welcome()
+    )
 
     def card_fragments():
-        card = getattr(terminal, 'live_card', None)
+        card = get_card()
         if card is None:
             return []
         try:
@@ -40,14 +121,14 @@ def root_layout(terminal, body, composer_pane, menu_pane, footer, get_columns):
     return FloatContainer(HSplit([
         ConditionalContainer(Window(FormattedTextControl(f'MiniAgent {__version__}'),
                                     height=1, style='class:heading'),
-                             filter=Condition(lambda: terminal._header is not None and terminal.show_welcome())),
+                             filter=show_welcome),
         body,
         menu_pane,
         card_pane,
-        ConditionalContainer(HSplit(list(composer_pane)), filter=~has_card),
+        *(_hide_with_card(pane, ~has_card) for pane in composer_pane),
         ConditionalContainer(Window(FormattedTextControl(lambda: terminal.session_status(get_columns())),
                                     height=1, style='class:pending'),
-                             filter=Condition(lambda: terminal._header is not None)),
+                             filter=has_header),
         Window(FormattedTextControl(lambda: terminal.statistics(columns=get_columns())), dont_extend_height=True,
                wrap_lines=True, style='class:stats'),
         Window(FormattedTextControl(footer), height=1, style='class:toolbar'),

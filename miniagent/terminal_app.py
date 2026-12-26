@@ -24,13 +24,13 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
 from .terminal_runtime import ensure_app, request_input
-from .activity import activity_label
+from .activity import activity_label, bind_activity
 from .compact_display import CompactMessage
 from .composer import (PasteStore, handle_composer_selection_key, paste_highlight_processor,
                        pending_preview_fragments, register_composer_bindings, selection_footer)
 from .input import (MenuBack, menu_hint, register_approval, TaskMenu, cancel_hint, highlight_command,
                     register_completion_bindings, register_editing_bindings, register_paging)
-from .terminal_layout import (InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
+from .terminal_layout import (FrameState, InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
                               draw_transcript_bar, fold_rows, follow_frame, highlight_range, pinned_user, root_layout,
                               wrap_transcript_incremental)
 from .session_picker import register_picker_keys
@@ -96,23 +96,23 @@ def _timing_suffix(step, task):
     return (' · ' + ' · '.join(parts)) if parts else ''
 
 
-def _menu_pane(terminal, task_menu, menu_window, choosing):
-    title = Window(FormattedTextControl(
-        lambda: '  ' + terminal._safe((task_menu.request() or {}).get('label', ''))),
-        height=1, style='class:heading')
+def _menu_pane(terminal, menu_window, frame):
+    title = Window(FormattedTextControl(lambda: '  ' + terminal._safe((frame.menu_request() or {}).get('label', ''))),
+                   height=1, style='class:heading')
     gap = Dimension(min=0, preferred=1, max=1)
     card = HSplit([Window(height=gap), title, menu_window, Window(height=gap)], style='class:input')
-    return ConditionalContainer(card, filter=choosing)
+    return ConditionalContainer(card, filter=Condition(frame.choosing))
 
 
-def _composer_pane(terminal, composer, choosing, activity, show_follow_control, last, get_columns):
-    progress = Window(FormattedTextControl(lambda: ' • ' + activity_label(terminal)),
+def _composer_pane(terminal, composer, activity, show_follow_control, last, get_columns, frame):
+    not_choosing = ~Condition(frame.choosing)
+    progress = Window(FormattedTextControl(lambda: ' • ' + frame.activity()),
                       height=1, style='class:compact', wrap_lines=False)
     pending = Window(FormattedTextControl(lambda: pending_preview_fragments(terminal, get_columns())),
                      height=Dimension(max=6), dont_extend_height=True, wrap_lines=False)
-    return (ConditionalContainer(progress, filter=~choosing & Condition(lambda: bool(activity_label(terminal)))),
-            ConditionalContainer(pending, filter=~choosing & Condition(terminal.has_pending_inputs)),
-            ConditionalContainer(follow_frame(composer, activity, show_follow_control, last), filter=~choosing))
+    return (ConditionalContainer(progress, filter=not_choosing & Condition(lambda: bool(frame.activity()))),
+            ConditionalContainer(pending, filter=not_choosing & Condition(frame.has_pending)),
+            ConditionalContainer(follow_frame(composer, activity, show_follow_control, last), filter=not_choosing))
 
 
 def build_app(terminal, styles):
@@ -607,20 +607,21 @@ def build_app(terminal, styles):
 
     register_approval(bindings, terminal, approving, lambda: shown_approval)
 
+    frame = FrameState(terminal, task_menu, activity_label)
+
     def menu_cursor():
-        request = task_menu.request()
+        request = frame.menu_request()
         return Point(0, request['lines'][request['index']]) if request else Point(0, 0)
 
     def menu_height():
         rows = app.output.get_size().rows
-        return Dimension(max=max(1, rows - 11 if 'panel' in (task_menu.request() or {}) else rows // 2))
+        return Dimension(max=max(1, rows - 11 if 'panel' in (frame.menu_request() or {}) else rows // 2))
 
     menu_window = Window(FormattedTextControl(task_menu.fragments, get_cursor_position=menu_cursor, show_cursor=False),
                          height=menu_height,
                          dont_extend_height=True, wrap_lines=False, right_margins=[ScrollbarMargin()])
 
-    rendered_seconds = None
-    rendered_task_seconds = None
+    rendered_seconds = rendered_task_seconds = None
 
     policy = terminal.policy
     if policy and policy.heartbeat.interval:
@@ -658,7 +659,7 @@ def build_app(terminal, styles):
         hint = selection_footer(selected_text(), buffer, secret=secret(), pastes=pastes)
         if hint:
             return hint
-        if hint := menu_hint(task_menu.request() or terminal._request, choosing(), terminal.live_card):
+        if hint := menu_hint(frame.menu_request() or terminal._request, frame.choosing(), frame.live_card()):
             return hint
         if terminal._stopping:
             state = '正在停止…'
@@ -680,22 +681,21 @@ def build_app(terminal, styles):
         follow_hint = ' · Enter 立即发送' if withdrawable() else (' · Enter 追加指令' if following() else '')
         return f' {state}{queued}{follow_hint} · {cancel_hint(terminal, buffer)} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
+    def columns():
+        return app.output.get_size().columns
     root = root_layout(terminal, body,
-        _composer_pane(terminal, composer, choosing, activity, show_follow_control, last, lambda: app.output.get_size().columns),
-        _menu_pane(terminal, task_menu, menu_window, choosing), footer, lambda: app.output.get_size().columns)
+        _composer_pane(terminal, composer, activity, show_follow_control, last, columns, frame),
+        _menu_pane(terminal, menu_window, frame), footer, columns, frame=frame)
     app = UnifiedApplication(layout=Layout(root, focused_element=control), key_bindings=bindings,
                       full_screen=True, mouse_support=True, style=Style.from_dict(styles),
                       min_redraw_interval=0.03, terminal_size_polling_interval=0.1,
                       input=terminal.editor.app.input, output=terminal.editor.app.output)
-
-    app.before_render += lambda _: highlight_command(buffer)
+    frame.bind(app, lambda: highlight_command(buffer))
+    bind_activity(terminal, app.invalidate)
     if policy:
         policy.bind(app)
     app.refresh_status = refresh_status
     terminal._input_buffer = buffer
-    app.transcript_window = body
-    app.composer_window = composer
-    app.menu_window = menu_window
-    app.transcript_selection = selection
-    app.paste_store = pastes
+    app.transcript_window, app.composer_window, app.menu_window = body, composer, menu_window
+    app.transcript_selection, app.paste_store = selection, pastes
     return app

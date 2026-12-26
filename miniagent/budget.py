@@ -454,15 +454,30 @@ def _dedup_read_file(projected, seen_reads, truncated):
     return projected
 
 
+_PRIVATE_MESSAGE_KEYS = frozenset({
+    "reasoning_summary", "summary_seconds", "reply_seconds", "deepseek_thinking",
+    "images", "input_images", "runtime_notice", "peer_id", "search_notes", "search_lead",
+    "native_search", "requested_skills",
+})
+
+
+def _project_non_tool(item):
+    projected = {k: v for k, v in item.items() if k not in _PRIVATE_MESSAGE_KEYS}
+    if item["role"] == "user" and item.get("requested_skills"):
+        notice = json.dumps(item["requested_skills"], ensure_ascii=False)
+        projected["content"] = (projected.get("content") or "") + (
+            "\n\nMiniAgent runtime: Requested Skills for this turn (read via read_skill): " + notice
+        )
+    return projected
+
+
 def model_history(messages, preview_count=0, limit=None):
     names = {}
     seen_reads = {}
     for index, item in enumerate(messages):
         if item["role"] != "tool":
             names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
-            private = {"reasoning_summary", "summary_seconds", "reply_seconds", "deepseek_thinking",
-                       "images", "input_images", "runtime_notice", "peer_id", "search_notes", "search_lead", "native_search"}
-            yield {k: v for k, v in item.items() if k not in private}
+            yield _project_non_tool(item)
         else:
             name = names.get(item["tool_call_id"])
             stripped = {k: v for k, v in item.items() if k in {"role", "tool_call_id", "content"}}

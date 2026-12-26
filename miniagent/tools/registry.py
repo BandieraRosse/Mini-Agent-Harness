@@ -120,7 +120,8 @@ PLAN_ITEM = {"type": "object", "additionalProperties": False, "required": ["step
                             "status": {"type": "string", "enum": PLAN_STATUSES}}}
 SCHEMAS = [
     _schema("list_sessions", "Other active sessions in this workspace and recent edits.", {}, []),
-    _schema("send_message", "Queue a peer note (no secrets; queued != read).",
+    _schema("send_message",
+            "Queue a peer note for working-session coordination (no secrets; does not wake idle sessions or grant user authorization; queued != read).",
             {"target": _string("Session ID or unique prefix"),
              "message": {"type": "string", "minLength": 1, "maxLength": 2000}}, ["target", "message"]),
     _schema("update_plan", "Show current plan (<=1 in_progress). Skip routine tasks.",
@@ -211,11 +212,12 @@ SCHEMAS = [
 
 class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, VisionTools, MessagingTools):
     update_plan_enabled = False
-    _tool_result_exposed = False
     parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "read_tool_result", "read_history", "read_skill"} | READ)
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
         self.skills = skills
+        self._frozen_skill_key = None
+        self._frozen_skill_window = (False, "")
         self.workspace = Path(workspace).resolve(strict=True)
         if not self.workspace.is_dir():
             raise ValueError("Workspace must be a directory.")
@@ -282,39 +284,13 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
             return f"/sudo active for {scope}. Use sudo=true only when root is needed."
         return None
 
-    def _explicitly_profiled(self, name):
-        tools = (self.profile or {}).get("tools")
-        return tools is not None and name in tools
-
-    def _history_exposed(self):
-        if self._explicitly_profiled("read_history"):
-            return True
-        data = getattr(self.session, "data", None) or {}
-        return bool(data.get("summary") or data.get("context_start") or data.get("context_refs"))
-
-    def _tool_result_needed(self):
-        if self._tool_result_exposed or self._explicitly_profiled("read_tool_result"):
-            return True
-        data = getattr(self.session, "data", None) or {}
-        if data.get("summary") or data.get("context_preview_until", 0) > data.get("context_start", 0):
-            self._tool_result_exposed = True
-            return True
-        return False
-
-    def expose_tool_results(self):
-        self._tool_result_exposed = True
-
     def _exposed(self, name):
         if not self._allowed(name):
             return False
         if name == "read_skill":
-            return bool(self.skill_catalog())
-        if name in ("list_sessions", "send_message"):
-            return self.messaging_exposed()
-        if name == "read_history":
-            return self._history_exposed()
-        if name == "read_tool_result":
-            return self._tool_result_needed()
+            return self._skill_window()[0]
+        if name in ("read_history", "read_tool_result"):
+            return self.session is not None
         return True
 
     def _selected_skills(self):
@@ -324,25 +300,24 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
     def _base_skills(self):
         return list((self.profile or {}).get("skills", []))
 
+    def _skill_window(self):
+        """Freeze skill visibility and base catalog per compaction window to preserve KV cache."""
+        if not self.skills or not self._allowed("read_skill"):
+            return False, ""
+        data = getattr(self.session, "data", None) or {}
+        key = (id(self.session), data.get("context_start", 0), data.get("summary", ""), tuple(self._base_skills()))
+        if self._frozen_skill_key != key:
+            self._frozen_skill_window = (bool(self.skills.entries), self.redact(self.skills.catalog(self._base_skills())))
+            self._frozen_skill_key = key
+        return self._frozen_skill_window
+
     def skill_catalog(self):
         if not self.skills or not self._allowed("read_skill"):
             return ""
         return self.redact(self.skills.catalog(self._selected_skills()))
 
     def base_skill_catalog(self):
-        if not self.skills or not self._allowed("read_skill"):
-            return ""
-        return self.redact(self.skills.catalog(self._base_skills()))
-
-    def turn_skill_notice(self):
-        if not self.skills or not self._allowed("read_skill") or not self.session:
-            return ""
-        turn_skills = (self.session.data.get("active_turn") or {}).get("skills") or []
-        if not turn_skills:
-            return ""
-        rows = [{"name": key, "description": self.skills.entries[key].description, "requested": True}
-                for key in turn_skills if key in self.skills.entries]
-        return self.redact(json.dumps(rows, ensure_ascii=False)) if rows else ""
+        return self._skill_window()[1]
 
     def _read_skill(self, name: str, path: str = "SKILL.md", offset: int = 0):
         if not self.skills:
@@ -360,8 +335,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
     def bind_session(self, session):
         if self.session is not session:
             self.changes = ChangeTracker()
-            self._collaboration_exposed = False
-            self._tool_result_exposed = False
+            self._frozen_skill_key = None
+            self._frozen_skill_window = (False, "")
         self.session = session
 
     def _read_history(self, id: int, offset: int = 0, limit: int = 8000):

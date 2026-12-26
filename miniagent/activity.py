@@ -4,33 +4,50 @@ from time import monotonic
 
 
 class Activity:
-    def __init__(self):
+    def __init__(self, on_change=None):
+        self._on_change = on_change
         self.reset()
 
-    def reset(self, phase=''):
-        self.phase = phase
+    def bind(self, on_change):
+        self._on_change = on_change
+
+    def _notify(self):
+        if self._on_change is not None:
+            self._on_change()
+
+    def reset(self, phase='', *, sent=0, retry_until=0):
         self.started = monotonic()
-        self.sent = self.received = self.units = 0
-        self.retry_until = 0
+        self.sent = sent
+        self.received = self.units = 0
+        self.retry_until = retry_until
+        self.phase = phase
 
     def attempt(self, sent=0):
-        self.reset('正在等待模型响应')
-        self.sent = sent
+        self.reset('正在等待模型响应', sent=sent)
+        self._notify()
 
     def retry(self, number, limit, delay, status=None):
         reason = f'HTTP {status}' if status else '请求中断'
-        self.reset(f'{reason} · {number}/{limit}')
-        self.retry_until = self.started + delay
+        started = monotonic()
+        self.reset(f'{reason} · {number}/{limit}', retry_until=started + delay)
+        self.started = started
+        self._notify()
 
     def receive(self, size):
+        previous = self.received
         self.received = size
+        if not previous and size:
+            self._notify()
 
     def delta(self, kind, part):
         if kind not in PHASES or not isinstance(part, str) or not part:
             return
         from .budget import token_units
+        previous_phase, previous_units = self.phase, self.units
         self.units += token_units(part)
         self.phase = PHASES[kind]
+        if self.phase != previous_phase or not previous_units:
+            self._notify()
 
     def label(self):
         if self.retry_until:
@@ -61,6 +78,12 @@ def byte_count(size):
     if size < 1024**3:
         return f'{size / 1024**2:.2f} MiB'
     return f'{size / 1024**3:.2f} GiB'
+
+
+def bind_activity(ui, on_change):
+    activity = getattr(ui, 'activity', None)
+    if isinstance(activity, Activity):
+        activity.bind(on_change)
 
 
 @contextmanager

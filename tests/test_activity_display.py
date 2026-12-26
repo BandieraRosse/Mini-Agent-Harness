@@ -1,9 +1,11 @@
+import asyncio
+import importlib.util
 import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from miniagent.activity import Activity, activity_label
+from miniagent.activity import Activity, activity_label, bind_activity
 from miniagent.change_tracker import ChangeTracker
 from miniagent.commands import info_panel
 from miniagent.panels import Panel
@@ -132,3 +134,123 @@ class ActivityDisplayTests(unittest.TestCase):
         self.assertFalse(queue.withdraw(buffer))
         self.assertEqual(self.ui.take_ready_pending_inputs(), ['first'])
         self.assertEqual(self.ui.take_pending_inputs(), [])
+
+    def test_activity_notifies_on_stage_transitions_and_first_bytes(self):
+        hits = []
+        bind_activity(self.ui, lambda: hits.append(self.ui.activity.phase))
+        progress = self.ui.activity
+        progress.attempt(512)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(progress.sent, 512)
+        progress.receive(128)
+        progress.receive(256)
+        self.assertEqual(len(hits), 2)
+        progress.delta('reasoning_content', '思')
+        progress.delta('reasoning_content', '考')
+        self.assertEqual(len(hits), 3)
+        progress.delta('content', '答复')
+        progress.delta('content', '继续')
+        self.assertEqual(len(hits), 4)
+        progress.retry(1, 3, 2.0, 503)
+        self.assertEqual(len(hits), 5)
+
+    @unittest.skipUnless(importlib.util.find_spec('prompt_toolkit'), 'prompt-toolkit is not installed')
+    def test_mid_render_transitions_and_live_card_never_trigger_window_too_small(self):
+        from prompt_toolkit.application.current import set_app
+        from prompt_toolkit.data_structures import Size
+        from prompt_toolkit.history import InMemoryHistory
+        from prompt_toolkit.input.defaults import create_pipe_input
+        from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+        from prompt_toolkit.layout.screen import Screen, WritePosition
+        from prompt_toolkit.output import DummyOutput
+        from miniagent.terminal_app import build_app
+        from miniagent.ui import STYLES
+
+        class SizedOutput(DummyOutput):
+            def get_size(self):
+                return Size(rows=25, columns=100)
+
+        def render_text(app, *, use_hooks):
+            wp = WritePosition(0, 0, 100, 25)
+            screen = Screen()
+            app.render_counter += 1
+            if use_hooks:
+                app.before_render.fire()
+            try:
+                app.layout.container.write_to_screen(screen, MouseHandlers(), wp, '', True, None)
+            finally:
+                if use_hooks:
+                    app.after_render.fire()
+            return '\n'.join(
+                ''.join(screen.data_buffer[y][x].char for x in range(100)).rstrip()
+                for y in range(25)
+            )
+
+        async def exercise():
+            terminal = Terminal(Redactor(), plain=True)
+            with create_pipe_input() as pipe:
+                terminal.editor = SimpleNamespace(
+                    history=InMemoryHistory(),
+                    app=SimpleNamespace(input=pipe, output=SizedOutput()),
+                )
+                terminal.set_header('w', 'openai', 'gpt', save=True)
+                for index in range(30):
+                    terminal.print(f'line {index}')
+                app = build_app(terminal, STYLES)
+                orig_write = app.transcript_window.write_to_screen
+
+                def flip_activity(*args, **kwargs):
+                    res = orig_write(*args, **kwargs)
+                    terminal._busy = True
+                    terminal.begin_request()
+                    terminal.activity.attempt(2048)
+                    return res
+
+                app.transcript_window.write_to_screen = flip_activity
+                with set_app(app):
+                    # Even without before_render hooks, flat layout avoids nested HSplit overflow.
+                    text = render_text(app, use_hooks=False)
+                    self.assertNotIn('Window too small', text)
+                    self.assertIn('›', text)
+
+                    # Reset and verify FrameState freezes mid-frame menu/card/activity flips.
+                    terminal._busy = False
+                    terminal.activity.reset()
+                    card = SimpleNamespace(
+                        fragments=lambda cols, rows: [('class:heading', 'DOWNLOAD CARD')],
+                        footer=lambda: ' CARD FOOTER',
+                    )
+
+                    def flip_all(*args, **kwargs):
+                        res = orig_write(*args, **kwargs)
+                        terminal._busy = True
+                        terminal.begin_request()
+                        terminal.activity.attempt(4096)
+                        terminal._request = {'kind': 'choose', 'label': 'Menu', 'options': [('a', 'A')],
+                                             'headings': {}, 'index': 0, 'lines': [0]}
+                        terminal.live_card = card
+                        return res
+
+                    app.transcript_window.write_to_screen = flip_all
+                    first = render_text(app, use_hooks=True)
+                    self.assertNotIn('Window too small', first)
+                    self.assertNotIn('DOWNLOAD CARD', first)
+                    self.assertIn('›', first)
+
+                    app.transcript_window.write_to_screen = orig_write
+                    terminal._request = None
+                    with_card = render_text(app, use_hooks=True)
+                    self.assertNotIn('Window too small', with_card)
+                    self.assertIn('DOWNLOAD CARD', with_card)
+                    self.assertIn('CARD FOOTER', with_card)
+                    self.assertNotIn('正在等待模型响应', with_card)
+                    self.assertNotIn('›', with_card)
+
+                    terminal.live_card = None
+                    with_progress = render_text(app, use_hooks=True)
+                    self.assertNotIn('Window too small', with_progress)
+                    self.assertIn('正在等待模型响应', with_progress)
+                    self.assertIn('4.0 KiB', with_progress)
+                    self.assertIn('›', with_progress)
+
+        asyncio.run(exercise())

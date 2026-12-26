@@ -23,7 +23,7 @@ from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_
 from .messages import unapplied_marker
 from .reply import ReplyDisplay, discard_reply, validate_reply
 from .budget import CONTEXT_TOKENS, PromptCalibration, context_usage_key, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
-from .prompts import fixed_messages, inject_sudo_notice, inject_turn_skills, instruction
+from .prompts import collect_turn_skills, fixed_messages, inject_sudo_notice, instruction
 from .responses import sync_cache_key
 from .tools.messaging import SessionChannel
 
@@ -101,10 +101,6 @@ class Agent:
         messages = [*fixed, *model_history(active, preview_count)]
         if not fit or self._request_size(messages) <= self.input_budget:
             return messages
-        # Keep full observations in the archive; expose read_tool_result once truncated.
-        if callable(getattr(self.tools, "expose_tool_results", None)):
-            self.tools.expose_tool_results()
-            fixed = fixed_messages(self.fixed, self.tools)
         for limit in (16000, 8000, 4000, 2000, 1000, 512):
             bounded = [*fixed, *model_history(active, preview_count, limit)]
             if self._request_size(bounded) <= self.input_budget:
@@ -450,12 +446,9 @@ class Agent:
             index = len(self.session.messages) + 1
             prompt += f"\n[附件 #{index} · {len(refs['hashes'])} 个]"
         self.ui.user(prompt)
-        if skills := getattr(self.tools, "skills", None):
-            turn = self.session.data["active_turn"]
-            for key in skills.mentions(prompt):
-                if key not in turn.setdefault("skills", []):
-                    turn["skills"].append(key)
-        self.session.append({"role": "user", "content": prompt, **({"images": refs} if refs else {})})
+        requested = collect_turn_skills(self.tools, self.session, prompt)
+        extra = {**({"images": refs} if refs else {}), **({"requested_skills": requested} if requested else {})}
+        self.session.append({"role": "user", "content": prompt, **extra})
 
     def _append_pending_inputs(self):
         jobs = self.session.data.get('active_turn', {}).get('jobs')
@@ -496,7 +489,6 @@ class Agent:
         if self.phase_diagnostics:
             callbacks["phase_diagnostics"] = True
         messages = self.request_messages()
-        inject_turn_skills(messages, len(fixed_messages(self.fixed, self.tools)), self.session, self.tools)
         self.inbox.inject(messages, lambda batch: self._request_size(batch) <= self.input_budget)
         inject_sudo_notice(messages, self.tools, lambda batch: self._request_size(batch) <= self.input_budget)
         if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:

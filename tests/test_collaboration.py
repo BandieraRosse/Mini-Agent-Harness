@@ -212,17 +212,33 @@ s.close()
         receiver.inject(messages, lambda _: True)
         self.assertEqual(len(messages), 1)
 
-    def test_ambient_peer_mid_session_does_not_mutate_schemas(self):
-        # After a session already has billed prompt tokens, an ambient peer opening
-        # in the same workspace must not mutate tool schemas mid-session.
-        self.b.data["usage"] = {"prompt": 12000}
-        self.tools._collaboration_exposed = False
-        activity = Collaboration(self.a, self.ui)
-        activity.observe("write_file", {}, [Mock(path="file", status="applied")])
-        self.assertFalse(self.tools.messaging_exposed())
-        # Receiving an actual peer message in session history still exposes reply tools.
-        self.b.messages.append({"role": "user", "content": "hi", "peer_id": self.a.data["id"]})
-        self.assertTrue(self.tools.messaging_exposed())
+    def test_prefix_and_schemas_stay_immutable_across_peer_activity_and_messages(self):
+        from miniagent.prompts import fixed_messages, instruction
+        fixed = [{"role": "system", "content": instruction("instructions") + "\n\nWorkspace: example"}]
+        agent = self.agent([completion(), completion(), completion()])
+        agent.fixed = fixed
+        self.assertTrue(agent.run("turn 1"))
+        baseline_tools = agent.client.requests[0]["tools"]
+        baseline_fixed = fixed_messages(fixed, self.tools)
+        names = {item["function"]["name"] for item in baseline_tools}
+        self.assertTrue({"list_sessions", "send_message", "read_history", "read_tool_result"}.issubset(names))
+
+        # Mid-session peer edits and incoming peer messages must never mutate tools or system prefix.
+        remote = ToolRegistry(self.root, None, lambda *args: True, str)
+        remote.bind_session(self.a)
+        remote.collaboration = Collaboration(self.a, self.ui)
+        remote.collaboration.publish()
+        self.assertTrue(remote.execute("write_file", {"path": "peer.py", "content": "1\n"})["ok"])
+        self.assertTrue(agent.run("turn 2"))
+        self.assertEqual(agent.client.requests[1]["tools"], baseline_tools)
+        self.assertEqual(agent.client.requests[1]["messages"][:len(baseline_fixed)], baseline_fixed)
+        self.assertIn("does not wake idle sessions", agent.client.requests[1]["messages"][-1]["content"].replace("do not", "does not"))
+
+        send(self.a, self.b.data["id"], "hello from peer")
+        self.assertTrue(agent.run("turn 3"))
+        self.assertEqual(agent.client.requests[2]["tools"], baseline_tools)
+        self.assertEqual(agent.client.requests[2]["messages"][:len(baseline_fixed)], baseline_fixed)
+        self.assertEqual(fixed_messages(fixed, self.tools), baseline_fixed)
 
     def test_cross_turn_dedup_and_readable_notices(self):
         self.a.data["title"] = "排查neon模型效率并对比astra"

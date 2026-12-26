@@ -161,3 +161,50 @@ class SkillTests(StorageCase):
         self.assertEqual(tools.skills.errors, ["workspace:bad"])
         self.assertIn("workspace:large", tools.skill_catalog())
         self.assertFalse(tools.execute("read_skill", {"name": "large"})["ok"])
+
+    def test_skill_prefix_stays_frozen_and_explicit_mentions_persist_without_removal(self):
+        from miniagent.prompts import instruction
+        self.skill("review", body="Review body")
+        self.skill("draw", body="Draw prompt body", implicit=False)
+        tools = self.registry()
+        fixed = [{"role": "system", "content": instruction("instructions") + "\n\nWorkspace: example"}]
+        read_added = call("s_added", '{"name":"workspace:added"}', "read_skill")
+        client = ScriptedClient([completion(), completion(None, [read_added]), completion(), completion()])
+        agent = Agent(client, self.session, tools, fixed, self.ui)
+
+        # Turn 1 establishes the frozen prefix window.
+        self.assertTrue(agent.run("turn 1 plain"))
+        req1 = client.requests[0]
+        prefix_len = 2  # instructions + Available Skills
+        baseline_tools = req1["tools"]
+        baseline_prefix = req1["messages"][:prefix_len]
+        self.assertIn("workspace:review", baseline_prefix[1]["content"])
+        self.assertNotIn("workspace:draw", baseline_prefix[1]["content"])
+
+        # Mid-session /skills refresh adds a new skill on disk without mutating the frozen prefix.
+        self.skill("added", body="Added body")
+        tools.skills.refresh()
+        self.assertTrue(agent.run("$draw $added run both"))
+        req2, req3 = client.requests[1], client.requests[2]
+        self.assertEqual(req2["tools"], baseline_tools)
+        self.assertEqual(req2["messages"][:prefix_len], baseline_prefix)
+        self.assertEqual(req3["tools"], baseline_tools)
+        self.assertEqual(req3["messages"][:prefix_len], baseline_prefix)
+        self.assertNotIn("workspace:added", req2["messages"][1]["content"])
+        turn2_user = req2["messages"][-1]
+        self.assertIn("Requested Skills for this turn", turn2_user["content"])
+        self.assertIn("workspace:draw", turn2_user["content"])
+        self.assertIn("workspace:added", turn2_user["content"])
+        self.assertEqual(json.loads(req3["messages"][-1]["content"])["content"], "Added body")
+
+        # Turn 3 keeps Turn 2's user message byte-for-byte intact (zero removal) and enforces turn scope.
+        self.assertTrue(agent.run("turn 3 plain"))
+        req4 = client.requests[3]
+        self.assertEqual(req4["tools"], baseline_tools)
+        self.assertEqual(req4["messages"][:prefix_len], baseline_prefix)
+        self.assertEqual(req4["messages"][:len(req3["messages"])], req3["messages"])
+        self.assertFalse(tools.execute("read_skill", {"name": "draw"})["ok"])
+
+        # Compaction opens a new prefix window that picks up the refreshed disk catalog.
+        self.session.data["context_start"] = len(self.session.messages)
+        self.assertIn("workspace:added", tools.base_skill_catalog())
