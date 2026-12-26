@@ -342,7 +342,7 @@ VIEW_COMMANDS = {"/exit", "/quit", "/view", "/takeover", "/resume", "/session", 
 
 def menu_names(app):
     if app.ui._busy:
-        return {name[1:] for name in TITLES} | {"shell", "sudo"}
+        return {name[1:] for name in TITLES} | {"shell", "sudo", "goal"}
     if app.session.viewer:
         return {name for name in COMMON | {"takeover"} if "/" + name in VIEW_COMMANDS}
     names = set(COMMON)
@@ -387,6 +387,9 @@ def running(app, text):
     """Build an action-scoped overlay; never dispatch session mutations here."""
     command, *args = text.split(maxsplit=1)
     argument = args[0] if args else ""
+    if command == "/goal":
+        from .goal_commands import running as running_goal
+        return running_goal(app, argument.strip())
     if command == "/sudo" and argument in {"off", "status"}:
         from .sudo import sudo_command
         sudo_command(app, argument)

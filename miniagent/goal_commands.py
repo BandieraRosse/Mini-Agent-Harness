@@ -1,8 +1,10 @@
 """Terminal entry points for session goals."""
 
+import json
 import re
 
 from . import goals
+from .panels import Panel
 
 
 def add_options(parser, positive_int):
@@ -18,6 +20,14 @@ def add_options(parser, positive_int):
 
 def options(args, task):
     return goals.Options(resume=not task, until=args.goal_until, tokens=args.goal_tokens, check=args.goal_check)
+
+
+def choices(app):
+    if app.session.viewer:
+        return ("status",)
+    if app.ui._busy:
+        return ("status", "pause") if goals.active(app.session) else ("status",)
+    return ("status", "resume", "clear")
 
 
 def validate(parser, args):
@@ -78,18 +88,69 @@ def parse(argument):
     return text or None, goals.Options(resume=resume, **opts)
 
 
+def _record(messages, position, call):
+    if call["function"]["name"] != "update_goal" or position >= len(messages):
+        return None
+    result = messages[position]
+    if result.get("tool_call_id") != call["id"]:
+        return None
+    try:
+        outcome = json.loads(result["content"])
+        args = json.loads(call["function"]["arguments"])
+        if isinstance(outcome, dict) and outcome.get("ok") is True and isinstance(args, dict):
+            return args.get("evidence")
+    except (ValueError, TypeError):
+        return None
+
+
+def recent_records(messages, origin, limit=5):
+    """Derive progress from paired observations without a second persistent log."""
+    records = []
+    for index in range(len(messages) - 1, origin, -1):
+        calls = messages[index].get("tool_calls") or ()
+        for pos in reversed(range(len(calls))):
+            evidence = _record(messages, index + pos + 1, calls[pos])
+            if isinstance(evidence, str) and evidence.strip():
+                records.append((index + 1, evidence.strip()[:1200]))
+                if len(records) >= limit:
+                    return records[::-1]
+    return records[::-1]
+
+
+def panel(app):
+    view = Panel("目标进度", app.ui._safe)
+    goal = app.session.data.get("goal")
+    if not goal:
+        view.print("暂无目标。用 /goal [--until HH:MM] [--tokens N] 目标 开始。")
+        return view
+    view.print(f"目标 · {goals.summary(goal)}\n{goal['objective']}")
+    if goal.get("check"):
+        view.print("验收命令 · " + goal["check"])
+    for index, evidence in recent_records(app.session.messages, goal["origin"]):
+        view.print(f"模型记录 #{index} · {evidence}")
+    return view
+
+
+def running(app, argument):
+    if argument in ("", "status"):
+        view = panel(app)
+        return dict(kind="panel", label=view.title, panel=view, lines=[0])
+    if argument == "pause" and goals.active(app.session) and app.ui._cancel:
+        app.ui._cancel(keep_jobs=True)
+        return None
+    raise ValueError("运行时可用 /goal 查看进度，或用 /goal pause 暂停当前目标。")
+
+
 def command(app, argument):
     if argument in ("", "status"):
-        goal = app.session.data.get("goal")
-        if not goal:
-            app.ui.notice("暂无目标。用 /goal [--until HH:MM] [--tokens N] 目标 开始。")
-            return
-        app.ui.notice(f"目标 · {goals.summary(goal)}\n{goal['objective']}")
-        if goal.get("check"):
-            app.ui.notice("验收命令 · " + goal["check"])
-        if goal["evidence"]:
-            app.ui.notice("模型记录 · " + goal["evidence"])
+        view = panel(app)
+        if app.ui.editor is not None:
+            app.ui.show_panel(view)
+        else:
+            app.ui.print(view.text())
         return
+    if argument == "pause":
+        raise ValueError("当前没有正在执行的目标。")
     app.manager.prepare_write()
     if argument == "clear":
         app.session.data.pop("goal", None)

@@ -408,6 +408,7 @@ class Application:
             ui.completer.menu = lambda: commands.menu_names(self)
             ui.completer.skill_choices = self.skills.list
             ui.completer.choices["model"] = lambda: self.known_models
+            ui.completer.choices["goal"] = lambda: goal_commands.choices(self)
             ui.completer.choices["resume"] = lambda: resume_choices(self.session)
             ui.completer.choices["send"] = lambda: resume_choices(self.session, sending=True)
         self.bind_agent()

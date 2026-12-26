@@ -627,6 +627,38 @@ class LiveTerminalTests(unittest.TestCase):
             self.assertEqual(env.ui._input_buffer.text, '撤回这条')
             self.assertFalse(env.ui.has_pending_inputs())
 
+    def test_running_goal_panel_and_pause_never_enqueue_a_model_prompt(self):
+        from miniagent import commands, goal_commands
+        from miniagent.ui import TurnPaused
+        with self.terminal() as env:
+            ui = env.ui
+            goal = dict(status="active", objective="Verify exports", origin=0, used=12)
+            session = SimpleNamespace(viewer=False, data={"goal": goal}, messages=[])
+            app = SimpleNamespace(ui=ui, session=session)
+            ui.running_command = lambda text: commands.running(app, text)
+            opened = threading.Event()
+            def inspect(agent, text):
+                info = agent.menu_window.render_info
+                if info:
+                    content = info.ui_content
+                    rows = ["".join(part[1] for part in content.get_line(i)) for i in range(content.line_count)]
+                    if any("Verify exports" in row for row in rows):
+                        opened.set()
+            def keys():
+                self.wait(ui._ui_ready)
+                env.pipe.send_text("/goal status\r")
+                self.wait(opened)
+                self.assertIn("pause", goal_commands.choices(app))
+                env.pipe.send_text("\r/goal pause\r")
+            def work():
+                self.wait(ui._cancel_event)
+                ui.check_cancelled()
+            self.observe(ui, inspect)
+            env.send(keys)
+            with self.assertRaises(TurnPaused):
+                ui.run_action(work, allow_input=True)
+            self.assertFalse(ui.has_pending_inputs())
+
     def test_running_panel_and_shell_do_not_cancel_or_enqueue(self):
         from miniagent import commands
         with self.terminal() as env, patch('miniagent.local_shell.foreground_terminal', return_value=True), \

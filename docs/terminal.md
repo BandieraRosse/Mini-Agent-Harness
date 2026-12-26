@@ -202,7 +202,7 @@ PgUp/PgDn 每按一次滚动一页记录（保留一行重叠），菜单打开�
 | `/rename 标题`、`/archive [ID]` | 修改标题、归档 |
 | `/resume [ID\|latest\|manage]` | 搜索和恢复会话；列表末尾或 `manage` 进入会话管理 |
 | `/continue` | 继续未完成的任务；有待续任务时也可输入「继续」 |
-| `/goal [目标]` | [开始或查看目标](usage.md#目标模式)，执行时用 `/status` 查看摘要，Esc 暂停，`/goal resume` 恢复，`/goal clear` 清除。记录区展示进展和验收依据，Ctrl+T 查看详情 |
+| `/goal [目标]` | [开始或查看目标](usage.md#目标模式)，运行时用 `/goal` 打开进度面板，关闭面板后可用 Esc 或 `/goal pause` 暂停。`/goal resume` 恢复，`/goal clear` 清除。记录区展示进展和验收依据，Ctrl+T 查看详情 |
 | `/jobs` | 查看进程详情；有运行中进程时，增强终端可选中进程并确认停止 |
 | `/shell` | 在工作区打开本机交互 Shell；输入 `exit` 恢复原会话。仅限可写的前台终端，不接受命令参数 |
 | `/sudo [once\|status\|off]` | Linux 前台终端临时授权 root 命令，默认 30 分钟。`once` 限一次，`status` 查看剩余时间，`off` 撤销。任务中仅支持查看和撤销 |

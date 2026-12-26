@@ -309,6 +309,29 @@ class GoalTests(StorageCase):
         self.assertTrue(any(m["role"] == "user" and "keep the original scope" in m["content"] for m in messages))
         self.assertFalse(any(m["role"] == "system" and "keep the original scope" in m["content"] for m in messages))
 
+    def test_progress_panel_contains_only_recent_accepted_records_of_current_goal(self):
+        from miniagent import goal_commands
+        app = Mock(session=self.session, ui=self.ui)
+        self.assertTrue(self.pursue(self.agent(tools(report(evidence="old record")), completion())))
+        updates = [tools(report("other", "rejected", "invalid"))]
+        for i in range(7):
+            updates.extend([tools(call(f"r{i}", "{}", "list_directory")),
+                            tools(report("active", f"progress {i} test-secret-key", f"a{i}"))])
+        self.assertFalse(self.pursue(self.agent(*updates, max_rounds=len(updates)), "new target"))
+        before = len(self.session.messages)
+        view = goal_commands.panel(app).text()
+        self.assertIn("new target", view)
+        self.assertIn("progress 2", view)
+        self.assertIn("progress 6", view)
+        for hidden in ("old record", "progress 1", "rejected", "test-secret-key"):
+            self.assertNotIn(hidden, view)
+        self.assertEqual(view.count("模型记录"), 5)
+        self.assertEqual(before, len(self.session.messages))
+        with self.assertRaises(ValueError):
+            goal_commands.running(app, "clear")
+        with self.assertRaises(ValueError):
+            goal_commands.command(app, "pause")
+
     def test_deadline_stops_a_wait_and_restores_cancellation_hooks(self):
         agent = self.agent()
         agent.client.cancel = Mock()
