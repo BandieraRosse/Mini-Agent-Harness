@@ -666,6 +666,7 @@ class ToolTests(StorageCase):
             with self.subTest(name=name, args=args):
                 self.assertFalse(self.registry.execute(name, args)["ok"])
         self.assertEqual(self.call("run_command", command="echo hello")["called"], "run")
+        self.assertEqual(self.call("run_command", command="echo hello", cwd="")["called"], "run")
         self.assertEqual(self.call("run_command", command="echo hello")["timeout"], 600)
         for purpose in ("launch", "service"):
             self.assertEqual(self.call("run_command", command="echo", purpose=purpose)["timeout"], 86400)
@@ -720,7 +721,15 @@ class ToolTests(StorageCase):
         for path in [".env", "../outside", ".git/config"]:
             denied = self.call("search_text", query="x", path=path, include_glob="*")
             self.assertEqual(denied["error_code"], "PATH_DENIED")
-        self.assertEqual(self.call("search_text", query="x", context_lines=6)["error_code"], "INVALID_ARGUMENT")
+        self.assertEqual(self.call("search_text", query="x", context_lines=-1)["error_code"], "INVALID_ARGUMENT")
+        clamped = self.call("search_text", query="needle", context_lines=20)
+        self.assertTrue(clamped["ok"])
+        self.assertLessEqual(len(clamped["matches"][0]["context"]), 10)
+        self.assertTrue(self.call("list_directory", path="")["ok"])
+        self.assertTrue(self.call("find_files", path="", pattern="")["ok"])
+        self.assertTrue(self.call("search_text", query="needle", path="", include_glob="")["ok"])
+        self.assertEqual(self.call("read_file", path="")["error_code"], "INVALID_ARGUMENT")
+        self.assertEqual(self.call("list_directory", path="\x00")["error_code"], "INVALID_ARGUMENT")
 
     def test_multi_search_paginates_distinct_matches_and_rejects_invalid_terms(self):
         self.write("multi.txt", "Alpha BETA\nunrelated\nbeta\n")

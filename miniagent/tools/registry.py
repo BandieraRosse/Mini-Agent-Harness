@@ -31,28 +31,47 @@ def _schema(name: str, description: str, properties: dict, required: list[str]) 
                            "required": required, "additionalProperties": False}}}
 
 
+_OPTIONAL_EMPTY_DEFAULTS = {
+    "list_directory": ("path",),
+    "find_files": ("path", "pattern"),
+    "search_text": ("path", "include_glob"),
+    "run_command": ("cwd",),
+}
+_INT_MAX_CLAMPS = {
+    ("run_command", "yield_time_ms"): 60_000,
+    ("search_text", "context_lines"): 5,
+}
+
+
+def _normalize_edit_file(result):
+    if "edits" not in result and "old_text" in result and "new_text" in result:
+        result["edits"] = [{"old_text": result.pop("old_text"), "new_text": result.pop("new_text")}]
+    elif isinstance(result.get("edits"), str):
+        try:
+            result["edits"] = json.loads(result["edits"])
+        except ValueError as exc:
+            raise ToolError("edits must be a JSON array of {old_text, new_text} objects.") from exc
+
+
 def normalize_arguments(name, arguments, spec):
     """Accept provider placeholders without changing the archived call."""
     if not isinstance(arguments, dict):
         raise ToolError("Tool arguments must be an object.")
     result = arguments.copy()
     for key in spec["properties"].keys() - set(spec["required"]):
-        value = arguments.get(key)
-        if value is None:
+        if arguments.get(key) is None:
+            result.pop(key, None)
+    for key in _OPTIONAL_EMPTY_DEFAULTS.get(name, ()):
+        value = result.get(key)
+        if isinstance(value, str) and not value.strip():
             result.pop(key, None)
     if name == "edit_file":
-        if "edits" not in result and "old_text" in result and "new_text" in result:
-            result["edits"] = [{"old_text": result.pop("old_text"), "new_text": result.pop("new_text")}]
-        elif isinstance(result.get("edits"), str):
-            try:
-                parsed = json.loads(result["edits"])
-            except ValueError as exc:
-                raise ToolError("edits must be a JSON array of {old_text, new_text} objects.") from exc
-            result["edits"] = parsed
-    if name == "poll_command" and type(result.get("wait_for_completion")) is bool:
+        _normalize_edit_file(result)
+    elif name == "poll_command" and type(result.get("wait_for_completion")) is bool:
         result.setdefault("wait", "completion" if result.pop("wait_for_completion") else "output")
-    if name == "run_command" and type(result.get("yield_time_ms")) is int:
-        result["yield_time_ms"] = min(result["yield_time_ms"], 60_000)
+    for (tool, key), upper in _INT_MAX_CLAMPS.items():
+        if name == tool and type(result.get(key)) is int:
+            result[key] = min(result[key], upper)
     return result
 
 
