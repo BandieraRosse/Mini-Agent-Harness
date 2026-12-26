@@ -10,7 +10,7 @@ from .activity import phase
 from .composer import append_followups
 from .edit_recovery import EditRecovery
 from .change_tracker import ChangeTracker
-from .compaction import apply_plan, Budgets, compact_tool, CompactionError, CompactPlan, check_view, excerpt, failure_details, failure_message
+from .compaction import apply_plan, Budgets, compact_payload, CompactPlan, check_view, excerpt, failure_details, failure_message
 from .compaction import guided_index, guidance, GuidanceTooLong, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, stale_read_ids, validated
 from .compaction import compact_observation, checked_memory, timed_request, repair_keep, selection_status, legacy_summary
 from .compact_display import CompactRecord
@@ -92,7 +92,7 @@ class Agent:
     def _preview_count(self, until, start):
         return max(0, until - start) + bool(self.session.data["summary"])
 
-    def request_messages(self, active=None, *, preview_count=None, fit=True):
+    def request_messages(self, active=None, *, preview_count=None, fit=True, budget=None):
         if active is None:
             active = active_messages(self.session, self.tools)
             if preview_count is None:
@@ -101,11 +101,12 @@ class Agent:
         fixed = fixed_messages(self.fixed, self.tools)
         fixed.extend(goals.context(self.session))
         messages = [*fixed, *model_history(active, preview_count)]
-        if not fit or self._request_size(messages) <= self.input_budget:
+        budget = self.input_budget if budget is None else budget
+        if not fit or self._request_size(messages) <= budget:
             return messages
         for limit in (16000, 8000, 4000, 2000, 1000, 512):
             bounded = [*fixed, *model_history(active, preview_count, limit)]
-            if self._request_size(bounded) <= self.input_budget:
+            if self._request_size(bounded) <= budget:
                 return bounded
         return bounded
 
@@ -135,7 +136,8 @@ class Agent:
                 self._sized_projection.extend(prefix)
             return False
         started = time.monotonic()
-        report = CompactRecord(before, b.target, reserve, force, recent=b.recent, keep=b.keep, instructions=instructions)
+        target = min(b.target, self.input_budget if force else self.compaction_threshold() * 3 // 4)
+        report = CompactRecord(before, target, reserve, force, recent=b.recent, keep=b.keep, instructions=instructions)
         try:
             with phase(self.ui, label):
                 return self._compact_tokens(report, started, prefix)
@@ -157,23 +159,15 @@ class Agent:
         rows, details = [], {} if self.ui.editor is not None else None
         extra = guidance(report.instructions)
         index = guided_index(b, extra, raw, refs, display=rows, sizes=sizes, details=details, users=history, stale=stale)
-        request = [*prefix, {"role": "user", "content": compact_prompt(b) + extra + overview + index}]
         self.ui.compaction(report, index=session.redact.value(rows), index_tokens=estimate_tokens(index),
                            details={i: session.redact(text) for i, text in (details or {}).items()})
-        tool = compact_tool(b)
-        estimate = request_size(request, [tool], self.client.config)
-        report.diagnostics.update(request_estimate=estimate, index_tokens=estimate_tokens(index))
-        guarded = self.calibration.adjust(estimate, prefix, self.client.config, self.tools.schemas, compact=True)
-        report.diagnostics["guard_estimate"] = guarded
-        if guarded + b.output + b.margin > self.context_tokens:
-            if extra:
-                raise GuidanceTooLong("压缩请求超过窗口，请缩短要求；原上下文未变。")
-            raise CompactionError("压缩请求超过窗口")
+        report.diagnostics["index_tokens"] = estimate_tokens(index)
+        request, tool = compact_payload(self, report, prefix, compact_prompt(b) + extra + overview + index)
         response = timed_request(self.ui, report, started, lambda: self.client.complete(
             request, tools=[tool], stream=False, compaction_limit=b.output))
         usage = response.get("usage") or {}
         if actual := usage_counts(usage)["prompt"]:
-            report.diagnostics["estimate_ratio"] = round(actual / estimate, 4)
+            report.diagnostics["estimate_ratio"] = round(actual / report.diagnostics["request_estimate"], 4)
         report.diagnostics["usage"] = usage_counts(usage)
         self.session.record_usage(usage, compact=True, manual=report.manual)
         self.ui.compaction(report, usage=usage)
@@ -233,7 +227,7 @@ class Agent:
             return self._request_size(self.request_messages(messages, fit=False))
 
         view, sources = apply_plan(raw, refs, CompactPlan(keep, users, failed, b, stale),
-                                   lambda v: size(v) <= min(b.target, self.input_budget), discarded)
+                                   lambda v: size(v) <= report.target, discarded)
         status = selection_status(report.diagnostics, keep, view, failed)
         after = size(view)
         if after > min(b.emergency, self.input_budget):

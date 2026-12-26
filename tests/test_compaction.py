@@ -60,6 +60,36 @@ class CompressionTests(StorageCase):
         self.assertEqual(self.session.active_refs(), {1: None, 2: None})
         self.assertIn("already ran", self.session.data["context_observation"])
 
+    def test_automatic_compression_uses_a_paired_preview_when_a_tool_overflows_the_window(self):
+        self.agent.context_tokens = 32768
+        self.raw.append(dict(role="user", content="preserve the original task"))
+        self.command("unusually long output\n" * 5000)
+        original = copy.deepcopy(self.raw)
+        self.reply(summary="check the last command")
+        self.assertTrue(self.agent.compact())
+        self.client.complete.assert_called_once()
+        request = self.client.complete.call_args.args[0]
+        self.assertEqual(request[0]["content"], "preserve the original task")
+        self.assertEqual(request[1]["tool_calls"][0]["id"], "cmd")
+        preview = json.loads(request[2]["content"])
+        self.assertTrue(preview["context_truncated"])
+        self.assertEqual(preview["result_ref"], "cmd")
+        self.assertIn("check the last command", self.session.data["summary"])
+        self.assertFalse(self.session.data["context_failure"])
+        self.assertEqual(self.raw, original)
+        report = self.agent.ui.compaction.call_args.args[0]
+        self.assertLess(report.target, self.agent.compaction_threshold())
+        self.assertLessEqual(report.diagnostics["guard_estimate"] + 15000, self.agent.context_tokens)
+
+    def test_automatic_compression_still_rejects_overflowing_protected_input(self):
+        self.agent.context_tokens = 32768
+        self.raw.append(dict(role="user", content="important " * 20000))
+        before = copy.deepcopy(self.raw)
+        with self.assertRaisesRegex(ValueError, "受保护上下文"):
+            self.agent.compact()
+        self.client.complete.assert_not_called()
+        self.assertEqual(before, self.raw)
+
     def test_soft_limit_log_and_independent_selections(self):
         self.raw.append(dict(role="user", content="字"*1200))
         self.reply(summary="中"*4634, keep=[dict(id=99)], users="bad")

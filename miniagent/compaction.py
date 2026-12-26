@@ -116,6 +116,35 @@ class CompactionError(ValueError):
     """Local diagnostic safe to persist without model or provider text."""
 
 
+def compact_payload(agent, report, prefix, directive):
+    """Fit the automatic request locally before giving up on model compression."""
+    b = agent.compaction_budgets
+    tool = compact_tool(b)
+    limit = agent.context_tokens - b.output - b.margin
+    config = agent.client.config
+
+    def measure(messages):
+        request = [*messages, {"role": "user", "content": directive}]
+        estimate = request_size(request, [tool], config)
+        guard = agent.calibration.adjust(estimate, messages, config, agent.tools.schemas, compact=True)
+        report.diagnostics.update(request_estimate=estimate, guard_estimate=guard)
+        return request, guard
+
+    request, guard = measure(prefix)
+    if guard > limit and not report.manual:
+        # A large tool batch can jump over the trigger in one step. Keep all
+        # pairs and user input, using the same bounded previews as normal turns.
+        preview = agent.request_messages(budget=agent.compaction_threshold())
+        if preview != prefix:
+            report.diagnostics["unbounded_estimate"] = guard
+            request, guard = measure(preview)
+    if guard > limit:
+        if report.instructions:
+            raise GuidanceTooLong("压缩请求超过窗口，请缩短要求；原上下文未变。")
+        raise CompactionError("压缩请求超过窗口")
+    return request, tool
+
+
 def failure_details(error, before, response):
     return {
         "reason": str(error) if isinstance(error, CompactionError) else type(error).__name__,
