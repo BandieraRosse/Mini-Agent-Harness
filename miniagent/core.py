@@ -18,7 +18,7 @@ from .user_history import UserHistory
 from .api import APIError
 from .transport import OutputLimitError
 from .config import DEFAULT_OUTPUT_TOKENS
-from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute, observation
+from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute, observation, track_job
 from .messages import unapplied_marker
 from .reply import ReplyDisplay, discard_reply, failure_diagnostic, validate_reply
 from .budget import CONTEXT_TOKENS, PromptCalibration, context_usage_key, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
@@ -459,7 +459,10 @@ class Agent:
     def _append_pending_inputs(self):
         jobs = self.session.data.get('active_turn', {}).get('jobs')
         followup = append_followups(self.ui, self._append_user, jobs, getattr(self.tools, 'process_manager', None))
-        return self.inbox.drain() or followup
+        received = self.inbox.drain() or followup
+        if received:
+            goals.invalidate_check(self.session)
+        return received
 
     def _prepare_request(self, managed_wait, wait_before_request, resuming):
         goals.check(self.session)
@@ -672,28 +675,9 @@ class Agent:
             name = function.get("name", "unknown")
             self.ui.tool(name, function.get("arguments", ""), call_id=call["id"])
             result, elapsed, started = future.result() if future is not None else timed_execute(self.tools, call)
-            if name in {'run_command', 'poll_command', 'cancel_command'}:
-                self._track_job(name, result)
+            goals.observe(self.session, function, result)
+            track_job(self.session.data, name, result)
             self._edit_recovery.observe(name, result)
             entry = observation(call["id"], result, elapsed, started - self._turn_started, future is not None)
             self.session.append(entry)
             self.ui.result(result, elapsed=elapsed, timing=entry)
-
-    def _track_job(self, name, result):
-        data = self.session.data
-        jobs = data['active_turn']['jobs']
-        job_id = result.get('job_id')
-        if not job_id:
-            return
-        if result.get('complete') or result.get('error_code') == 'UNKNOWN_JOB':
-            if job_id in jobs:
-                jobs.remove(job_id)
-                if not jobs:
-                    # The result and state are committed together in the same journal entry.
-                    data['status'] = 'awaiting_model'
-            for turn in data.get('paused_turns', []):
-                if job_id in turn['jobs']:
-                    turn['jobs'].remove(job_id)
-        elif name == 'run_command' and result.get('purpose') == 'task' and job_id not in jobs:
-            jobs.append(job_id)
-            data['status'] = 'running'

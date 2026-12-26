@@ -103,6 +103,7 @@ class CLITests(StorageCase):
     def test_goal_flag_constraints(self):
         from miniagent.cli import parse_options
         for args in (["--goal"], ["--goal-until", "09:00", "-p", "work"],
+                     ["--goal-check", "test", "work"], ["--goal", "--resume", "--goal-check", "test"],
                      ["--goal", "--view", "latest"], ["--goal", "--resume", "--clarify"],
                      ["--goal", "-p", "work", "--goal-tokens", "-1"]):
             with self.subTest(args=args), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):

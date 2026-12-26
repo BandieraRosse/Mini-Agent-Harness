@@ -153,6 +153,73 @@ class GoalTests(StorageCase):
         self.assertFalse(result["ok"])
         self.assertIn("job", result["error"])
 
+    def test_check_requires_real_success_and_invalidation_after_a_write(self):
+        self.ui.approval = "trust"
+        def run(cid):
+            return tools(call(cid, '{"command":"echo verified"}', "run_command"))
+        edit = tools(call("write", '{"path":"file","content":"x"}', "write_file"))
+        agent = self.agent(tools(report(cid="early")), run("a"), edit, tools(report(cid="stale")),
+                           run("b"), tools(report()), completion())
+        self.assertTrue(self.pursue(agent, check="echo verified"))
+        self.assertIn("echo verified", str(agent.client.requests[0]["messages"]))
+        outcomes = {m["tool_call_id"]: json.loads(m["content"])["ok"]
+                    for m in self.session.messages if m["role"] == "tool"}
+        self.assertEqual(outcomes, dict(early=False, a=True, write=True, stale=False, b=True, audit=True))
+        self.assertTrue(self.session.data["goal"]["passed"])
+
+    def test_check_follows_only_matching_task_across_polls(self):
+        goal = self.session.data["goal"] = dict(status="active", check="python tests.py")
+        self.session.data["active_turn"] = {"jobs": []}
+        result = dict(ok=True, purpose="task", complete=True, exit_code=0, job_id="job")
+        def run(options, **extra):
+            args = {"command": goal["check"], **options}
+            goals.observe(self.session, call("a", json.dumps(args), "run_command")["function"], {**result, **extra})
+        for opts in ({"cwd": "other"}, {"command": "python tests.py || true"}, {"sudo": True}):
+            run(opts)
+            self.assertFalse(goal["passed"])
+        for kwargs in ({"exit_code": 1}, {"ok": False}, {"purpose": "launch"}, {"complete": False}):
+            run({}, **kwargs)
+            self.assertFalse(goal["passed"])
+        goals.observe(self.session, {"name": "poll_command"}, {**result, "job_id": "other"})
+        self.assertFalse(goal["passed"])
+        goals.observe(self.session, {"name": "poll_command"}, result)
+        self.assertTrue(goal["passed"])
+        self.session.data["active_turn"]["jobs"].append("parallel")
+        run({})
+        self.assertFalse(goal["passed"])
+        self.session.data["active_turn"]["jobs"].clear()
+        run({"cwd": "."})
+        self.assertTrue(goal["passed"])
+        goals.invalidate_check(self.session)
+        self.assertFalse(goal["passed"])
+
+    def test_check_cannot_replay_after_resume_and_can_report_blocked(self):
+        check = "echo verified"
+        with self.assertRaisesRegex(ValueError, "敏感"):
+            self.pursue(self.agent(), check="echo test-secret-key")
+        agent = self.agent(tools(report("active")), max_rounds=1)
+        self.assertFalse(self.pursue(agent, check=check))
+        self.session.data["goal"]["passed"] = True
+        self.session.save()
+        self.session.close()
+        self.session = self.new().load("latest")
+        with self.assertRaisesRegex(ValueError, "原验收命令"):
+            self.pursue(self.agent(), None, resume=True, check="echo something")
+        self.tools.permission_mode = lambda: "read-only"
+        agent = self.agent(tools(report(cid="early")), tools(report("blocked", "No shell", "end")), completion())
+        self.assertFalse(self.pursue(agent, None, resume=True))
+        self.assertEqual(self.session.data["goal"]["status"], "blocked")
+        self.assertFalse(self.session.data["goal"]["passed"])
+        self.assertEqual(self.manager.list_jobs(), [])
+
+    def test_check_quoted_command_options(self):
+        text = r"""--check 'python "C:\my project\run.py"' --tokens 75 fix quoted paths"""
+        self.assertEqual(parse(text), ("fix quoted paths", goals.Options(tokens=75, check=r'python "C:\my project\run.py"')))
+        for bad in ('--check "" x', '--check x y', '--check "a" --check "b" x',
+                    'resume --check "b"', '--check "a\nb" x', '--check "abc'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad)
+
     def test_budget_includes_cached_tokens_and_blocks_unexecuted_calls_in_pairs(self):
         command = call("edit", '{"path":"never","content":"x"}', "write_file")
         agent = self.agent(metered(tools(command, call("inspect", "{}", "list_directory"))))

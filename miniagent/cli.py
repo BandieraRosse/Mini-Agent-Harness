@@ -307,7 +307,7 @@ class Application:
         self.queue_files(args.image)
         if args.goal:
             from .goals import Options
-            goal = Options(resume=not task, until=args.goal_until, tokens=args.goal_tokens)
+            goal = Options(resume=not task, until=args.goal_until, tokens=args.goal_tokens, check=args.goal_check)
             return 0 if self.run_task(task, interactive=False, goal=goal) else 1
         if task:
             return 0 if self.run_task(task, interactive=False) else 1

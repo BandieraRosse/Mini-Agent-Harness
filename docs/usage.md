@@ -228,6 +228,7 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 
 ```text
 /goal --until 09:00 检查导出流程，修复重试时重复写入的问题。增加失败重试测试，运行完整测试，报告结果和剩余风险。
+/goal --check "python -m unittest discover -s tests" 修复测试中断时遗留临时文件的问题
 /goal
 /goal resume --until 11:00
 /goal clear
@@ -237,6 +238,7 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 
 ```sh
 miniagent --goal --goal-tokens 500000 --max-rounds 50 -p "根据验收清单修复导出流程并验证"
+miniagent --goal --goal-check "python scripts/dev.py check" -p "修复配置读取错误并增加回归测试"
 miniagent --resume SESSION_ID --goal --goal-tokens 800000
 ```
 
@@ -245,6 +247,8 @@ miniagent --resume SESSION_ID --goal --goal-tokens 800000
 - `--until HH:MM` 对应启动参数 `--goal-until HH:MM`，取下一次出现的本地时间。截止时发起暂停，已在连接、等待系统调用或执行中的操作可能稍后才停止。原有后台进程按普通暂停和退出规则处理。完成或确实受阻可以提前结束。
 - `--tokens N` 对应 `--goal-tokens N`，限制服务端上报的累计输入加输出，包含缓存输入和自动压缩。已发出的请求可能超出预算。若缺失用量且设置了上限，停止后续请求和工具执行，需清除目标后重新设定。自动标题、前置澄清和手动压缩独立计量。该限制不保证账单金额。
 - 提高上限用 `/goal resume --tokens 800000`，数值为新的总额，未指定的限制保持不变。`--max-rounds` 仍限制每次启动或恢复的轮数。使用 `--no-save` 只能在当前进程内恢复。
+- 可选的 `--check "命令"` 对应启动参数 `--goal-check "命令"`。用单引号或双引号包裹整条命令，内部路径含引号时换用另一种外层引号。限一行 2000 字符，命令会提供给模型并保存到会话，不能包含密钥。恢复时沿用原命令。
+- 模型需在其他必需任务结束后，从工作区根目录运行完全相同的验收命令并观察到成功退出。后续文件写入、编辑、启动其他命令、追加要求或恢复都会使之前的通过记录失效。只执行用户已许可的操作，受阻时允许说明原因并暂停。选择能准确返回失败退出码的命令，在 PowerShell 下尤其要注意复合命令的退出码。
 - 权限沿用当前进程的设置。只读时可做调查和验收记录。启用工具白名单的 Agent 需允许 `update_goal`。模型提交[验收依据](tools.md#目标验收)且最终答复通过检查后，完成返回退出码 0。受阻、预算耗尽或轮次用尽返回 1。验收依据由模型提供，重要结果仍需核对测试记录。
 
 ## 交互命令

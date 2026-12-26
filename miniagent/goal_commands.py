@@ -1,5 +1,7 @@
 """Terminal entry points for session goals."""
 
+import re
+
 from . import goals
 
 
@@ -10,12 +12,14 @@ def add_options(parser, positive_int):
                         help="Stop goal work at the next occurrence of this local time")
     parser.add_argument("--goal-tokens", metavar="N", type=positive_int,
                         help="Cumulative input plus output token budget for this goal")
+    parser.add_argument("--goal-check", metavar="COMMAND", type=goals.check_command,
+                        help="Require this exact final command to exit 0 in the workspace")
 
 
 def validate(parser, args):
     if not getattr(args, "goal", False):
-        if getattr(args, "goal_until", None) or getattr(args, "goal_tokens", None):
-            parser.error("goal limits require --goal")
+        if any(getattr(args, key, None) for key in ("goal_until", "goal_tokens", "goal_check")):
+            parser.error("goal options require --goal")
         return
     if any((args.view, args.manager, args.list_sessions, args.list_workspaces, args.list_skills)):
         parser.error("--goal requires a writable task session")
@@ -24,8 +28,25 @@ def validate(parser, args):
             parser.error("--goal requires a task or --resume")
         if args.image or args.clarify:
             parser.error("resuming a goal cannot start clarification or add attachments")
+        if args.goal_check:
+            parser.error("resuming a goal retains its original check command")
     if args.goal_tokens and args.goal_tokens > 2**53:
         parser.error("--goal-tokens is too large")
+
+
+def _read_check(text):
+    match = re.match(r"""--check\s+(["'])(.*?)\1(?=\s|$)""", text)
+    if not match:
+        raise ValueError('验收命令需用引号包裹，例如 /goal --check "python -m unittest" 修复问题')
+    return goals.check_command(match[2]), text[match.end():].lstrip()
+
+
+def _limit(key, text):
+    if key == "until":
+        return goals.deadline(text)
+    if text.isascii() and text.isdigit() and 0 < int(text) <= 2**53:
+        return int(text)
+    raise ValueError("请提供正整数 token 总预算。")
 
 
 def parse(argument):
@@ -41,14 +62,12 @@ def parse(argument):
             text = text[2:].lstrip()
             break
         key = parts[0].removeprefix("--")
+        if key == "check" and not resume and key not in opts:
+            opts[key], text = _read_check(text)
+            continue
         if len(parts) < 2 or key not in {"until", "tokens"} or key in opts:
-            raise ValueError("用法 /goal [--until HH:MM] [--tokens N] 目标")
-        if key == "until":
-            opts[key] = goals.deadline(parts[1])
-        elif parts[1].isascii() and parts[1].isdigit() and 0 < int(parts[1]) <= 2**53:
-            opts[key] = int(parts[1])
-        else:
-            raise ValueError("请提供正整数 token 总预算。")
+            raise ValueError('用法 /goal [--until HH:MM] [--tokens N] [--check "命令"] 目标')
+        opts[key] = _limit(key, parts[1])
         text = parts[2] if len(parts) == 3 else ""
     if bool(text) == resume:
         raise ValueError("新目标需要正文，/goal resume 仅接受预算选项。")
@@ -62,6 +81,8 @@ def command(app, argument):
             app.ui.notice("暂无目标。用 /goal [--until HH:MM] [--tokens N] 目标 开始。")
             return
         app.ui.notice(f"目标 · {goals.summary(goal)}\n{goal['objective']}")
+        if goal.get("check"):
+            app.ui.notice("验收命令 · " + goal["check"])
         if goal["evidence"]:
             app.ui.notice("模型记录 · " + goal["evidence"])
         return

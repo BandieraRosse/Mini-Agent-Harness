@@ -24,6 +24,24 @@ def execute_tool_call(tools, call):
         return edit_result(name, result) if isinstance(name, str) and name in EDIT_TOOLS else result
 
 
+def track_job(data, name, result):
+    """Update required jobs before the observation and state are journaled together."""
+    if name not in {"run_command", "poll_command", "cancel_command"} or not (job_id := result.get("job_id")):
+        return
+    jobs = data["active_turn"]["jobs"]
+    if result.get("complete") or result.get("error_code") == "UNKNOWN_JOB":
+        if job_id in jobs:
+            jobs.remove(job_id)
+            if not jobs:
+                data["status"] = "awaiting_model"
+        for turn in data.get("paused_turns", []):
+            if job_id in turn["jobs"]:
+                turn["jobs"].remove(job_id)
+    elif name == "run_command" and result.get("purpose") == "task" and job_id not in jobs:
+        jobs.append(job_id)
+        data["status"] = "running"
+
+
 def observation(call_id, result, elapsed, start_offset, parallel):
     image = result.pop("tool_image", None) if isinstance(result, dict) else None
     entry = {"role": "tool", "tool_call_id": call_id, "started_ms": round(start_offset * 1000),

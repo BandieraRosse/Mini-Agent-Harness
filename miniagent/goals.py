@@ -23,6 +23,7 @@ class Options:
     resume: bool = False
     until: int | None = None
     tokens: int | None = None
+    check: str | None = None
 
 
 class GoalPause(Exception):
@@ -44,6 +45,13 @@ def active(session):
     return goal if goal and goal["status"] == "active" else None
 
 
+def check_command(value):
+    if (not isinstance(value, str) or not value.strip() or len(value) > 2000
+            or re.search(r"[\x00-\x1f\x7f]", value)):
+        raise ValueError("Invalid goal check. 请提供不超过 2000 字符的单行验收命令。")
+    return value.strip()
+
+
 def restore(data, live):
     goal = data.get("goal")
     if goal is None:
@@ -54,6 +62,10 @@ def restore(data, live):
         if not isinstance(goal.get(field), str) or len(goal[field]) > size:
             raise ValueError("Invalid goal text")
     _validate_numbers(goal, len(data["messages"]))
+    if "check" in goal:
+        check_command(goal["check"])
+        if type(goal.get("passed", False)) is not bool:
+            raise ValueError("Invalid goal check result")
     if not live and goal["status"] == "active":
         goal["status"] = "paused"
 
@@ -124,6 +136,8 @@ def summary(goal):
     parts = [STATUSES[goal["status"]], f"{usage} tokens"]
     if goal.get("until") is not None:
         parts.append(datetime.fromtimestamp(goal["until"]).strftime("截止 %m-%d %H:%M"))
+    if goal.get("check"):
+        parts.append("命令已通过" if goal.get("passed") else "命令待通过")
     return " · ".join(parts)
 
 
@@ -139,9 +153,39 @@ def context(session):
         text += " Local deadline: " + datetime.fromtimestamp(goal["until"]).isoformat() + "."
     if goal.get("tokens") is not None:
         text += f" Total input plus output budget: {goal['tokens']} tokens."
+    if goal.get("check"):
+        text += ("\nTo complete, after edits, other commands and required jobs, use run_command "
+                 "with cwd '.', purpose task and exactly this user-specified command (JSON string): "
+                 + json.dumps(goal["check"], ensure_ascii=False)
+                 + ". Observe exit 0. A new command, edit, follow-up or resume requires a fresh check.")
     if session.data.get("summary") or goal["audit_from"] != goal["origin"]:
         text += "\nUser objective: " + json.dumps(goal["objective"], ensure_ascii=False)
     return [{"role": "user", "content": text}]
+
+
+def invalidate_check(session):
+    if (goal := active(session)) and goal.get("check"):
+        goal.pop("check_job", None)
+        goal["passed"] = False
+
+
+def observe(session, function, result):
+    """Use live process results only. Never execute or replay a saved command."""
+    if not (goal := active(session)) or not goal.get("check"):
+        return
+    name = function.get("name")
+    if name in {"edit_file", "write_file", "run_command"}:
+        invalidate_check(session)
+    if not result.get("job_id") or result.get("purpose") != "task":
+        return
+    if name == "run_command" and not session.data["active_turn"]["jobs"]:
+        args = json.loads(function["arguments"])
+        if (args.get("command") == goal["check"] and (args.get("cwd") or ".") == "."
+                and not args.get("sudo")):
+            goal["check_job"] = result["job_id"]
+    if result["job_id"] == goal.get("check_job") and result.get("complete"):
+        goal.pop("check_job")
+        goal["passed"] = result.get("ok") is True and result.get("exit_code") == 0
 
 
 def checkpoint(session, status, evidence):
@@ -155,6 +199,9 @@ def checkpoint(session, status, evidence):
         calls = session.messages[-1].get("tool_calls", [])
         if len(calls) != 1 or calls[0]["function"]["name"] != "update_goal":
             raise ValueError("Report a terminal goal status in a separate call after verifying the work.")
+        if status == "complete" and goal.get("check") and not goal.get("passed"):
+            raise ValueError("Missing passing goal check. Run the exact user-specified command as the "
+                             "last command from '.' without sudo and observe exit 0, or explain a blocker.")
     goal["evidence"] = evidence
     return {"ok": True, "status": status, "used_tokens": goal["used"],
             "next_action": "Continue working." if status == "active" else "Give your final answer now."}
@@ -203,6 +250,15 @@ def _prepare(agent, prompt, options):
     if not agent.tools.permitted("update_goal"):
         raise ValueError("当前 Agent 的工具范围未包含 update_goal。")
     goal = _objective(session, prompt, options.resume)
+    if options.check is not None:
+        if options.resume:
+            raise ValueError("恢复时沿用原验收命令。")
+        goal["check"] = check_command(options.check)
+        if session.redact(goal["check"]) != goal["check"]:
+            raise ValueError("验收命令含敏感内容，请改用不含密钥的命令。")
+    if "check" in goal:
+        goal.pop("check_job", None)
+        goal["passed"] = False
     for key, value in (("until", options.until), ("tokens", options.tokens)):
         if value is not None:
             goal[key] = value
