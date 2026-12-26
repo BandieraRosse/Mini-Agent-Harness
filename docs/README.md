@@ -21,7 +21,8 @@ MiniAgent 是面向日常编程的轻量终端工具，重点是可靠的核心�
 | [媒体输入](usage.md#图片输入) | 图片、音视频、剪贴板、截图和会话归档 | 发送或复用附件 |
 | [Agent Skills](usage.md#agent-skills) | 系统 Skill、创建、校验、安装、更新和调用 | 复用任务指令 |
 | [工具参考](tools.md) | 工具参数、文件编辑、分页及进程限制 | 使用或修改工具 |
-| [通用编码工具效率改进计划](harness-efficiency-plan.md) | 通用编码场景的工具吞吐、编辑工具收拢与上下文瘦身规划（规划中） | 评估或推进 Harness 工具效率改进 |
+| [通用编码工具效率改进计划](harness-efficiency-plan.md) | 历史 P0–P5 实施记录，当前参数见[工具参考](tools.md) | 回顾工具效率改进 |
+| [Harness 实验](goal-harness-experiment.md) | 可恢复目标、长会话耗时、SWE-bench 逐题数据和对照方法 | 评估完成质量和成本 |
 | [终端交互](terminal.md) | 统一界面与 `terminal_app.py`、摘要与详情、快捷键、输入及设计参考 | 修改终端体验 |
 | [终端改进清单](terminal-plan.md) | 终端改进、流式响应和 Skill 验收 | 跟踪实现与实机验证范围 |
 | [分发与安装](distribution.md) | 构建、服务器分发、安装与升级 | 发布或部署 |

@@ -27,6 +27,7 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 | 终端与流式响应验收 | [实施清单](docs/terminal-plan.md) | `miniagent/terminal_app.py`、`presentation.py`、`api.py`、`chat.py`、`responses.py`、`protocol.py` |
 | 构建、分发、安装和升级 | [分发与安装](docs/distribution.md) | `scripts/`、`pyproject.toml` |
 | 了解已有验证及其局限 | [验收记录](docs/validation.md) | `tests/` |
+| 目标执行、长会话性能与 SWE-bench 对照 | [Harness 实验](docs/goal-harness-experiment.md) | `miniagent/goals.py`、`miniagent/events.py`、`experiments/` |
 
 ## 开发约定
 
