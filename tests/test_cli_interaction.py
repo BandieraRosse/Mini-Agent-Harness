@@ -177,7 +177,11 @@ class CLIInteractionTests(StorageCase):
                 status, _, requests, _ = self.invoke(
                     command + "\n$skill-creator create demo\n/quit\n", [completion()], ["--no-auto-skills"])
                 self.assertEqual(status, 0)
-                self.assertTrue(any("system:skill-creator" in m["content"] for m in requests[0]["messages"] if m["role"] == "system"))
+                self.assertTrue(any(
+                    m["role"] == "user" and "MiniAgent runtime: Requested Skills for this turn" in m["content"]
+                    and "system:skill-creator" in m["content"]
+                    for m in requests[0]["messages"]
+                ))
 
     def test_resume_latest_resolves_saved_session_before_saving_current(self):
         saved = Session(self.workspace, "deepseek", "session-model")

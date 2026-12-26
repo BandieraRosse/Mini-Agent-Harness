@@ -211,3 +211,15 @@ s.close()
         self.assertEqual(messages, [])
         receiver.inject(messages, lambda _: True)
         self.assertEqual(len(messages), 1)
+
+    def test_ambient_peer_mid_session_does_not_mutate_schemas(self):
+        # After a session already has billed prompt tokens, an ambient peer opening
+        # in the same workspace must not mutate tool schemas mid-session.
+        self.b.data["usage"] = {"prompt": 12000}
+        self.tools._collaboration_exposed = False
+        activity = Collaboration(self.a, self.ui)
+        activity.observe("write_file", {}, [Mock(path="file", status="applied")])
+        self.assertFalse(self.tools.messaging_exposed())
+        # Receiving an actual peer message in session history still exposes reply tools.
+        self.b.messages.append({"role": "user", "content": "hi", "peer_id": self.a.data["id"]})
+        self.assertTrue(self.tools.messaging_exposed())

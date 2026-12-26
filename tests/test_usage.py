@@ -72,3 +72,31 @@ class UsageTests(unittest.TestCase):
         self.assertIn('已验证', text)
         self.assertIn('JSON', text)
         self.assertIn('图片 关闭', text)
+
+    def test_cache_drops_and_micro_command_streak_reporting(self):
+        messages = [
+            {'role': 'user', 'content': 'go'},
+            {'role': 'assistant', 'tool_calls': [call('c1', 'run_command', command='echo 1')]},
+            result('c1', ok=True, complete=True, exit_code=0),
+            {'role': 'assistant', 'tool_calls': [call('c2', 'run_command', command='echo 2')]},
+            result('c2', ok=True, complete=True, exit_code=0),
+            {'role': 'assistant', 'tool_calls': [call('c3', 'run_command', command='echo 3')]},
+            result('c3', ok=True, complete=True, exit_code=0),
+            {'role': 'assistant', 'tool_calls': [call('c4', 'run_command', command='echo 4')]},
+            result('c4', ok=True, complete=True, exit_code=0),
+        ]
+        mu = {
+            '1': {'prompt': 20000, 'cached': 0},
+            '3': {'prompt': 25000, 'cached': 20000},
+            '5': {'prompt': 26000, 'cached': 2000},   # cache drop!
+            '7': {'prompt': 27000, 'cached': 24000},
+        }
+        rows = summarize({'messages': messages, 'message_usage': mu})
+        self.assertEqual(rows['total']['cache_drops'], 1)
+        self.assertEqual(rows['total']['cache_hit'], 46000)
+        self.assertEqual(rows['total']['cache_prompt'], 98000)
+        self.assertEqual(rows['total']['max_cmd_streak'], 4)
+        self.assertEqual(rows['total']['micro_cmd_turns'], 2)
+        text = '\n'.join(report(rows))
+        self.assertIn('中途缓存骤降 1 次', text)
+        self.assertIn('最长 4 轮', text)

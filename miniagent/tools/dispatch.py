@@ -53,7 +53,7 @@ def execute_calls(tools, calls, runner=None):
         if len(batch) == 1:
             yield batch[0], None
         else:
-            executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="miniagent-read")
+            executor = ThreadPoolExecutor(max_workers=min(8, len(batch)), thread_name_prefix="miniagent-read")
             futures = [executor.submit(run, call) for call in batch]
             manager = tools.process_manager
             old_event = getattr(manager, "cancel_event", None)

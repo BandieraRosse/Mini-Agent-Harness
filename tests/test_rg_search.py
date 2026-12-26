@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from miniagent.budget import model_observation
+from miniagent.budget import model_observation, parse_observation
 from miniagent.presentation import ToolRecord, tool_fragments
 from miniagent.tools import ToolRegistry, rg_search
 from tests.storage_case import StorageCase
@@ -116,8 +116,9 @@ class RgSearchTests(StorageCase):
             self.assertIn(label, detail)
         msg = {"role": "tool", "tool_call_id": "1",
                "content": json.dumps({"ok": True, "files": ["a.c"], "truncated": False, "engine": "rg"})}
-        projected = json.loads(model_observation(msg, "find_files")["content"])
+        projected, body = parse_observation(model_observation(msg, "find_files")["content"])
         self.assertNotIn("engine", projected)
+        self.assertEqual(body, "a.c")
 
 
 if __name__ == "__main__":

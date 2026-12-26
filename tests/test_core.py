@@ -431,11 +431,11 @@ class AgentTests(StorageCase):
             call("command", json.dumps({"command": "echo finished", "yield_time_ms": 5000, "max_output_bytes": 256}), "run_command"),
         ]), completion("done"))
         self.assertTrue(agent.run("inspect and verify"))
-        outputs = {m["tool_call_id"]: parse_observation(m["content"])[0] for m in agent.client.requests[1]["messages"] if m["role"] == "tool"}
-        self.assertEqual(outputs["search"]["files"], ["code.py"])
-        self.assertEqual(outputs["denied"]["error_code"], "APPROVAL_DENIED")
-        self.assertTrue(outputs["command"]["complete"])
-        self.assertEqual(outputs["command"]["exit_code"], 0)
+        outputs = {m["tool_call_id"]: parse_observation(m["content"]) for m in agent.client.requests[1]["messages"] if m["role"] == "tool"}
+        self.assertEqual(outputs["search"][1], "code.py")
+        self.assertEqual(outputs["denied"][0]["error_code"], "APPROVAL_DENIED")
+        self.assertTrue(outputs["command"][0]["complete"])
+        self.assertEqual(outputs["command"][0]["exit_code"], 0)
         self.assertFalse((self.workspace / "new.py").exists())
         restored = Session(self.workspace, "deepseek", "fake-model", save=False).load(self.session.data["id"])
         self.assertEqual(restored.messages, self.session.messages)
@@ -540,11 +540,9 @@ class AgentTests(StorageCase):
                                                 "case_sensitive": False, "context_lines": 2}), "search_text")
             agent = self.agent(completion(None, [search]), completion())
             self.assertTrue(agent.run("search"))
-        result = json.loads(agent.client.requests[-1]["messages"][-1]["content"])
-        self.assertEqual(result, {"ok": True, "matches": [{
-            "path": "sample.py", "lines": [[2, "needle NEST"], [4, "nest"]],
-            "context": [[1, "before"], [3, "shared"], [5, "end"]],
-        }]})
+        meta, body = parse_observation(agent.client.requests[-1]["messages"][-1]["content"])
+        self.assertEqual(meta, {"ok": True})
+        self.assertEqual(body, "sample.py\n1- before\n2: needle NEST\n3- shared\n4: nest\n5- end")
 
     def test_text_observations_avoid_json_escaping_and_keep_preview_metadata(self):
         code = '1: pattern = r"foo\\bar"\n2: msg = "hello \\"world\\""\n'
@@ -567,6 +565,65 @@ class AgentTests(StorageCase):
         self.assertEqual(preview["job_id"], "j1")
         self.assertTrue(preview["context_truncated"])
         self.assertEqual(preview["result_ref"], "c1")
+
+    def test_discovery_observations_use_plain_text_and_keep_empty_json(self):
+        listing = {"ok": True, "entries": [{"path": "miniagent", "type": "directory"}, {"path": "README.md", "type": "file"}], "truncated": False}
+        meta, body = parse_observation(model_observation({"role": "tool", "tool_call_id": "d1", "content": json.dumps(listing)}, "list_directory")["content"])
+        self.assertEqual(meta, {"ok": True})
+        self.assertEqual(body, "miniagent/\nREADME.md")
+
+        syms = {"ok": True, "path": "a.py", "symbols": [["Foo", "class", 1, 10], ["Foo.bar", "function", 2, 5]], "truncated": False}
+        meta, body = parse_observation(model_observation({"role": "tool", "tool_call_id": "s1", "content": json.dumps(syms)}, "list_symbols")["content"])
+        self.assertEqual(meta, {"ok": True, "path": "a.py"})
+        self.assertEqual(body, "class Foo 1-10\nfunction Foo.bar 2-5")
+
+        files_only = {"ok": True, "files": ["a.py", "b.py"], "truncated": True, "next_offset": 2}
+        meta, body = parse_observation(model_observation({"role": "tool", "tool_call_id": "q1", "content": json.dumps(files_only)}, "search_text")["content"])
+        self.assertEqual(meta, {"ok": True, "truncated": True, "next_offset": 2})
+        self.assertEqual(body, "a.py\nb.py")
+
+        empty = {"ok": True, "entries": [], "truncated": False}
+        self.assertEqual(json.loads(model_observation({"role": "tool", "tool_call_id": "e1", "content": json.dumps(empty)}, "list_directory")["content"]),
+                         {"ok": True, "entries": []})
+
+    def test_read_file_dedup_is_cache_safe_and_recovers_when_truncated(self):
+        from miniagent.budget import model_history
+        body = "\n".join(f"{i}: line content number {i:03d}" for i in range(1, 25))
+        raw = json.dumps({"ok": True, "path": "demo.py", "offset": 1, "total_lines": 24, "content": body})
+        changed = json.dumps({"ok": True, "path": "demo.py", "offset": 1, "total_lines": 24, "content": body + "\n25: edited"})
+        history = [
+            {"role": "assistant", "content": None, "tool_calls": [call("r1", '{"path":"demo.py"}', "read_file")]},
+            {"role": "tool", "tool_call_id": "r1", "content": raw},
+            {"role": "assistant", "content": None, "tool_calls": [call("r2", '{"path":"demo.py"}', "read_file")]},
+            {"role": "tool", "tool_call_id": "r2", "content": raw},
+            {"role": "assistant", "content": None, "tool_calls": [call("r3", '{"path":"demo.py"}', "read_file")]},
+            {"role": "tool", "tool_call_id": "r3", "content": changed},
+        ]
+        projected = list(model_history(history))
+        _, first_body = parse_observation(projected[1]["content"])
+        self.assertEqual(first_body, body)
+        second = json.loads(projected[3]["content"])
+        self.assertEqual(second["unchanged_since"], "r1")
+        self.assertEqual(second["lines"], [1, 24])
+        _, third_body = parse_observation(projected[5]["content"])
+        self.assertIn("25: edited", third_body)
+        # If the earlier read was truncated by preview_count, the later identical read stays full.
+        previewed = list(model_history(history, preview_count=2, limit=250))
+        self.assertIn("result_ref", json.loads(previewed[1]["content"]))
+        self.assertNotIn("unchanged_since", previewed[3]["content"])
+
+    def test_sudo_notice_does_not_mutate_schemas_and_uses_tail_message(self):
+        from types import SimpleNamespace
+        with ProcessManager(self.workspace, self.ui.approve, self.session.redact) as manager:
+            self.tools = ToolRegistry(self.workspace, manager, self.ui.approve, self.session.redact)
+            before_schemas = copy.deepcopy(self.tools.schemas)
+            manager.sudo = SimpleNamespace(label="sudo 30:00", once=False, revoke=lambda: None)
+            self.assertEqual(self.tools.schemas, before_schemas)
+            agent = self.agent(completion())
+            self.assertTrue(agent.run("check root"))
+            last_msg = agent.client.requests[0]["messages"][-1]
+            self.assertEqual(last_msg["role"], "user")
+            self.assertIn("/sudo active", last_msg["content"])
 
 
 if __name__ == "__main__":

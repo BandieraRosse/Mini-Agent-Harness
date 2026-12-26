@@ -41,17 +41,27 @@ class MessagingTools:
         return bool(session and session.enabled and session.workspace == self.workspace and
                     (name == "list_sessions" or not session.viewer and self.permission_mode() != "read-only"))
 
+    def _profile_requests_messaging(self):
+        profile_tools = (self.profile or {}).get("tools")
+        return profile_tools is not None and any(name in profile_tools for name in ("list_sessions", "send_message"))
+
+    def _has_ambient_peer(self, session):
+        # Probe ambient peers only before the first billed request or right after
+        # compaction so opening another terminal mid-session never busts KV cache.
+        fresh_prefix = (not (session.data.get("usage") or {}).get("prompt")
+                        or session.data.get("context_start", 0) >= len(session.messages))
+        return fresh_prefix and (any(peers(session)) or any(pending(session)))
+
     def messaging_exposed(self):
         if self._collaboration_exposed:
             return True
-        profile_tools = (self.profile or {}).get("tools")
-        if profile_tools is not None and any(name in profile_tools for name in ("list_sessions", "send_message")):
+        if self._profile_requests_messaging():
             self._collaboration_exposed = True
             return True
         session = self.session
         if not session or not session.enabled or session.workspace != self.workspace:
             return False
-        if any(peers(session)) or any(pending(session)) or any("peer_id" in msg for msg in session.messages):
+        if any("peer_id" in msg for msg in session.messages) or self._has_ambient_peer(session):
             self._collaboration_exposed = True
             return True
         return False

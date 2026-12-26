@@ -1,5 +1,6 @@
 """Project Responses items onto MiniAgent's message and tool history."""
 
+import hashlib
 import json
 
 from .messages import PHASES
@@ -21,6 +22,20 @@ PHASE_INSTRUCTION = (
 # OpenAI and gateways cite with url_citation; Anthropic-style gateways keep
 # web_search_result_location. Both carry url and title.
 MAX_SEARCH_SOURCES = 20
+
+
+def prompt_cache_key(session):
+    identifier = (getattr(session, "data", None) or {}).get("id")
+    if not isinstance(identifier, str) or not identifier:
+        return None
+    workspace = str(getattr(session, "workspace", "") or "")
+    digest = hashlib.sha256(f"{workspace}\0{identifier}".encode("utf-8")).hexdigest()[:24]
+    return f"miniagent-{digest}"
+
+
+def sync_cache_key(client, session):
+    if hasattr(client, "prompt_cache_key"):
+        client.prompt_cache_key = prompt_cache_key(session)
 
 
 def for_replay(message, config):
@@ -49,7 +64,7 @@ def _tool_output_item(message, content, runtime_polls):
     return {"type": "function_call_output", "call_id": call_id, "output": content}
 
 
-def payload(config, messages, tools, stream, *, allow_grammar=True):
+def payload(config, messages, tools, stream, *, allow_grammar=True, prompt_cache_key=None):
     items = []
     runtime_polls = {}
     for message in messages:
@@ -90,10 +105,10 @@ def payload(config, messages, tools, stream, *, allow_grammar=True):
                 runtime_polls[call_id] = function["arguments"]
             else:
                 items.append({"type": "function_call", "call_id": call_id, **function})
-    return request_body(config, items, tools, stream, allow_grammar)
+    return request_body(config, items, tools, stream, allow_grammar, prompt_cache_key=prompt_cache_key)
 
 
-def request_body(config, items, tools, stream, allow_grammar=True):
+def request_body(config, items, tools, stream, allow_grammar=True, *, prompt_cache_key=None):
     grammar = grammar_tools(config) if allow_grammar else ()
     items = [_sanitize_outbound_item(item) for item in replay_items(items, grammar)]
     result = {"model": config.model, "input": items, "stream": stream,
@@ -103,6 +118,8 @@ def request_body(config, items, tools, stream, allow_grammar=True):
         result["reasoning"]["effort"] = config.reasoning_effort
     if config.api_base not in DEEPSEEK_OFFICIAL_BASES:
         result["include"] = [ENCRYPTED_REASONING]
+        if prompt_cache_key:
+            result["prompt_cache_key"] = prompt_cache_key
     if tools:
         result["tools"] = [response_tool(config, tool["function"], grammar) for tool in tools]
         include_sources(result, config.api_base)

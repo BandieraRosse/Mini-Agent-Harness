@@ -1,11 +1,13 @@
 """Provider-independent context budgeting; estimates are not exact tokenization."""
 
+import hashlib
 import json
 import re
 
 _HAN = re.compile(r"[\u4e00-\u9fff]+")
 
 CONTEXT_TOKENS = 256_000
+READ_DEDUP_MIN_CHARS = 200
 EDIT_TOOLS = {"write_file", "edit_file"}
 LEGACY_EDIT_TOOLS = {"create_file", "replace_text", "apply_patch", "repair_patch"}
 ALL_EDIT_TOOLS = EDIT_TOOLS | LEGACY_EDIT_TOOLS
@@ -103,6 +105,68 @@ def _project_command(result):
     return _format_text_observation(meta, output, tail)
 
 
+def _format_search_groups(groups):
+    blocks = []
+    for group in groups:
+        truncated = set(group.get("truncated_lines", ()))
+        rows = [(ln, ":", text) for ln, text in group["lines"]]
+        rows.extend((ln, "-", text) for ln, text in group.get("context", ()))
+        rows.sort(key=lambda row: row[0])
+        lines = [group["path"]]
+        for ln, sep, text in rows:
+            suffix = " [truncated]" if ln in truncated else ""
+            lines.append(f"{ln}{sep} {text}{suffix}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _read_file_body(result):
+    text = result.get("content")
+    return result.pop("content") if isinstance(text, str) and text else None
+
+
+def _search_text_body(result):
+    if isinstance(result.get("matches"), list) and result["matches"]:
+        return _format_search_groups(result.pop("matches"))
+    if isinstance(result.get("files"), list) and result["files"]:
+        return "\n".join(str(p) for p in result.pop("files"))
+    return None
+
+
+def _find_files_body(result):
+    if isinstance(result.get("files"), list) and result["files"]:
+        return "\n".join(str(p) for p in result.pop("files"))
+    return None
+
+
+def _list_directory_body(result):
+    if isinstance(result.get("entries"), list) and result["entries"]:
+        entries = result.pop("entries")
+        return "\n".join(f'{e["path"]}/' if e.get("type") == "directory" else str(e["path"]) for e in entries)
+    return None
+
+
+def _list_symbols_body(result):
+    if isinstance(result.get("symbols"), list) and result["symbols"]:
+        symbols = result.pop("symbols")
+        return "\n".join(f"{kind} {sym} {start}-{end}" for sym, kind, start, end in symbols)
+    return None
+
+
+_DISCOVERY_BODY = {
+    "read_file": _read_file_body,
+    "search_text": _search_text_body,
+    "find_files": _find_files_body,
+    "list_directory": _list_directory_body,
+    "list_symbols": _list_symbols_body,
+}
+
+
+def _discovery_body(result, name):
+    formatter = _DISCOVERY_BODY.get(name)
+    return formatter(result) if formatter else None
+
+
 def _project_discovery(result, name):
     if name == "search_text" and "matches" in result:
         try:
@@ -120,8 +184,12 @@ def _project_discovery(result, name):
     for key in ("scan_truncated", "skipped_files", "skipped_directories"):
         if not result.get(key):
             result.pop(key, None)
-    if name == "read_file" and isinstance(result.get("content"), str) and result["content"]:
-        return _format_text_observation(result, result.pop("content"))
+    try:
+        body = _discovery_body(result, name)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if body is not None:
+        return _format_text_observation(result, body)
     return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -173,13 +241,29 @@ def history_tokens(message, name=None):
     return estimate_tokens(body) + (estimate_tokens(calls) if calls else 0)
 
 
+def _budget_payload(payload):
+    """Exclude opaque Base64 encrypted_content from local text token estimates."""
+    items = payload.get("input") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return payload
+    changed = False
+    cleaned = []
+    for item in items:
+        if isinstance(item, dict) and item.get("type") == "reasoning" and "encrypted_content" in item:
+            cleaned.append({k: v for k, v in item.items() if k != "encrypted_content"})
+            changed = True
+        else:
+            cleaned.append(item)
+    return {**payload, "input": cleaned} if changed else payload
+
+
 def request_size(messages, schemas, config, *, chars=False):
     """Count normalized messages once, including only replayed reasoning."""
     from .config import Config
     if isinstance(config, Config) and not chars:
         from . import chat, responses
         adapter = responses if config.uses_responses else chat
-        return estimate_tokens(adapter.payload(config, messages, schemas, True))
+        return estimate_tokens(_budget_payload(adapter.payload(config, messages, schemas, True)))
     omitted = {"responses_items", "responses_reasoning", "reasoning_source", "native_search", "search_notes", "search_lead"}
     if getattr(config, "provider", None) == "openai" and not getattr(config, "uses_responses", False):
         omitted.add("reasoning_content")
@@ -311,8 +395,43 @@ def _known_outcome(result):
             and result.get("error_code") != "OUTCOME_UNKNOWN")
 
 
+def _read_line_span(body):
+    first = body.partition("\n")[0].partition(":")[0]
+    last = body.rsplit("\n", 1)[-1].partition(":")[0]
+    if first.isdigit() and last.isdigit():
+        return [int(first), int(last)]
+    return None
+
+
+def _dedup_read_file(projected, seen_reads, truncated):
+    meta, body = parse_observation(projected["content"])
+    if (meta.get("ok") is not True or meta.get("next_column")
+            or not isinstance(body, str) or len(body) < READ_DEDUP_MIN_CHARS):
+        return projected
+    path = meta.get("path")
+    if not isinstance(path, str) or not path:
+        return projected
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    key = (path, digest)
+    previous = seen_reads.get(key)
+    if previous is not None:
+        prev_id, span = previous
+        pointer = {"ok": True, "path": path, "unchanged_since": prev_id,
+                   "note": "Identical to earlier read in active context; reuse that snapshot."}
+        if span:
+            pointer["lines"] = span
+        for field in ("total_lines", "next_offset", "truncated"):
+            if field in meta:
+                pointer[field] = meta[field]
+        return {**projected, "content": json.dumps(pointer, ensure_ascii=False, separators=(",", ":"))}
+    if not truncated:
+        seen_reads[key] = (projected["tool_call_id"], _read_line_span(body))
+    return projected
+
+
 def model_history(messages, preview_count=0, limit=None):
     names = {}
+    seen_reads = {}
     for index, item in enumerate(messages):
         if item["role"] != "tool":
             names = {call["id"]: call["function"]["name"] for call in item.get("tool_calls", ())}
@@ -327,6 +446,9 @@ def model_history(messages, preview_count=0, limit=None):
             if index < preview_count:
                 old_limit = 600 if name == "poll_command" else 2000
                 cap = old_limit if cap is None else min(cap, old_limit)
+            will_truncate = cap is not None and len(projected["content"]) > cap
+            if name == "read_file":
+                projected = _dedup_read_file(projected, seen_reads, will_truncate)
             yield preview_result(projected, cap) if cap is not None else projected
 
 

@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
-**状态：P0、P1（含 RAG 隔离默认禁用）与 P2 已全部实施。** 本文档记录面向日常通用编码场景的 Harness 工具效率改进路线，目标是在不削弱 MiniAgent 原子写入、跨平台检索、安全边界与审批机制的前提下，降低无效工具调用、减少上下文膨胀和编辑摩擦。
+**状态：P0、P1（含 RAG 隔离默认禁用）、P2、P3 与 P4 已全部实施。** 本文档记录面向日常通用编码场景的 Harness 工具效率改进路线，目标是在不削弱 MiniAgent 原子写入、跨平台检索、安全边界与审批机制的前提下，降低无效工具调用、减少上下文膨胀、稳定 Prompt Cache 命中并消除编辑摩擦。
 
 ## 问题依据（剥离实验干扰后的实测差距）
 
@@ -43,6 +43,33 @@
    - 位置：`miniagent/budget.py`
    - 落地：`model_observation()` 对非空 `read_file` 正文与命令 `output`/`output_tail` 输出 `<首行紧凑元数据 JSON>\n<原始正文>`（同时存在首尾时以 `[... omitted ...]` 分隔），消除 `\n`、`\"`、`\\` 二次 JSON 转义；归档 JSON 保持不变，`preview_result()`、`tool_statistics()` 与压缩 `message_detail()` 通过 `parse_observation()` 完整保留运行元数据与精确体积统计。
    - 离线实测：在 `core.py`/`registry.py`/`budget.py`/`processes.py` 4 个仓库核心文件上，仅字符估算口径即减少 4.0%–5.8%（实际 BPE 对引号/反斜杠/换行丰富的代码收益更高），且模型可直接按原始源码构造 `edit_file`。
+
+### P3：KV Cache 稳定性、估算校准与前缀零突变（已落地）
+
+8. **预算估算剥离不透明加密推理密文（已完成）**
+   - 位置：`miniagent/budget.py`
+   - 落地：`request_size()` 通过 `_budget_payload()` 在估算 Responses 请求体积时剥离不透明 Base64 `reasoning.encrypted_content` 字段，防止加密推理块导致本地 token 估算虚高与过早压缩；`PromptCalibration._digest()` 仍校验完整消息前缀。
+9. **Responses 会话级 `prompt_cache_key` 路由粘性与自动回退（已完成）**
+   - 位置：`miniagent/responses.py`、`miniagent/capabilities.py`、`miniagent/api.py`、`miniagent/core.py`
+   - 落地：非 DeepSeek 官方 Responses 请求默认附带稳定的会话级 `prompt_cache_key`（`miniagent-<sha256(workspace\0id)[:24]>`），提升网关/推理集群的 KV Cache 路由命中；若上游明确拒绝该参数，客户端自动去掉并仅在当前客户端记住回退。
+10. **消除会话中途固定前缀与工具 Schema 突变（已完成）**
+    - 位置：`miniagent/tools/registry.py`、`miniagent/tools/messaging.py`、`miniagent/core.py`
+    - 落地：
+      - `/sudo` 不再动态修改 `run_command` Schema，改为请求尾部注入临时运行时提示（`sudo_notice()`）；
+      - 拆分静态 Skill 目录（`base_skill_catalog()`）与按回合注入的 `$skill` 显式提醒（`turn_skill_notice()`，插入当前回合之前，保持跨轮与压缩后前缀稳定且不遮挡尾部工具结果）；
+      - `messaging_exposed()` 仅在首次计费请求前或刚压缩后探测环境 peer，防止会话中途另开终端触发工具 Schema 变更击穿缓存（收到实际 `peer_id` 消息仍可解锁）。
+
+### P4：发现类观察纯文本化、缓存安全去重、微命令引导与审计增强（已落地）
+
+11. **发现类工具观察纯文本化（已完成）**
+    - 位置：`miniagent/budget.py`
+    - 落地：对非空 `search_text`（命中列表与 `files_only`）、`list_directory`（目录加 `/`）、`find_files`、`list_symbols`（`kind name start-end`）统一投影为 `<首行紧凑元数据 JSON>\n<原始纯文本>`，空列表保持紧凑 JSON，进一步压缩检索类工具的上下文体积；完整归档 JSON 与本地渲染/统计保持不变。
+12. **缓存安全的 `read_file` 重复读取去重（已完成）**
+    - 位置：`miniagent/budget.py`
+    - 落地：`model_history()` 对活跃未截断窗口内已出现且路径、行区间与内容 SHA-256 一致的后续 `read_file`（`>= 200` 字符）替换为紧凑指针 `{"ok": true, "path": ..., "lines": [start, end], "unchanged_since": "<earlier_call_id>"}`；绝不改写历史早先消息以保护 KV Cache 前缀，若前次读取已被 `preview_count` 截断则自动保留后续全文。
+13. **微命令合并引导、只读并发放宽与 `/usage` 效率诊断（已完成）**
+    - 位置：`miniagent/prompts/instructions.md`、`miniagent/tools/registry.py`、`miniagent/tools/dispatch.py`、`miniagent/usage.py`
+    - 落地：提示词引导合并关联只读 Shell 检查为复合命令、`read_file` 已知区段优先使用 `offset` + 较小 `limit`；只读并发线程池上限从 `4` 放宽至 `min(8, len(batch))`；`/usage` 新增缓存命中率、中途缓存骤降次数（`cache_drops`）及连续单条 `run_command` 往返统计（`max_cmd_streak` / `micro_cmd_turns`），便于持续定位模型/Harness 侧效率瓶颈。
 
 ## 保留的 MiniAgent 优势（改版红线）
 

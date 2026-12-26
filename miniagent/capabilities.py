@@ -171,20 +171,32 @@ def rejects_grammar(detail, payload):
             tool.get("type") == "custom" for tool in payload.get("tools", ()))
 
 
+def _rejected_compacting(detail, payload):
+    if "tool_choice" in detail and "tool_choice" in payload:
+        return "choice"
+    if ("reasoning" in detail or "effort" in detail) and "reasoning" in payload:
+        return "reasoning"
+    return None
+
+
+def _rejected_search(detail, payload, config):
+    return ("web_search" in detail and config.search_mode == "auto"
+            and {"type": config.native_search_tool} in payload.get("tools", ()))
+
+
 def rejected_option(detail, payload, config, compacting):
     if rejects_grammar(detail, payload):
         return "grammar"
-    if compacting and "tool_choice" in detail and "tool_choice" in payload:
-        return "choice"
+    if compacting and (option := _rejected_compacting(detail, payload)):
+        return option
     if "summary" in detail and "summary" in payload.get("reasoning", {}):
         return "summary"
-    if compacting and ("reasoning" in detail or "effort" in detail) and "reasoning" in payload:
-        return "reasoning"
-    if ("web_search" in detail and config.search_mode == "auto"
-            and {"type": config.native_search_tool} in payload.get("tools", ())):
+    if _rejected_search(detail, payload, config):
         return "bing"
     if _rejects_encrypted_reasoning(detail, payload):
         return "encrypted_reasoning"
+    if "prompt_cache_key" in detail and "prompt_cache_key" in payload:
+        return "prompt_cache_key"
     return None
 
 
@@ -197,6 +209,8 @@ def adapt(payload, disabled):
             del payload["reasoning"]
     if "encrypted_reasoning" in disabled:
         _drop_include(payload, ENCRYPTED_REASONING)
+    if "prompt_cache_key" in disabled:
+        payload.pop("prompt_cache_key", None)
     if "choice" in disabled:
         payload.pop("tool_choice", None)
     if "reasoning" in disabled or "choice" in disabled:

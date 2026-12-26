@@ -408,3 +408,33 @@ class ProtocolModes(unittest.TestCase):
         self.assertTrue(ui.events[-1].expanded)
         ui.toggle_record(ui.events[-1])
         self.assertFalse(ui.events[-1].expanded)
+
+    def test_prompt_cache_key_sent_omitted_on_deepseek_and_falls_back(self):
+        self.client.prompt_cache_key = "miniagent-0123456789abcdef01234567"
+        replies = [rejected("Unknown parameter: 'prompt_cache_key'"), response(), response()]
+        with patch.object(self.client._opener, "open", side_effect=replies) as send:
+            self.client.complete([], stream=False)
+            self.client.complete([], stream=False)
+        first, second, third = [json.loads(call.args[0].data) for call in send.call_args_list]
+        self.assertEqual(first["prompt_cache_key"], "miniagent-0123456789abcdef01234567")
+        self.assertNotIn("prompt_cache_key", second)
+        self.assertNotIn("prompt_cache_key", third)
+        self.assertIn("prompt_cache_key", self.client.disabled)
+
+        deepseek = ChatClient(Config(provider="deepseek", api_mode="responses", max_retries=0), "synthetic-key")
+        deepseek.prompt_cache_key = "miniagent-0123456789abcdef01234567"
+        self.assertNotIn("prompt_cache_key", deepseek._payload([], [], False))
+
+    def test_budget_request_size_excludes_opaque_encrypted_content(self):
+        from miniagent.capabilities import source
+        plain_msg = {"role": "assistant", "content": "done", "phase": "final_answer",
+                     "reasoning_source": source(self.config),
+                     "responses_items": [
+                         {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "A" * 60_000},
+                         {"type": "message", "role": "assistant", "phase": "final_answer",
+                          "content": [{"type": "output_text", "text": "done"}]},
+                     ]}
+        bare_msg = {"role": "assistant", "content": "done", "phase": "final_answer"}
+        with_enc = request_size([plain_msg], [], self.config)
+        without_enc = request_size([bare_msg], [], self.config)
+        self.assertLess(with_enc - without_enc, 200)

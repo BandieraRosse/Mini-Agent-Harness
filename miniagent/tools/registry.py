@@ -141,7 +141,7 @@ SCHEMAS = [
             {"path": _string("Workspace-relative file"),
              "offset": {"type": "integer", "minimum": 1, "description": "Start line, default 1"},
              "limit": {"type": "integer", "minimum": 1, "maximum": READ_FILE_MAX_LIMIT,
-                       "description": f"Max lines, default {READ_FILE_DEFAULT_LIMIT}"},
+                       "description": f"Max lines, default {READ_FILE_DEFAULT_LIMIT} (use smaller limit for known regions)"},
              "column": {"type": "integer", "minimum": 0, "description": "Start char on first line, default 0"}}, ["path"]),
     _schema("view_image", "Inspect a local PNG, JPEG or WebP image.",
             {"path": _string("Workspace-relative image"),
@@ -241,16 +241,15 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
 
     @property
     def schemas(self):
-        schemas = [item for item in SCHEMAS if self._exposed(item["function"]["name"])]
+        return [item for item in SCHEMAS if self._exposed(item["function"]["name"])]
+
+    def sudo_notice(self) -> str | None:
         grant = getattr(self.process_manager, "sudo", None)
-        if grant and grant.label:
-            scope = "one command" if grant.once else "this temporary session grant"
-            for index, item in enumerate(schemas):
-                fn = item["function"]
-                if fn["name"] == "run_command":
-                    note = f" /sudo active for {scope}. Use sudo=true only when root is needed."
-                    schemas[index] = {**item, "function": {**fn, "description": fn["description"] + note}}
-        return schemas
+        label = getattr(grant, "label", None)
+        if isinstance(label, str) and label:
+            scope = "one command" if getattr(grant, "once", False) else "this temporary session grant"
+            return f"/sudo active for {scope}. Use sudo=true only when root is needed."
+        return None
 
     def _explicitly_profiled(self, name):
         tools = (self.profile or {}).get("tools")
@@ -291,10 +290,28 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         turn = self.session.data.get("active_turn") if self.session else None
         return [*(turn or {}).get("skills", []), *(self.profile or {}).get("skills", [])]
 
+    def _base_skills(self):
+        return list((self.profile or {}).get("skills", []))
+
     def skill_catalog(self):
         if not self.skills or not self._allowed("read_skill"):
             return ""
         return self.redact(self.skills.catalog(self._selected_skills()))
+
+    def base_skill_catalog(self):
+        if not self.skills or not self._allowed("read_skill"):
+            return ""
+        return self.redact(self.skills.catalog(self._base_skills()))
+
+    def turn_skill_notice(self):
+        if not self.skills or not self._allowed("read_skill") or not self.session:
+            return ""
+        turn_skills = (self.session.data.get("active_turn") or {}).get("skills") or []
+        if not turn_skills:
+            return ""
+        rows = [{"name": key, "description": self.skills.entries[key].description, "requested": True}
+                for key in turn_skills if key in self.skills.entries]
+        return self.redact(json.dumps(rows, ensure_ascii=False)) if rows else ""
 
     def _read_skill(self, name: str, path: str = "SKILL.md", offset: int = 0):
         if not self.skills:

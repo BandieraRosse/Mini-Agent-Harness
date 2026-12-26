@@ -135,6 +135,31 @@ def _native_report(r):
     yield (f"  平均客户端观察耗时 {elapsed} (n={r['timed']}/{r['actions']}) · 独立 token 和费用不可用")
 
 
+def _cache_metrics(message_usage, total):
+    if not isinstance(message_usage, dict):
+        return
+    rows = []
+    for key, value in message_usage.items():
+        if isinstance(value, dict) and str(key).isdigit():
+            rows.append((int(key), value))
+    rows.sort(key=lambda pair: pair[0])
+    prev_prompt = prev_cached = 0
+    for _, counts in rows:
+        prompt = counts.get("prompt")
+        cached = counts.get("cached")
+        if type(prompt) is int and prompt > 0 and type(cached) is int and cached >= 0:
+            total["cache_prompt"] += prompt
+            total["cache_hit"] += cached
+            if prev_cached > 10_000 and cached < prev_cached * 0.5 and prompt >= prev_prompt * 0.8:
+                total["cache_drops"] += 1
+            prev_prompt, prev_cached = prompt, cached
+
+
+def _is_single_command(message):
+    calls = message.get("tool_calls") or ()
+    return len(calls) == 1 and calls[0].get("function", {}).get("name") == "run_command"
+
+
 def summarize(data):
     messages = data['messages']
     calls = tool_statistics(messages)
@@ -144,16 +169,25 @@ def summarize(data):
     turns = data.get('turn_usage', {})
     total['turns'] = len(turns)
     total['requests'] = sum(t['requests'] for t in turns.values())
+    _cache_metrics(data.get('message_usage'), total)
     recent = {name: {'args': set()} for name in ('read_file', 'search_text')}
     in_turn = False
+    cmd_streak = 0
     for index, m in enumerate(messages):
         if str(index) in turns:
             in_turn = True
         if m['role'] == 'tool':
             _observe(m, calls[m['tool_call_id']], rows, recent)
         else:
-            if m["role"] == "assistant" and ("native_search" in m or "search_notes" in m):
-                _native(m, rows["native"])
+            if m["role"] == "assistant":
+                if "native_search" in m or "search_notes" in m:
+                    _native(m, rows["native"])
+                cmd_streak = cmd_streak + 1 if _is_single_command(m) else 0
+                if cmd_streak >= 3:
+                    total['micro_cmd_turns'] += 1
+                total['max_cmd_streak'] = max(total['max_cmd_streak'], cmd_streak)
+            elif m["role"] == "user":
+                cmd_streak = 0
             total['text'] += history_tokens(m)
             count = _requests(m, calls, rows)
             if in_turn:
@@ -183,6 +217,9 @@ def history(session, days=None):
             rows['total']['skipped'] += 1
             continue
         for key, counts in part.items():
+            if key == 'total':
+                peak = counts.pop('max_cmd_streak', 0)
+                rows['total']['max_cmd_streak'] = max(rows['total']['max_cmd_streak'], peak)
             rows[key].update(counts)
     return rows
 
@@ -215,6 +252,10 @@ def report(rows):
         yield '失败分类：' + ' · '.join(f'{k} {v}' for k, v in rows['errors'].most_common())
     yield f"同批 {_rate(t['batch'], t['calls']-t['auto'])} · 并行调度 {_rate(t['parallel'], t['scheduled'])}"
     yield f"内联 Python 候选 {_rate(t['inline'], _count(rows['run_command']))}"
+    if t['cache_prompt']:
+        yield f"缓存命中 {_rate(t['cache_hit'], t['cache_prompt'])} · 中途缓存骤降 {t['cache_drops']} 次"
+    if t['max_cmd_streak'] >= 3:
+        yield f"连续单条命令往返 · 最长 {t['max_cmd_streak']} 轮 · 连续≥3轮段内 {t['micro_cmd_turns']} 次"
     yield f"结果占归档正文估算 token {_rate(t['result'], t['text']+t['result'])}"
     if t['turns']:
         yield (f"每任务（有记录 n={t['turns']}）请求 {t['requests']/t['turns']:.2f} · "

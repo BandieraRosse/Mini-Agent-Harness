@@ -47,6 +47,7 @@ class _CountedBody:
 
 class ChatClient(Transport):
     activity = None
+    prompt_cache_key: str | None = None
     record_traffic = staticmethod(lambda sent, received: None)
     notice = staticmethod(lambda message: None)
     ask_mode = staticmethod(lambda: False)
@@ -111,7 +112,8 @@ class ChatClient(Transport):
     def _payload(self, messages, tools, stream, config=None):
         config = config or capabilities.route(self.config, messages, tools, self.ask_mode())
         if config.uses_responses:
-            return responses.payload(config, messages, tools, stream, allow_grammar="grammar" not in self.disabled)
+            return responses.payload(config, messages, tools, stream, allow_grammar="grammar" not in self.disabled,
+                                     prompt_cache_key=self.prompt_cache_key)
         return chat.payload(config, messages, tools, stream)
 
     def _read_json(self, response, phase_fields, progress, on_text, decoder):
@@ -193,7 +195,7 @@ class ChatClient(Transport):
                 payload = self._payload(messages, tools, stream, config)
                 if compacting:
                     capabilities.compact(payload, tools[0]["function"]["name"], compaction_limit)
-                options = disabled if compacting else disabled & {"summary", "sources", "encrypted_reasoning"}
+                options = disabled if compacting else disabled & {"summary", "sources", "encrypted_reasoning", "prompt_cache_key"}
                 capabilities.adapt(payload, options)
                 if "history" in disabled and config.uses_responses:
                     payload["reasoning"] = {"effort": "none"}
