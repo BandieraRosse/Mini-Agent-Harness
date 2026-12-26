@@ -239,6 +239,8 @@ miniagent --json --ask --goal --goal-check "python -m unittest" -p "修复解析
 | `tool.result` | 按 `call_id` 关联，含 `ok`、`error_code`、`duration_ms`。后台命令还要检查 `complete` 和 `exit_code` |
 | `run.finished` | `exit_code`、`status` 及已采纳的最终答复 `text`。未采纳正文时为 `null`。启动失败可能只有此行 |
 
+目标模式下，产生新消息后，`model.response` 和 `run.finished` 还会包含 `goal_progress`。其中 `used_tokens` 是跨恢复、含自动压缩的已知累计用量，`usage_missing` 为真时只能视为下界。可选总预算 `token_limit`、截止时间 `deadline_unix`（Unix 秒）和指定命令的验收状态 `check_passed` 未设置时为 `null`。验收状态以该事件发生时为准，后续编辑或恢复可使其失效。
+
 只报告本次新消息，`index` 在整个会话中从 1 开始，允许跳号。工具参数、工具返回正文和中间草稿不进入 JSON 流。最终答复和标准错误可能包含项目内容。只将退出码 0 且状态 `complete` 视为完成。未收到结束事件时先检查会话和工作区，避免重复执行命令。模式沿用原有审批设置，默认信任当前运行。自动化任务请按需要选择 `--read-only` 或 `--ask`。
 
 ## 目标模式

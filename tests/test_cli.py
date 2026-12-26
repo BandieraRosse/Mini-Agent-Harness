@@ -79,6 +79,7 @@ class CLITests(StorageCase):
         self.assertEqual([r["type"] for r in rows], [
             "run.started", "model.response", "tool.requested", "tool.result", "model.response", "run.finished"])
         self.assertIsNone(rows[0]["session_id"])
+        self.assertFalse(any("goal_progress" in row for row in rows))
         self.assertEqual(rows[1]["usage"]["prompt"], 45)
         self.assertEqual(rows[2]["name"], "read_file")
         self.assertEqual(rows[2]["call_id"], rows[3]["call_id"])
@@ -101,8 +102,28 @@ class CLITests(StorageCase):
         self.assertEqual(code, 1)
         self.assertEqual(second[0], first[0])
         self.assertGreater(second[1]["index"], first[1]["index"])
-        self.assertEqual(second[-1], dict(type="run.finished", text="needs data", status="blocked", exit_code=1))
+        progress = dict(used_tokens=0, usage_missing=True, token_limit=None, deadline_unix=None, check_passed=None)
+        self.assertEqual(second[-1], dict(type="run.finished", text="needs data", status="blocked", exit_code=1,
+                                          goal_progress=progress))
         self.assertNotIn("discarded", str(second))
+
+    def test_json_reports_goal_totals_across_restarts_without_exporting_the_contract(self):
+        from tests.test_goals import metered, report, tools
+        code, first, _ = self.invoke(["--json", "--goal", "--goal-tokens", "14", "--goal-check",
+                                      "echo private-check", "private-objective"],
+                                     [metered(completion("draft"))], events=True)
+        self.assertEqual((code, first[-1]["status"]), (1, "budget_limited"))
+        self.assertEqual(first[-1]["goal_progress"], first[1]["goal_progress"])
+        self.assertEqual(first[1]["goal_progress"]["used_tokens"], 14)
+        code, second, _ = self.invoke(["--json", "--goal", "--resume", first[0]["session_id"],
+                                       "--goal-tokens", "100"],
+                                      [metered(tools(report("blocked"))), metered(completion("blocked"))],
+                                      events=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(second[1]["goal_progress"]["used_tokens"], 28)
+        self.assertEqual(second[-1]["goal_progress"], dict(used_tokens=42, usage_missing=False,
+                         token_limit=100, deadline_unix=None, check_passed=False))
+        self.assertNotIn("private-", str(first + second))
 
     def test_json_failure_and_no_permission_bypass(self):
         from tests.test_core import call

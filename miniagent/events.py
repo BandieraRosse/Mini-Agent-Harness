@@ -44,6 +44,19 @@ class Events:
         self.emit("run.started", session_id=session.data["id"] if session.enabled else None, goal=is_goal)
         session.on_message = self.on_message
 
+    def _progress(self):
+        if not self.is_goal or not self.session or len(self.session.messages) <= self.start_index:
+            return {}
+        goal = self.session.data.get("goal")
+        if not goal:
+            return {}
+        # Include earlier runs and compression without exposing the command or objective.
+        return {"goal_progress": {
+            "used_tokens": goal["used"], "usage_missing": bool(goal.get("missing")),
+            "token_limit": goal.get("tokens"), "deadline_unix": goal.get("until"),
+            "check_passed": goal.get("passed", False) if goal.get("check") else None,
+        }}
+
     def on_message(self, _prompt):
         session = self.session
         message = session.messages[-1]
@@ -52,7 +65,7 @@ class Events:
             usage = session.data.get("message_usage", {}).get(str(index - 1))
             if usage is not None:
                 self.emit("model.response", index=index, usage=usage,
-                          deferred=bool(message.get("completion_deferred")))
+                          deferred=bool(message.get("completion_deferred")), **self._progress())
             for call in message.get("tool_calls") or ():
                 self.emit("tool.requested", index=index, call_id=call["id"], name=call["function"]["name"])
         elif message["role"] == "tool":
@@ -78,4 +91,4 @@ class Events:
             status = "interrupted"
         if status == "complete" and code:
             status, answer = "error", None
-        self.emit("run.finished", status=status, exit_code=code, text=answer)
+        self.emit("run.finished", status=status, exit_code=code, text=answer, **self._progress())
