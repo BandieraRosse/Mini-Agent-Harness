@@ -174,15 +174,15 @@ $previousNoProxy=$env:NO_PROXY; try { $env:NO_PROXY=([uri]$server).Host; & ([scr
 
 ### 日常部署
 
-已有分发源的 Linux 主服务器需要 Git、Make、Python 3.10+ 和装好开发依赖的 `.venv`（首次运行 `make dev`）。确认本机 8765 端口的分发服务正在运行，并使用当前项目的 `dist/releases/`。
+已有分发源的 Linux 主服务器需要 Git、Make 和 Python 3.10+，部署不需要开发环境或测试依赖。确认本机 8765 端口的分发服务正在运行，并使用当前项目的 `dist/releases/`。
 
-将功能合入 `main`。新版本在提交前同步 `miniagent/__init__.py`、`pyproject.toml` 和 [CHANGELOG](../CHANGELOG.md)。工作树干净后，在项目根目录执行：
+将功能合入 `main`。新版本在提交前同步 `miniagent/__init__.py`、`pyproject.toml` 和 [CHANGELOG](../CHANGELOG.md)。按[提交检查](development.md#提交检查)完成快速检查，需要完整回归时在开发环境运行 `python scripts/dev.py check-full`。提交并同步到服务器，工作树干净后，在项目根目录执行：
 
 ```bash
 make deploy
 ```
 
-命令读取源码版本，检查提交、现有标签和归档，运行 `make check` 并构建、试装、切换分发清单和服务器启动器。它只读访问 Git，不拉取、提交、打标签或推送。包和历史记录保存在 Git 忽略的 `dist/releases/` 下。没有标签时历史记录中的 `git_tag` 为 `null`。不要用 `git clean -x` 清理分发主机的归档。
+命令读取源码版本，检查提交、构建输入、现有标签和归档，构建并切换分发清单和服务器启动器。`deploy` 和 `release` 都不运行测试套件，默认不额外试装、重复下载或执行客户端。服务器仍从正式源安装，要求清单与预期一致，下载时校验包大小与 SHA-256。它只读访问 Git，不拉取、提交、打标签或推送。包和历史记录保存在 Git 忽略的 `dist/releases/` 下。没有标签时历史记录中的 `git_tag` 为 `null`。不要用 `git clean -x` 清理分发主机的归档。
 
 同一提交可重复部署。版本已被其他提交占用时，先递增版本并提交上述文件。部署命令不会自动修改版本。更新服务路由时仍需重启服务。
 
@@ -196,9 +196,13 @@ miniagent --version --verbose
 git push --atomic origin main refs/tags/v0.4.19
 ```
 
-发布命令检查工作树、提交与版本，执行 make check，构建一次并通过临时回环服务独立试装。随后保存压缩包与 `dist/releases/history/<版本>.json`，原子切换清单，从正在运行的 8765 服务回读清单和压缩包，校验后更新本机启动器。失败时恢复先前的清单和启动器，保留已归档包。成功后创建带摘要的本地标签。Git 推送是独立步骤，失败时核实远端后重试，禁止强推。
+与日常部署相同，发布命令检查工作树、提交与版本，构建一次并保存压缩包与 `dist/releases/history/<版本>.json`，原子切换清单，从正在运行的 8765 服务安装并更新本机启动器。切换失败时恢复先前的清单和启动器，保留已归档包。成功后额外创建带摘要的本地标签。Git 推送是独立步骤，失败时核实远端后重试，禁止强推。
 
-同一提交、版本和摘要可重复部署。已有记录或标签与新包不符时需递增版本。构建时间只写入历史记录。服务每次请求重新读取清单，切换版本无需重启。修改服务路由时再重启 `miniagent-distribute.service`。从外部地址下载清单和压缩包并核对摘要。
+同一提交、版本和摘要可重复部署。已有记录或标签与新包不符时需递增版本。构建时间只写入历史记录。服务每次请求重新读取清单，切换版本无需重启。修改服务路由时再重启 `miniagent-distribute.service`。
+
+### 可选核验
+
+`make deploy VERIFY=1` 或 `make release VERSION=x.y.z VERIFY=1`（脚本参数 `--verify`）在切换前通过独立回环服务试装，切换时额外从 8765 回读清单和压缩包并核对摘要，运行安装后的启动器核对版本、提交和摘要。仍不跑单元测试。需要确认公网可达时，另从外部下载清单和压缩包并与服务器归档对照。
 
 ### 回滚
 

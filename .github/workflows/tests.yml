@@ -2,7 +2,9 @@ name: Tests
 
 on:
   push:
+    branches: ['**']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -34,8 +36,12 @@ jobs:
         run: |
           python -m ruff check miniagent scripts tests agent.py
           python scripts/check_complexity.py
-      - name: Run test suite
-        run: python -m unittest discover -s tests -v
+      - name: Run fast commit checks
+        if: github.event_name != 'workflow_dispatch'
+        run: python -m scripts.run_tests
+      - name: Run full suite on request
+        if: github.event_name == 'workflow_dispatch'
+        run: python -m scripts.run_tests --full
       - name: Check module entry point
         run: python -m miniagent --help
       - name: Check installed command outside the source tree

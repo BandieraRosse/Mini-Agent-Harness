@@ -40,13 +40,15 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 - 文件修改和命令执行沿用现有审批边界；不要把 Shell 描述为安全沙箱。密钥不得写入日志、会话、文档或提交。
 - 行为变化同步更新对应专题；导航变化同步更新本文件与文档索引。验收记录只写实际执行过的验证，并区分历史记录与当前结果。
 - 开发质量检查见 [开发指南](docs/development.md#质量检查)。Windows 原生环境直接运行 `python scripts/dev.py check`，无需安装 Make。Linux/macOS 可用 `make check` 或同等的 Python 入口。首次使用先运行 `python scripts/dev.py dev` 或 `make dev`。新增或变差的复杂度超标项应先按职责重构，必要例外交代原因并审查基线差异。
-- 迭代时优先用 `python scripts/dev.py test-changed` 按未提交改动选择测试，或用 `python scripts/dev.py test-fast` 快速检查核心行为和 Goal。跨模块改动和交付前运行默认回归 `python scripts/dev.py test` 或包含它的 `python scripts/dev.py check`。Make 有同名入口。提交前检查 `git diff --check`。
+- 默认 `python scripts/dev.py test`（同 `test-fast`）只跑快速集。迭代时按影响范围补专项测试，`test-changed --list` 先预览。提交前运行 `git diff --check`、`git diff --cached --check` 和 `python scripts/dev.py check`（复杂度、Ruff、快速集）；已启用仓库 pre-commit 时由钩子执行暂存检查和 `check`，不重复跑。完整核验可选：`test-full` 或 `check-full`，不要把全量回归放到发布阶段。Make 有同名入口。
+- 测试默认 2 个线程调度独立解释器，`--jobs 1` 串行对照。保持同一集合的用例与断言一致，不自动重试、跳过失败或在同一进程并发修改全局状态。
 - 功能分支可用 `python scripts/dev.py test-changed --base main --list` 预览选测范围。用 `python scripts/dev.py test-profile` 定位慢项，用 `python scripts/dev.py test-repeat --count 5 测试全名` 复现偶发失败。
-- 以终端为主，本地浏览器仅有限支持，不要求新功能同步适配。浏览器专属测试不加入默认回归；涉及浏览器时按需运行 `make test-browser` 或 `python scripts/dev.py test-browser`。共享逻辑仍在默认集验证。
+- 以终端为主，本地浏览器仅有限支持，不要求新功能同步适配。浏览器专属测试不加入默认回归；涉及浏览器时按需运行 `make test-browser` 或 `python scripts/dev.py test-browser`。共享逻辑在完整回归中验证。
 
 ## 正式发布
 
 - 主仓库只从干净的 `main` 部署。日常执行 `make deploy`，只读访问 Git。正式发布并创建标签使用 `make release VERSION=x.y.z`。服务器也从正式源安装。一个版本对应一个提交和一个 SHA-256。开发包仅用于预览，禁止手动覆盖 `dist/releases/`。
+- 部署和发版默认不运行测试、试装或额外核验。需要独立试装、服务回读和启动器核验时显式加 `VERIFY=1`。保留来源、版本、包摘要和失败恢复保护。
 - 先同步版本号和 CHANGELOG，提交后按 [分发指南](docs/distribution.md#4-发布更新) 发布并核对标签。已发布版本有变动时递增版本号。回滚用 `make rollback VERSION=x.y.z`。
 
 ## Windows / PowerShell 文本编辑

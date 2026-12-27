@@ -42,10 +42,47 @@ class ReleaseTests(unittest.TestCase):
               patch.object(release, "activate") as activate,
               patch.object(release, "git") as git):
             release.main(["deploy"])
-            publish.assert_called_once_with("1.0.0")
+            publish.assert_called_once_with("1.0.0", extra_checks=False)
             activate.assert_called_once_with(manifest(), "abc", release.install.default_prefix(),
-                                             self.root / ".local/bin")
+                                             self.root / ".local/bin", extra_checks=False)
             git.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "Linux distribution host")
+    def test_release_extra_checks_are_explicit(self):
+        with (patch.dict(os.environ, VERSION="1.0.0"), patch.object(Path, "home", return_value=self.root),
+              patch.object(release, "publish", return_value=(manifest(), "abc")) as publish,
+              patch.object(release, "activate") as activate, patch.object(release, "tag_release") as tag):
+            for flags in ([], ["--verify"]):
+                release.main(["release", *flags])
+                publish.assert_called_with("1.0.0", extra_checks=bool(flags))
+                self.assertEqual(activate.call_args.kwargs["extra_checks"], bool(flags))
+                tag.assert_called_with(manifest(), "abc")
+
+    def test_fast_publish_archives_without_tests_or_trial_install(self):
+        def build(stage, *, commit):
+            (stage / manifest()["filename"]).write_bytes(b"package")
+            return manifest()
+
+        with (patch.object(release, "preflight", return_value="a"), patch.object(release, "check_sources"),
+              patch.object(release.subprocess, "run") as run, patch.object(release, "git", return_value=""),
+              patch.object(release.build_release, "build_release", side_effect=build),
+              patch.object(release, "smoke_test") as trial):
+            self.assertEqual(release.publish("1.0.0"), (manifest(), "a"))
+            self.assertEqual(release.recorded("1.0.0")["git_commit"], "a")
+            run.assert_not_called()
+            trial.assert_not_called()
+
+    def test_fast_switch_installs_once_and_rolls_back_on_failure(self):
+        self.current.write_bytes(b"old")
+        self.launcher.write_bytes(b"original")
+        with (patch.object(release, "verify_source") as verify, patch.object(release, "install_checked") as check,
+              patch.object(release.install, "install", side_effect=OSError) as install, self.assertRaises(OSError)):
+            release.activate(manifest(), "abc", self.root, self.root)
+        install.assert_called_once_with(release.SOURCE, self.root, self.root, expected=manifest(), direct=True)
+        verify.assert_not_called()
+        check.assert_not_called()
+        self.assertEqual(self.current.read_bytes(), b"old")
+        self.assertEqual(self.launcher.read_bytes(), b"original")
 
     def test_release_can_tag_previous_deployment(self):
         release.save_candidate(manifest(), "abc", b"package")
@@ -111,7 +148,7 @@ class ReleaseTests(unittest.TestCase):
         for failure in ("verify_source", "install_checked"):
             with patch.object(release, "verify_source"), patch.object(release, "install_checked"), \
                     patch.object(release, failure, side_effect=broken_install), self.assertRaises(ValueError):
-                release.activate(manifest(), "a", self.root, self.root)
+                release.activate(manifest(), "a", self.root, self.root, extra_checks=True)
             self.assertEqual(self.current.read_bytes(), b"original manifest")
             self.assertEqual(self.launcher.read_bytes(), b"original launcher")
 
@@ -122,6 +159,6 @@ class ReleaseTests(unittest.TestCase):
                     return_value=manifest()), patch.object(release, "check_candidate"), \
                 patch.object(release, "git", return_value=""), patch.object(release, "smoke_test", side_effect=OSError), \
                 self.assertRaises(OSError):
-            release.publish("1.0.0")
+            release.publish("1.0.0", extra_checks=True)
         self.assertEqual(self.current.read_bytes(), b"old")
         self.assertFalse(release.record_path("1.0.0").exists())

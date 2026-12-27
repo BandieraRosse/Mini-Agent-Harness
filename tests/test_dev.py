@@ -77,31 +77,34 @@ class DevTasks(unittest.TestCase):
             [str(self.python), "-m", "ruff", "check", "miniagent", "scripts", "tests", "agent.py"],
         ])
 
-    def test_test_check_and_coverage_share_suite(self):
+    def test_fast_defaults_full_opt_in_and_coverage_preserves_discovery(self):
         self.existing_env()
-        for task in ("test", "check", "coverage"):
-            self.assertEqual(dev.main([*self.args, task]), 0)
-        test = ["-m", "unittest", "discover", "-s", "tests", "-q"]
-        self.assertEqual(self.commands()[0], [str(self.python), *test])
-        self.assertEqual(self.commands()[3], self.commands()[0])
-        self.assertEqual(self.commands()[4], [str(self.python), "-m", "coverage", "run", *test])
-        self.assertEqual(self.commands()[5], [str(self.python), "-m", "coverage", "report"])
+        for task in ("test", "test-fast", "check", "test-full", "check-full"):
+            self.run.reset_mock()
+            self.assertEqual(dev.main([*self.args, task, "--jobs", "1"]), 0)
+            flags = ["--full"] if task.endswith("-full") else []
+            self.assertEqual(self.commands()[-1], [str(self.python), "-m", "scripts.run_tests", *flags, "--jobs", "1"])
+            self.assertEqual(len(self.commands()), 3 if task.startswith("check") else 1)
+        self.assertEqual(dev.main([*self.args, "coverage"]), 0)
+        self.assertEqual(self.commands()[-2:], [
+            [str(self.python), "-m", "coverage", "run", "-m", "unittest", "discover", "-s", "tests", "-q"],
+            [str(self.python), "-m", "coverage", "report"],
+        ])
 
     def test_browser_checks_are_opt_in(self):
         self.existing_env()
         self.assertEqual(dev.main([*self.args, "test-browser"]), 0)
         self.assertEqual(self.commands(), [[str(self.python), "-m", "unittest", "tests.browser_checks", "-q"]])
 
-    def test_fast_and_changed_keep_goal_tests_and_skip_browser(self):
+    def test_unchanged_uses_fast_runner_and_mappings_exist(self):
         self.existing_env()
         self.assertEqual(dev.main([*self.args, "test-fast"]), 0)
         with patch.object(subprocess, "check_output", return_value=b""), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(dev.main([*self.args, "test-changed"]), 0)
         fast, unchanged = self.commands()
         self.assertEqual(fast, unchanged)
-        self.assertIn("tests.test_goals", fast)
-        self.assertNotIn("tests.browser_checks", fast)
-        for name in set(dev.FAST_MODULES).union(*dev.RELATED.values()):
+        self.assertEqual(fast, [str(self.python), "-m", "scripts.run_tests"])
+        for name in set().union(*dev.RELATED.values()):
             self.assertTrue((dev.ROOT / "tests" / f"test_{name}.py").is_file(), name)
 
     def test_changed_combines_tracked_and_new_tests_without_duplicates(self):
@@ -111,12 +114,18 @@ class DevTasks(unittest.TestCase):
             self.assertEqual(dev.main([*self.args, "test-changed"]), 0)
         self.assertIn("HEAD", git.call_args_list[0].args[0])
         self.assertIn("--others", git.call_args_list[1].args[0])
-        self.assertEqual(self.commands(), [[str(self.python), "-m", "unittest", "-q",
+        self.assertEqual(self.commands(), [[str(self.python), "-m", "scripts.run_tests",
                                             "tests.test_api", "tests.test_cli", "tests.test_goals"]])
+
+    def test_version_and_settings_changes_select_related_modules(self):
+        suite = dev.select_tests(["pyproject.toml", "miniagent/__init__.py", "CHANGELOG.md"])
+        self.assertIn("tests.test_release_build", suite)
+        self.assertIn("tests.test_release", suite)
+        self.assertIn("tests.test_settings", dev.select_tests(["miniagent/model_menu.py"]))
 
     def test_changed_falls_back_for_unknown_deleted_or_unavailable_paths(self):
         for name in ("tests/storage_case.py", "tests/test_deleted.py", "miniagent/new.py",
-                     "miniagent/prompts/instructions.md", "pyproject.toml"):
+                     "miniagent/prompts/instructions.md"):
             self.assertEqual(dev.select_tests(["tests/test_core.py", name]), dev.TESTS)
         with patch.object(subprocess, "check_output", side_effect=FileNotFoundError):
             self.assertEqual(dev.changed_tests(), dev.TESTS)

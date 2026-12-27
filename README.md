@@ -74,7 +74,7 @@ miniagent --provider openai --base-url https://your-server:8443/v1 --model your-
 
 ## 分发到 Linux、Windows 和 Android Termux
 
-主服务器完成[版本准备](docs/distribution.md#4-发布更新)且分发服务运行后，在干净的 `main` 上执行 `make deploy` 即可部署。命令自动读取版本，只读访问 Git。需要创建正式发布标签时使用 `make release VERSION=x.y.z`。
+主服务器完成[版本准备](docs/distribution.md#4-发布更新)且分发服务运行后，在干净的 `main` 上执行 `make deploy` 即可部署。命令自动读取版本，只读访问 Git。需要创建正式发布标签时使用 `make release VERSION=x.y.z`。检查前移到[提交阶段](docs/development.md#提交检查)，部署和发布不跑测试，额外试装核验可加 `VERIFY=1`。
 
 已有正式包的主机可在项目目录启动分发服务：
 
@@ -141,9 +141,11 @@ curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install
 ```bash
 python scripts/dev.py test-changed  # 按未提交改动选择测试
 python scripts/dev.py test-changed --base main --list  # 在功能分支上预览受影响的测试
-python scripts/dev.py test-fast     # 核心循环、Goal 等快速回归
-python scripts/dev.py test-profile  # 运行默认回归并统计慢项
-python scripts/dev.py check         # 复杂度、Ruff 和完整默认回归
+python scripts/dev.py test          # 快速集（同 test-fast），默认 2 线程调度独立解释器
+python scripts/dev.py check         # 提交检查：复杂度、Ruff 和快速集
+python scripts/dev.py check-full    # 可选：静态检查和完整回归
+python scripts/dev.py test-full --jobs 1  # 原生串行完整回归
+python scripts/dev.py test-profile  # 串行完整回归并统计慢项
 ```
 
 源码集中于 `miniagent/`；`agent.py` 保留兼容入口。会话按工作目录隔离，集中保存在用户状态目录下的 `workspaces/<目录名-摘要>/sessions/`，由 JSON 检查点和 JSONL 增量组成。

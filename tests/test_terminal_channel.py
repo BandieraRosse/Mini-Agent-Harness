@@ -106,10 +106,19 @@ class TerminalChannelTests(StorageCase):
         def until(peer, text):
             data = ""
             deadline = time.monotonic() + 6
-            while text not in data and time.monotonic() < deadline:
-                kind, value = peer.receive()
-                self.assertEqual(kind, "draw")
-                data += value
+            # The handshake's shorter socket timeout is not the render deadline.
+            previous = peer.sock.gettimeout()
+            try:
+                while text not in data:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    peer.sock.settimeout(remaining)
+                    kind, value = peer.receive()
+                    self.assertEqual(kind, "draw")
+                    data += value
+            finally:
+                peer.sock.settimeout(previous)
             self.assertIn(text, data)
 
         until(channel, "STARTED")

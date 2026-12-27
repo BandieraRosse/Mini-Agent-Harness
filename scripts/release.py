@@ -133,7 +133,7 @@ def verify_source(manifest):
     verify(manifest, install.download(SOURCE + "/" + manifest["filename"], manifest["size"], direct=True))
 
 
-def activate(manifest, commit, prefix, bin_dir):
+def activate(manifest, commit, prefix, bin_dir, *, extra_checks=False):
     target = PUBLIC / "manifest.json"
     previous = target.read_bytes() if target.exists() else None
     launcher = bin_dir / "miniagent"
@@ -145,8 +145,11 @@ def activate(manifest, commit, prefix, bin_dir):
             shutil.copy2(launcher, backup)
         try:
             build_release._atomic_write(target, encode(manifest))
-            verify_source(manifest)
-            install_checked(SOURCE, manifest, prefix, bin_dir, commit)
+            if extra_checks:
+                verify_source(manifest)
+                install_checked(SOURCE, manifest, prefix, bin_dir, commit)
+            else:
+                install.install(SOURCE, prefix, bin_dir, expected=manifest, direct=True)
         except BaseException:
             if previous is None:
                 target.unlink(missing_ok=True)
@@ -171,12 +174,9 @@ def check_sources(commit):
             raise ValueError(f"Release input differs from Git: {name}")
 
 
-def publish(version):
+def publish(version, *, extra_checks=False):
     commit = preflight(version)
     check_sources(commit)
-    subprocess.run(["make", "check"], cwd=ROOT, check=True)
-    if preflight(version) != commit:
-        raise ValueError("Source changed during tests")
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp)
         manifest = build_release.build_release(stage, commit=commit)
@@ -187,7 +187,8 @@ def publish(version):
         if tagged and git("tag", "-l", tag, "--format=%(contents:subject)") != tag_message(manifest):
             raise ValueError("Release conflicts with tagged archive digest")
         check_candidate(manifest, commit)
-        smoke_test(stage, manifest, commit)
+        if extra_checks:
+            smoke_test(stage, manifest, commit)
         if preflight(version) != commit:
             raise ValueError("Source changed during build")
         check_sources(commit)
@@ -215,6 +216,7 @@ def main(argv=None):
     import fcntl
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("deploy", "release", "rollback"))
+    parser.add_argument("--verify", action="store_true", help="also trial-install and verify the live build")
     args = parser.parse_args(argv)
     version = os.environ.get("VERSION", "")
     if args.action == "deploy":
@@ -229,13 +231,14 @@ def main(argv=None):
     with (PUBLIC / ".publish.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action != "rollback":
-            manifest, commit = publish(version)
+            manifest, commit = publish(version, extra_checks=args.verify)
         else:
             record = recorded(version)
             manifest, commit = record["manifest"], record["git_commit"]
             if version_key(version) > version_key(distribute._manifest(PUBLIC)["version"]):
                 raise ValueError("Use release to upgrade")
-        activate(manifest, commit, install.default_prefix(), bin_dir)
+        activate(manifest, commit, install.default_prefix(), bin_dir,
+                 extra_checks=args.verify or args.action == "rollback")
         if args.action == "release":
             tag_release(manifest, commit)
         print(f"Active MiniAgent {version} SHA-256 {manifest['sha256']}")

@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+git diff --cached --check
+venv=${VENV:-.venv}
+python="$venv/bin/python"
+if [ -f "$venv/Scripts/python.exe" ]; then
+    python="$venv/Scripts/python.exe"
+fi
+if [ ! -x "$python" ]; then
+    echo 'Run python scripts/dev.py dev before committing.' >&2
+    exit 1
+fi
+exec "$python" scripts/dev.py --venv "$venv" check

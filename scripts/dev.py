@@ -8,14 +8,28 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_INPUTS = ("pyproject.toml", "Makefile", "scripts/dev.py",
                   "scripts/install_terminal.py", "scripts/build_release.py")
-TESTS = ("unittest", "discover", "-s", "tests", "-q")
-FAST_MODULES = ("dev", "config", "core", "goals", "cli", "read_snapshots", "tool_protocol",
-                "patch_recovery", "responses_custom_tools", "activity_display", "presentation")
+FAST = ("scripts.run_tests",)
+TESTS = (*FAST, "--full")
 # Small, explicit groups for common edits. Unmapped changes use full discovery.
 RELATED = {
-    "scripts/dev.py": ("dev",),
+    ".gitattributes": ("dev", "release_build"),
+    ".githooks/pre-commit": ("dev", "run_tests"),
+    ".github/workflows/tests.yml": ("dev", "run_tests"),
+    "scripts/dev.py": ("dev", "run_tests"),
+    "scripts/run_tests.py": ("dev", "run_tests"),
+    "scripts/release.py": ("release",),
+    "scripts/build_release.py": ("release_build", "release"),
+    "scripts/install.py": ("installer", "updates", "release"),
+    "miniagent/__init__.py": ("release", "release_build"),
+    "pyproject.toml": ("dev", "release", "release_build", "installer"),
+    "miniagent/config.py": ("config", "settings"),
+    "miniagent/settings.py": ("settings", "config", "cli_interaction"),
+    "miniagent/model_menu.py": ("settings", "input", "cli_interaction"),
+    "miniagent/commands.py": ("cli_interaction", "input", "knowledge"),
+    "miniagent/input.py": ("input", "composer", "terminal_live"),
+    "miniagent/terminal_channel.py": ("terminal_channel", "reattach"),
     "scripts/profile_tests.py": ("profile_tests",),
-    "Makefile": ("dev",),
+    "Makefile": ("dev", "release"),
     "miniagent/core.py": ("core", "goals", "turn_lifecycle"),
     "miniagent/goals.py": ("goals", "cli", "turn_lifecycle"),
     "miniagent/goal_commands.py": ("goals", "cli", "cli_interaction", "input"),
@@ -38,7 +52,7 @@ RELATED = {
 
 
 def module_tests(modules):
-    return ("unittest", "-q", *(f"tests.test_{name}" for name in modules))
+    return (*FAST, *(f"tests.test_{name}" for name in modules))
 
 
 def select_tests(paths):
@@ -54,7 +68,7 @@ def select_tests(paths):
         elif path not in {"README.md", "CHANGELOG.md", "AGENTS.md"} and not (
                 path.startswith("docs/") and path.endswith(".md")):
             return TESTS
-    return module_tests(sorted(modules) or FAST_MODULES)
+    return module_tests(sorted(modules))
 
 
 def changed_tests(base=None):
@@ -75,35 +89,51 @@ def changed_tests(base=None):
 
 def run_selected(python, task, args):
     parser = argparse.ArgumentParser(prog=f"dev.py {task}", allow_abbrev=False)
+    if task == "test-repeat":
+        return repeat(python, parser, args)
+    parser.add_argument("--jobs", type=int, choices=range(1, 9), help="concurrent test groups (default 2)")
     if task == "test-changed":
         parser.add_argument("--base", help="compare from the common ancestor of HEAD and this revision")
         parser.add_argument("--list", action="store_true", help="preview selection without running tests")
-        options = parser.parse_args(args)
+    options = parser.parse_args(args)
+    if task == "test-changed":
         suite = changed_tests(options.base)
-        print(task, "full suite" if suite == TESTS else " ".join(suite[2:]), flush=True)
-        if not options.list:
-            execute(python, "-m", *suite)
-        return
+        print(task, "full suite" if suite == TESTS else " ".join(suite[1:]) or "fast suite", flush=True)
+        if options.list:
+            return
+        commands = [("-m", *suite)]
+    else:
+        commands = TASKS[task]
+    for command in commands:
+        if options.jobs and command[:2] == ("-m", *FAST):
+            command = (*command, "--jobs", str(options.jobs))
+        execute(python, *command)
+
+
+def repeat(python, parser, args):
     parser.add_argument("--count", type=int, default=5)
     parser.add_argument("tests", nargs="+", help="unittest names, e.g. tests.test_goals")
     options = parser.parse_args(args)
     if options.count < 1 or any(name.startswith("-") for name in options.tests):
         parser.error("provide a positive count and explicit test names")
     for index in range(options.count):
-        print(f"{task} {index + 1}/{options.count}", flush=True)
+        print(f"test-repeat {index + 1}/{options.count}", flush=True)
         execute(python, "-m", "unittest", "-q", *options.tests)
 
 
 COMPLEXITY = ("scripts/check_complexity.py",)
+STATIC = [COMPLEXITY, ("-m", "ruff", "check", "miniagent", "scripts", "tests", "agent.py")]
 TASKS = {
     "complexity": [COMPLEXITY],
-    "test": [("-m", *TESTS)],
+    "test": [("-m", *FAST)],
     "test-profile": [("-m", "scripts.profile_tests")],
-    "test-fast": [("-m", *module_tests(FAST_MODULES))],
+    "test-fast": [("-m", *FAST)],
+    "test-full": [("-m", *TESTS)],
     "test-browser": [("-m", "unittest", "tests.browser_checks", "-q")],
-    "check": [COMPLEXITY, ("-m", "ruff", "check", "miniagent", "scripts", "tests", "agent.py"),
-              ("-m", *TESTS)],
-    "coverage": [("-m", "coverage", "run", "-m", *TESTS), ("-m", "coverage", "report")],
+    "check": [*STATIC, ("-m", *FAST)],
+    "check-full": [*STATIC, ("-m", *TESTS)],
+    "coverage": [("-m", "coverage", "run", "-m", "unittest", "discover", "-s", "tests", "-q"),
+                 ("-m", "coverage", "report")],
 }
 
 
@@ -128,9 +158,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--venv", default=os.environ.get("VENV") or ".venv",
                         help="virtual environment directory relative to the checkout (default: .venv)")
-    selected = ("test-changed", "test-repeat")
-    parser.add_argument("task", choices=["run", "install", "dev", *selected, *TASKS])
-    parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments for run, test-changed or test-repeat")
+    selected = ("test-changed", "test-repeat", "test", "test-fast", "test-full", "check", "check-full")
+    parser.add_argument("task", choices=["run", "install", "dev", "test-changed", "test-repeat", *TASKS])
+    parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments for run or test selection")
     options = parser.parse_args(argv)
     task = options.task
     if options.args and task not in ("run", *selected):

@@ -22,7 +22,7 @@ python -m miniagent --help
 1. 从 [AGENTS.md](../AGENTS.md) 按任务找到相关专题，再阅读实现与已有测试。
 2. 在现有模块责任内完成修改，保持核心循环可追踪。模块分工与行为边界见 [架构](architecture.md)。
 3. 行为变化补充或调整相关测试，尤其注意工具调用结果配对、审批、密钥脱敏、编辑冲突和恢复不重放。
-4. 更新对应文档，运行与改动相关的检查，交付时说明实际结果及未验证范围。
+4. 更新对应文档，提交时检查静态质量、快速测试和相关专项；交付时说明实际结果及未验证范围。部署和发布不重复跑测试。
 
 ## 提示词维护原则
 
@@ -66,7 +66,11 @@ python -m miniagent --help
 
 ## 验证
 
-日常修改先运行 `python scripts/dev.py test-changed`。它合并相对 `HEAD` 的工作树改动和未忽略的新文件，按 [scripts/dev.py](../scripts/dev.py) 中的 `RELATED` 选择测试，直接加入改动的 `tests/test_*.py`，去重后打印实际选择。
+日常先运行 `python scripts/dev.py test`（与 `test-fast` 相同）。快速集保留 Goal、配置、工具协议、读取快照、开发与发布脚本，以及核心循环和 CLI 权限等代表用例。真实终端、Shell、安装器等耗时集成测试仍在完整集中，不删除用例。默认快速集不代表完整回归。
+
+`test`、`test-fast`、`test-changed`、`test-full`、`check`、`check-full` 默认由两个线程调度独立解释器，按模块分组，避免共享环境变量、进程级补丁和用例夹具。实际工作进程接回测试在其余组结束后单独运行。输出按组排列，每组保留 unittest 摘要和错误；任一组失败即返回非零，不自动重试。用 `--jobs 1` 串行复核，或通过 `TEST_JOBS` 设置 1–8 个线程，命令行优先。例如 `make test-full ARGS="--jobs 3"`。`test-full --jobs 1` 使用原生 `unittest discover -s tests -q`，并行完整集按 `tests/test*.py` 分组；有测试子包时退回原生发现。
+
+按需用 `python scripts/dev.py test-changed --list` 预览，去掉 `--list` 执行。它合并相对 `HEAD` 的工作树改动和未忽略的新文件，按 [scripts/dev.py](../scripts/dev.py) 中的 `RELATED` 选择测试，直接加入改动的 `tests/test_*.py`，去重后打印实际选择。
 
 用 `--base` 把已提交的改动也算进来。命令从指定版本与 `HEAD` 的共同祖先比较到当前工作树，包含暂存、未暂存和未忽略的新文件。基准分支独有的后续提交不会影响选择。无共同祖先或版本无效时回退到全量。加 `--list` 只预览选择，全量显示为 `full suite`。
 
@@ -75,11 +79,11 @@ python scripts/dev.py test-changed --base HEAD~1 --list
 python scripts/dev.py test-changed --base main
 ```
 
-- 没有改动或只改了说明文档时，运行 `test-fast`。它固定覆盖核心循环、Goal、CLI、配置、工具协议、读取快照和部分显示逻辑。
-- 遇到未映射的源码、共享测试辅助文件、删除的测试或 Git 不可用时，回退到完整默认回归。增加常用映射时，同步检查相关模块及 `tests/test_dev.py`。
-- 快速选择只用于迭代。需要完整验收时，可在目标正文中明确要求运行 `python scripts/dev.py check` 并报告结果。
+- 没有改动或只改了说明文档时，运行快速集。版本号、打包、配置和菜单改动有专项映射。
+- 遇到未映射的源码、共享测试辅助文件、删除的测试或 Git 不可用时，回退到完整回归。增加常用映射时，同步检查相关模块及 `tests/test_dev.py`。
+- 需要完整验收时可显式运行 `python scripts/dev.py check-full`，不作为部署和发布前置步骤。
 
-用 `python scripts/dev.py test-profile` 跑一次完整默认回归，列出最慢的 20 项、各模块累计用时和当前测试解释器观察到的 `subprocess.Popen` 调用数。总耗时包含发现测试，模块耗时仅累加各用例（含单项准备与清理）。进程计数从测试运行开始，不追踪孙进程或记录命令参数。仅在整轮通过时，将总秒数写入已忽略的 `tmp/test-profile-*.json`，按平台和 Python 主次版本保留最近 5 次，显示中位数和总体标准差。比较时注意测试数量、跳过项及系统负载。
+用 `python scripts/dev.py test-profile` 串行跑一次完整回归，列出最慢的 20 项、各模块累计用时和当前测试解释器观察到的 `subprocess.Popen` 调用数。总耗时包含发现测试，模块耗时仅累加各用例（含单项准备与清理）。进程计数从测试运行开始，不追踪孙进程或记录命令参数。仅在整轮通过时，将总秒数写入已忽略的 `tmp/test-profile-*.json`，按平台和 Python 主次版本保留最近 5 次，显示中位数和总体标准差。比较时注意测试数量、跳过项及系统负载。
 
 排查偶发失败时可复制慢项列表中的完整名称，或指定一个或多个模块。每轮启动新解释器，默认 5 轮，首个失败轮次结束后保留退出码并停止。常规回归不会自动重试。
 
@@ -94,19 +98,23 @@ make test-repeat ARGS="--count 3 tests.test_goals"
 python -m unittest discover -s tests -p "test_sessions.py" -q
 ```
 
-涉及多个模块或准备交付代码改动时，运行默认回归和语法检查：
+### 提交检查
+
+首次准备开发环境后，可以在本仓库启用版本管理的 Git 钩子（已配置其他钩子时先整合，不要直接覆盖）：
 
 ```bash
-python -m unittest discover -s tests -q
-python -m compileall -q miniagent agent.py
-git diff --check
+git config --local core.hooksPath .githooks
 ```
+
+[pre-commit](../.githooks/pre-commit) 在提交时执行 `git diff --cached --check` 和 `python scripts/dev.py check`，失败会阻止提交。默认使用 `.venv`，可通过 `VENV` 指定环境。静态检查和测试读取工作树，部分暂存时注意未暂存内容也会参与检查。未启用钩子时手动执行这两步。提交前另用 `git diff --check` 检查未暂存内容。已检查的同一份改动无需在部署时重复测试。
+
+GitHub Actions 对分支推送和 PR 执行静态检查、快速集和入口检查。推送标签不触发；手动运行 Tests 工作流可执行跨平台完整回归。
 
 运行常规回归时使用 `-q`，减少逐项输出并保留测试摘要和失败详情。需要查看每项测试名称时使用 `-v`。
 
 继承 `StorageCase` 的用例将会话和用户配置分别放在临时目录中，覆盖 `MINIAGENT_HOME`、`LOCALAPPDATA` 和 `XDG_CONFIG_HOME`。验证轮询、输出和回合状态时，使用 [python_commands](../tests/process_fixtures.py) 在当前用例内登记 Python 命令，直接启动真实解释器，仍经过审批、进程管理、输出收集和清理。验证 Shell 编码、退出码传递和 Shell 退出后的子进程清理时，保留实际 Shell 路径。
 
-本地浏览器仅有限支持，不要求与终端功能同步。浏览器专属测试集中在 `tests/browser_checks.py`，不参与默认 `unittest discover`、`test`、`check` 和 `coverage` 的测试执行。修改浏览器适配层时按需运行 `make test-browser`。默认集保留共享会话、存储、知识库、网络工具与发布包资源检查，不以浏览器作为通用测试环境。
+本地浏览器仅有限支持，不要求与终端功能同步。浏览器专属测试集中在 `tests/browser_checks.py`，不参与默认 `unittest discover`、`test`、`check` 和 `coverage` 的测试执行。修改浏览器适配层时按需运行 `make test-browser`。完整集保留共享会话、存储、知识库、网络工具与发布包资源检查，不以浏览器作为通用测试环境。
 
 仅修改文档时检查相对链接、命令与当前实现的一致性，以及 `git diff --check`。真实 API 验证按任务需要执行；记录 provider/model、环境、操作和结果，不记录密钥。既有验收证据见 [验收记录](validation.md)，其中的版本结果是历史记录。
 
@@ -137,19 +145,21 @@ Windows 直接运行 `python scripts/dev.py dev` 安装开发依赖，再运行 
 | `python scripts/dev.py run` | `make run` | 准备终端依赖，启动当前源码 |
 | `python scripts/dev.py install` | `make install` | 安装或刷新终端依赖 |
 | `python scripts/dev.py dev` | `make dev` | 准备终端依赖并以可编辑模式安装项目及开发依赖 |
-| `python scripts/dev.py check` | `make check` | 依次执行复杂度检查、Ruff 和默认单测 |
+| `python scripts/dev.py check` | `make check` | 提交检查：复杂度、Ruff 和快速集 |
+| `python scripts/dev.py check-full` | `make check-full` | 可选：复杂度、Ruff 和完整回归 |
 | `python scripts/dev.py complexity` | `make complexity` | 检查复杂度基线 |
 | `python scripts/dev.py test-changed` | `make test-changed` | 按改动选择测试，可加 `--base` 和 `--list`，Make 用 `ARGS="--base main --list"` |
-| `python scripts/dev.py test-profile` | `make test-profile` | 分析默认回归耗时和子进程启动次数 |
+| `python scripts/dev.py test-profile` | `make test-profile` | 串行分析完整回归耗时和子进程启动次数 |
 | `python scripts/dev.py test-repeat tests.test_goals` | `make test-repeat ARGS=tests.test_goals` | 重复指定测试，失败即停 |
 | `python scripts/dev.py test-fast` | `make test-fast` | 运行固定的核心回归子集 |
-| `python scripts/dev.py test` | `make test` | 执行默认单测 |
+| `python scripts/dev.py test` | `make test` | 默认执行快速集，与 `test-fast` 相同 |
+| `python scripts/dev.py test-full` | `make test-full` | 可选：完整回归 |
 | `python scripts/dev.py test-browser` | `make test-browser` | 单独执行本地浏览器测试 |
-| `python scripts/dev.py coverage` | `make coverage` | 执行默认单测并输出覆盖率 |
+| `python scripts/dev.py coverage` | `make coverage` | 串行执行完整回归并输出覆盖率 |
 
 Windows 排查编码问题时，可在已激活的虚拟环境中用 `python -c "import sys; print(sys.version, sys.stdout.encoding)"` 确认输出编码，再用 `python -X utf8 -m unittest discover -s tests -q` 复测。
 
-- `check` 依次运行 `python scripts/check_complexity.py`、`python -m ruff check miniagent scripts tests agent.py` 和完整单测。
+- `check` 依次运行 `python scripts/check_complexity.py`、`python -m ruff check miniagent scripts tests agent.py` 和快速集。
 - `make complexity` 使用固定版本 Lizard 检查核心包。函数 CCN、有效行数、参数数目和模块物理行数的建议值分别是 10、50、5 和 500，超过 15、80、7 和 700 则需要例外，超过 25、120、10 和 1000 时重点审查。
 - `scripts/complexity.json` 逐项保留历史上限。新增超标项或已有超标项变差会使检查失败。用 `python scripts/check_complexity.py --snapshot` 查看候选基线，人工核对迁移与例外后收紧上限。不要自动覆盖基线来消除失败。
 - `make coverage` 等价于 `python -m coverage run -m unittest discover -s tests -q` 后执行 `python -m coverage report`，报告包含分支。根据未覆盖的行为补测试，不以拆短函数代替验证。
