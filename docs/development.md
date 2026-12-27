@@ -15,7 +15,7 @@ python -m pip install -e .
 python -m miniagent --help
 ```
 
-建议使用虚拟环境。模型和密钥配置见 [使用指南](usage.md)，构建发布包见 [分发与安装](distribution.md)。自动测试使用临时目录和模拟响应，不启动本地 HTTP 服务，不需要真实 API key。真实 HTTP 传输、分发服务及下载安装流程不再由自动回归覆盖，需按任务手动验证。
+建议使用虚拟环境。模型和密钥配置见 [使用指南](usage.md)，构建发布包见 [分发与安装](distribution.md)。自动测试使用临时目录和模拟响应，不需要真实 API key。HTTP 连接复用测试会在回环地址的临时端口启动服务。真实模型、分发服务器和联网安装流程按任务手动验证。
 
 ## 修改流程
 
@@ -66,7 +66,13 @@ python -m miniagent --help
 
 ## 验证
 
-可先运行相关模块，例如修改会话逻辑时：
+日常修改先运行 `python scripts/dev.py test-changed`。它合并相对 `HEAD` 的工作树改动和未忽略的新文件，按 [scripts/dev.py](../scripts/dev.py) 中的 `RELATED` 选择测试，直接加入改动的 `tests/test_*.py`，去重后打印实际选择。改动已提交后，命令不会回看上次提交。
+
+- 没有改动或只改了说明文档时，运行 `test-fast`。它固定覆盖核心循环、Goal、CLI、配置、工具协议、读取快照和部分显示逻辑。
+- 遇到未映射的源码、共享测试辅助文件、删除的测试或 Git 不可用时，回退到完整默认回归。增加常用映射时，同步检查相关模块及 `tests/test_dev.py`。
+- 快速选择只用于迭代。目标模式需要完整验收时，可指定 `--goal-check "python scripts/dev.py check"`。
+
+已知受影响的模块时也可以直接运行单个文件，例如修改会话逻辑时可用以下命令。
 
 ```bash
 python -m unittest discover -s tests -p "test_sessions.py" -q
@@ -81,6 +87,8 @@ git diff --check
 ```
 
 运行常规回归时使用 `-q`，减少逐项输出并保留测试摘要和失败详情。需要查看每项测试名称时使用 `-v`。
+
+继承 `StorageCase` 的用例将会话和用户配置分别放在临时目录中，覆盖 `MINIAGENT_HOME`、`LOCALAPPDATA` 和 `XDG_CONFIG_HOME`。验证轮询、输出和回合状态时，使用 [python_commands](../tests/process_fixtures.py) 在当前用例内登记 Python 命令，直接启动真实解释器，仍经过审批、进程管理、输出收集和清理。验证 Shell 编码、退出码传递和 Shell 退出后的子进程清理时，保留实际 Shell 路径。
 
 本地浏览器仅有限支持，不要求与终端功能同步。浏览器专属测试集中在 `tests/browser_checks.py`，不参与默认 `unittest discover`、`test`、`check` 和 `coverage` 的测试执行。修改浏览器适配层时按需运行 `make test-browser`。默认集保留共享会话、存储、知识库、网络工具与发布包资源检查，不以浏览器作为通用测试环境。
 
@@ -115,6 +123,8 @@ Windows 直接运行 `python scripts/dev.py dev` 安装开发依赖，再运行 
 | `python scripts/dev.py dev` | `make dev` | 准备终端依赖并以可编辑模式安装项目及开发依赖 |
 | `python scripts/dev.py check` | `make check` | 依次执行复杂度检查、Ruff 和默认单测 |
 | `python scripts/dev.py complexity` | `make complexity` | 检查复杂度基线 |
+| `python scripts/dev.py test-changed` | `make test-changed` | 按未提交改动选择相关测试 |
+| `python scripts/dev.py test-fast` | `make test-fast` | 运行固定的核心回归子集 |
 | `python scripts/dev.py test` | `make test` | 执行默认单测 |
 | `python scripts/dev.py test-browser` | `make test-browser` | 单独执行本地浏览器测试 |
 | `python scripts/dev.py coverage` | `make coverage` | 执行默认单测并输出覆盖率 |

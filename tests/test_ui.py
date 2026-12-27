@@ -97,10 +97,11 @@ class UITests(unittest.TestCase):
             self.assertIn('完成', ''.join(text for _, text in terminal.fragments()))
 
     def test_running_command_preview_rolls_without_consuming_logs(self):
-        from miniagent.processes import ProcessManager
-        from tests.test_processes import STARTUP_TIMEOUT, python_command
         from pathlib import Path
+        from miniagent.processes import ProcessManager
+        from tests.process_fixtures import STARTUP_TIMEOUT, python_commands
 
+        python_command = python_commands(self)
         terminal = Terminal(Redactor(), plain=True)
         with ProcessManager(Path.cwd(), lambda *a: True, lambda x: x, secrets=('hidden-key',)) as manager:
             terminal._processes = manager
@@ -132,7 +133,8 @@ class UITests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from miniagent.processes import ProcessManager
-        from tests.test_processes import STARTUP_TIMEOUT, python_command
+        from tests.process_fixtures import STARTUP_TIMEOUT, python_commands
+        python_command = python_commands(self)
 
         terminal = Terminal(Redactor(), plain=True)
         with tempfile.TemporaryDirectory() as root, ProcessManager(Path(root), lambda *a: True, lambda x: x) as manager:

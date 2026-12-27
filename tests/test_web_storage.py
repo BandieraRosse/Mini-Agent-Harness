@@ -8,7 +8,7 @@ import tempfile
 from unittest.mock import patch
 
 from miniagent import images, storage
-from miniagent.config import Config
+from miniagent.config import Config, user_directory
 from miniagent.sessions import Session
 from miniagent.tools import ToolRegistry
 from tests.storage_case import StorageCase
@@ -16,6 +16,9 @@ from tests.test_images import png
 
 
 class WorkspaceTests(StorageCase):
+    def test_user_config_stays_in_temporary_storage(self):
+        self.assertTrue(user_directory().resolve().is_relative_to(storage.home()))
+
     def setUp(self):
         super().setUp()
         temp = tempfile.TemporaryDirectory()

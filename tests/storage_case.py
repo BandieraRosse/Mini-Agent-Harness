@@ -1,5 +1,6 @@
 """Isolate user state, including subprocesses spawned by lock tests."""
 import os
+from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -29,6 +30,9 @@ class StorageCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = patch.dict(os.environ, MINIAGENT_HOME=tmp.name)
+        # Session storage and user configuration use different roots. Keep both
+        # isolated for the whole test, including reloads and spawned workers.
+        config = str(Path(tmp.name) / "config")
+        env = patch.dict(os.environ, MINIAGENT_HOME=tmp.name, LOCALAPPDATA=config, XDG_CONFIG_HOME=config)
         env.start()
         self.addCleanup(env.stop)

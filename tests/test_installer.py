@@ -404,10 +404,12 @@ class InstallerTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Requires native Windows cmd.exe")
     def test_native_windows_launcher_preserves_arguments_and_exit_status(self):
+        from tests.process_fixtures import SHELL_STARTUP_TIMEOUT
+
         manifest, data = self.bundle(b"import json, sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(7)\n")
         with patch.object(self.installer, "download", side_effect=[manifest, data]):
             _, launcher = self.installer.install("https://example.test", self.root / "中文 % app!", self.bin_dir)
         result = subprocess.run([str(launcher), "hello world", "中文!"], capture_output=True,
-                                text=True, timeout=10)
+                                text=True, timeout=SHELL_STARTUP_TIMEOUT)
         self.assertEqual(result.returncode, 7, result.stderr)
         self.assertEqual(json.loads(result.stdout), ["hello world", "中文!"])

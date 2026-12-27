@@ -15,13 +15,10 @@ from unittest import mock
 
 from miniagent import processes
 from miniagent.processes import ProcessManager
+from tests.process_fixtures import SHELL_STARTUP_TIMEOUT, STARTUP_TIMEOUT, python_commands
 
 
-# Cold PowerShell + Python startup can exceed five seconds under load.
-STARTUP_TIMEOUT = 15 if os.name == "nt" else 5
-
-
-def python_command(source: str) -> str:
+def shell_python_command(source: str) -> str:
     encoded = base64.b64encode(source.encode()).decode("ascii")
     arguments = [sys.executable, "-c", f"import base64;exec(base64.b64decode('{encoded}'))"]
     if os.name == "nt" and Path(processes.shell_description()).stem.lower() in {"pwsh", "powershell"}:
@@ -39,6 +36,7 @@ class ShellSelectionTests(unittest.TestCase):
 
 class ProcessManagerTests(unittest.TestCase):
     def setUp(self):
+        self.python_command = python_commands(self)
         self.temporary = tempfile.TemporaryDirectory()
         self.workspace = Path(self.temporary.name).resolve()
         self.approvals = []
@@ -65,7 +63,7 @@ class ProcessManagerTests(unittest.TestCase):
 
     def test_foreground_output_exit_code_and_cwd(self):
         (self.workspace / "nested").mkdir()
-        result = self.manager.run(python_command(
+        result = self.manager.run(shell_python_command(
             "import os,sys;print(os.path.basename(os.getcwd()),flush=True);"
             "print('stderr-line',file=sys.stderr);sys.exit(3)"), cwd="nested")
         self.assertFalse(result["ok"])
@@ -81,7 +79,7 @@ class ProcessManagerTests(unittest.TestCase):
     def test_output_paging_preserves_unicode(self):
         expected = "你好🙂" * 6000
         page_bytes = 16 * 1024
-        result = self.manager.run(python_command(
+        result = self.manager.run(self.python_command(
             "import sys;sys.stdout.buffer.write(('你好🙂'*6000).encode('utf-8'))"),
             output_mode="page", max_output_bytes=page_bytes)
         self.assertTrue(result["has_more"])
@@ -96,7 +94,7 @@ class ProcessManagerTests(unittest.TestCase):
 
     def test_wait_for_completion_returns_tail_without_paging_and_keeps_full_log(self):
         payload = ("你好🙂" * 120) + "\nVERDICT\n"
-        initial = self.manager.run(python_command(
+        initial = self.manager.run(self.python_command(
             "import sys,time;sys.stdout.buffer.write(b'HEADER\\n');sys.stdout.buffer.flush();time.sleep(.15);"
             "sys.stdout.buffer.write((('你好🙂'*120)+'\\nVERDICT\\n').encode());sys.exit(7)"), yield_time_ms=0)
         job_id = initial["job_id"]
@@ -121,7 +119,7 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertEqual((head["output"] + page["output"]).encode(), expected)
 
     def test_default_poll_waits_past_already_read_output(self):
-        started = self.manager.run(python_command(
+        started = self.manager.run(self.python_command(
             "from pathlib import Path;import time;print('HEADER');print('x'*20000);print('ready',flush=True);"
             "\nwhile not Path('finish').exists(): time.sleep(.01)\nprint('done')"), yield_time_ms=0)
         job_id = started["job_id"]
@@ -148,7 +146,7 @@ class ProcessManagerTests(unittest.TestCase):
 
     def test_quiet_default_poll_does_not_repeat_a_delivered_log(self):
         # Keep the fixture byte-identical on Windows and POSIX for exact paging assertions.
-        started = self.manager.run(python_command(
+        started = self.manager.run(self.python_command(
             "from pathlib import Path;import sys,time;sys.stdout.reconfigure(newline=chr(10));print('ready',flush=True);"
             "\nwhile not Path('finish').exists(): time.sleep(.01)\nprint('done')"), yield_time_ms=0)
         job_id = started["job_id"]
@@ -162,7 +160,7 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertEqual(self.manager.poll(job_id, output_mode='tail')['output'], 'ready\ndone\n')
 
     def test_default_python_encoding_handles_chinese(self):
-        result = self.manager.run(python_command("print('中文输出🙂')"))
+        result = self.manager.run(shell_python_command("print('中文输出🙂')"))
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["output"].strip(), "中文输出🙂")
 
@@ -177,7 +175,7 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertTrue("Core" in result["output"] or "Desktop" in result["output"])
 
     def test_capture_limit_is_bounded_and_explicit(self):
-        result = self.manager.run(python_command("import sys;sys.stdout.write('x'*1999996+'DONE')"))
+        result = self.manager.run(self.python_command("import sys;sys.stdout.write('x'*1999996+'DONE')"))
         self.assertTrue(result["output_limit_reached"])
         self.assertEqual(result["captured_bytes"], processes.MAX_CAPTURE_BYTES)
         self.assertEqual(result["dropped_bytes"], 2000000 - processes.MAX_CAPTURE_BYTES)
@@ -220,7 +218,7 @@ class ProcessManagerTests(unittest.TestCase):
             self.assertEqual(source[head["output_tail_offset"]:].decode(), head["output_tail"])
 
     def test_yield_returns_live_job_without_replaying_or_changing_deadline(self):
-        command = python_command("import time;open('once','a').write('x');time.sleep(.3);print('done')")
+        command = self.python_command("import time;open('once','a').write('x');time.sleep(.3);print('done')")
         result = self.manager.run(command, yield_time_ms=0, timeout=STARTUP_TIMEOUT)
         self.assertEqual(result["status"], "running")
         job_id = result["job_id"]
@@ -237,7 +235,7 @@ class ProcessManagerTests(unittest.TestCase):
                   "\nwhile not Path('release').exists(): time.sleep(.01)"
                   "\nprint('next',flush=True)"
                   "\nwhile not Path('finish').exists(): time.sleep(.01)")
-        started = self.manager.run(python_command(source), yield_time_ms=0)
+        started = self.manager.run(self.python_command(source), yield_time_ms=0)
         ready = self.wait_for(started["job_id"], lambda r: "ready" in r["output"])
         timer = threading.Timer(.15, lambda: (self.workspace / "release").touch())
         timer.start()
@@ -256,7 +254,7 @@ class ProcessManagerTests(unittest.TestCase):
 
     def test_immediate_service_and_capped_legacy_poll(self):
         with mock.patch.object(self.manager, "_wait_until") as waiting:
-            started = self.manager.run(python_command("import time;time.sleep(10)"), purpose="service")
+            started = self.manager.run(self.python_command("import time;time.sleep(10)"), purpose="service")
             job = self.manager._jobs[started["job_id"]]
             self.assertEqual(job.timeout, 86400)
             self.assertLess(waiting.call_args.args[1] - job.started, 1)
@@ -276,7 +274,7 @@ class ProcessManagerTests(unittest.TestCase):
             self.assertAlmostEqual(waiting.call_args.args[1] - time.monotonic(), 300, delta=1)
 
     def test_quiet_poll_waits_for_notification_without_periodic_checks(self):
-        started = self.manager.run(python_command("import time;time.sleep(10)"), yield_time_ms=0)
+        started = self.manager.run(self.python_command("import time;time.sleep(10)"), yield_time_ms=0)
         job = self.manager._jobs[started["job_id"]]
         # A real condition may wake early. Check the requested wait against a
         # controlled deadline longer than the cancellation polling interval.
@@ -288,7 +286,7 @@ class ProcessManagerTests(unittest.TestCase):
         wait.assert_called_once_with(0.5)
 
     def test_runtime_metadata_uses_original_deadline_and_stops_at_completion(self):
-        started = self.manager.run(python_command("import time;time.sleep(10)"), timeout=30, yield_time_ms=0)
+        started = self.manager.run(self.python_command("import time;time.sleep(10)"), timeout=30, yield_time_ms=0)
         job = self.manager._jobs[started["job_id"]]
         with mock.patch.object(processes.time, "monotonic", return_value=job.started + 4):
             result = self.manager._result(job, 0)
@@ -302,7 +300,7 @@ class ProcessManagerTests(unittest.TestCase):
             self.assertEqual(self.manager.poll(job.job_id)["elapsed"], final["elapsed"])
 
     def test_poll_wait_is_bounded_and_cancellable(self):
-        started = self.manager.run(python_command("import time;time.sleep(10)"), yield_time_ms=0)
+        started = self.manager.run(self.python_command("import time;time.sleep(10)"), yield_time_ms=0)
         before = time.monotonic()
         quiet = self.manager.poll(started["job_id"], wait_ms=100)
         self.assertGreaterEqual(time.monotonic() - before, .08)
@@ -321,7 +319,7 @@ class ProcessManagerTests(unittest.TestCase):
             self.manager.cancel_event.clear()
 
     def test_command_failure_codes_and_options_validation(self):
-        failed = self.manager.run(python_command("raise SystemExit(4)"))
+        failed = self.manager.run(self.python_command("raise SystemExit(4)"))
         self.assertEqual(failed["error_code"], "COMMAND_FAILED")
         self.assertFalse(failed["retryable"])
         self.assertIn("output", failed["next_action"])
@@ -334,7 +332,7 @@ class ProcessManagerTests(unittest.TestCase):
         for kwargs in [{"wait": "invalid"}, {"wait_ms": -1}, {"wait_ms": True},
                        {"max_output_bytes": True}]:
             self.assertEqual(self.manager.poll(failed["job_id"], **kwargs)["error_code"], "INVALID_ARGUMENT")
-        timeout = self.manager.run(python_command("import time;time.sleep(10)"), timeout=.1)
+        timeout = self.manager.run(self.python_command("import time;time.sleep(10)"), timeout=.1)
         self.assertEqual(timeout["error_code"], "COMMAND_TIMEOUT")
         self.assertEqual(timeout["timeout"], .1)
         self.assertEqual(timeout["remaining"], 0)
@@ -343,13 +341,13 @@ class ProcessManagerTests(unittest.TestCase):
 
     def test_approval_denial_never_runs_command(self):
         self.manager.approve = lambda kind, details: False
-        result = self.manager.run(python_command("open('should-not-exist','w').close()"))
+        result = self.manager.run(self.python_command("open('should-not-exist','w').close()"))
         self.assertTrue(result["denied"])
         self.assertFalse((self.workspace / "should-not-exist").exists())
 
     def test_allows_outside_cwd_and_rejects_protected_cwd(self):
         outside = self.workspace.parent
-        result = self.manager.run(python_command("import os; print(os.getcwd())"), cwd="..")
+        result = self.manager.run(self.python_command("import os; print(os.getcwd())"), cwd="..")
         self.assertTrue(result["ok"], result)
         self.assertEqual(Path(result["output"].strip()).resolve(), outside.resolve())
 
@@ -378,7 +376,7 @@ class ProcessManagerTests(unittest.TestCase):
                              "DeepSeek_Api_Key": "irrelevant-test-key",
                              "NORMAL_SECRET_HOLDER": f"prefix-{self.secret}-suffix",
                              "MINIAGENT_TEST_ALLOWED": "ordinary-value"}):
-            result = self.manager.run(python_command(
+            result = self.manager.run(self.python_command(
                 "import os,json;print(json.dumps({key:os.environ.get(key) for key in "
                 "['OPENAI_API_KEY','DeepSeek_Api_Key','NORMAL_SECRET_HOLDER','MINIAGENT_TEST_ALLOWED']}))"))
         data = json.loads(result["output"])
@@ -391,7 +389,7 @@ class ProcessManagerTests(unittest.TestCase):
         source = (f"import sys,time;secret={self.secret!r};"
                   "sys.stdout.write('A'*4090+secret[:4]);sys.stdout.flush();time.sleep(.05);"
                   "sys.stdout.write(secret[4:]+'!');sys.stdout.flush()")
-        result = self.manager.run(python_command(source), max_output_bytes=8192)
+        result = self.manager.run(self.python_command(source), max_output_bytes=8192)
         self.assertTrue(result["ok"])
         self.assertEqual(result["output"], "A" * 4090 + "[REDACTED]!")
         self.assertNotIn(self.secret, json.dumps(result))
@@ -399,14 +397,14 @@ class ProcessManagerTests(unittest.TestCase):
 
     def test_foreground_timeout(self):
         before = time.monotonic()
-        result = self.manager.run(python_command("import time;time.sleep(10)"), timeout=0.15)
+        result = self.manager.run(self.python_command("import time;time.sleep(10)"), timeout=0.15)
         self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "timed_out")
         self.assertTrue(result["complete"])
         self.assertLess(time.monotonic() - before, 4)
 
     def test_background_timeout_is_enforced_without_polling(self):
-        result = self.manager.run(python_command("import time;time.sleep(10)"), timeout=0.15, background=True)
+        result = self.manager.run(self.python_command("import time;time.sleep(10)"), timeout=0.15, background=True)
         job = self.manager._jobs[result["job_id"]]
         self.assertTrue(job.done.wait(4))
         completed = self.manager.poll(result["job_id"])
@@ -414,10 +412,10 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertIsNotNone(job.process.poll())
 
     def test_cancel_terminates_grandchild(self):
-        child_source = "import time;time.sleep(.8);open('orphan-marker','w').close();time.sleep(10)"
+        child_source = "import time;print('ready',flush=True);time.sleep(.8);open('orphan-marker','w').close();time.sleep(10)"
         parent_source = (f"import subprocess,sys,time;subprocess.Popen([sys.executable,'-c',{child_source!r}]);"
-                         "print('ready',flush=True);time.sleep(10)")
-        started = self.manager.run(python_command(parent_source), background=True)
+                         "time.sleep(10)")
+        started = self.manager.run(self.python_command(parent_source), background=True)
         self.wait_for(started["job_id"], lambda result: "ready" in result["output"])
         cancelled = self.manager.cancel(started["job_id"])
         self.assertEqual(cancelled["status"], "cancelled")
@@ -435,7 +433,7 @@ class ProcessManagerTests(unittest.TestCase):
 
         def run_foreground():
             try:
-                outcomes.append(self.manager.run(python_command(parent_source)))
+                outcomes.append(self.manager.run(self.python_command(parent_source)))
             except BaseException as error:
                 outcomes.append(error)
 
@@ -459,7 +457,7 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertFalse((self.workspace / "orphan-marker").exists(), "Cancellation must also stop descendants")
 
     def test_close_stops_active_jobs(self):
-        started = self.manager.run(python_command("import time;time.sleep(10)"), background=True)
+        started = self.manager.run(self.python_command("import time;time.sleep(10)"), background=True)
         self.manager.close()
         result = self.manager.poll(started["job_id"])
         self.assertEqual(result["status"], "cancelled")
@@ -471,7 +469,7 @@ class ProcessManagerTests(unittest.TestCase):
         # Measure cleanup from the parent's exit, excluding shell startup.
         parent_source = (f"import subprocess,sys,time;subprocess.Popen([sys.executable,'-c',{child_source!r}]);"
                          "print(time.monotonic(),flush=True)")
-        result = self.manager.run(python_command(parent_source), timeout=STARTUP_TIMEOUT)
+        result = self.manager.run(shell_python_command(parent_source), timeout=SHELL_STARTUP_TIMEOUT)
         self.assertTrue(result["ok"], result)
         self.assertLess(time.monotonic() - float(result["output"].strip()), 4)
         time.sleep(.7)
@@ -505,7 +503,7 @@ class ProcessManagerTests(unittest.TestCase):
 
         with mock.patch.object(processes, "_Job", side_effect=create_interrupting_job):
             with self.assertRaises(KeyboardInterrupt):
-                self.manager.run(python_command("import time;time.sleep(10)"))
+                self.manager.run(self.python_command("import time;time.sleep(10)"))
         job = next(iter(self.manager._jobs.values()))
         self.assertIsNotNone(job.process.poll())
         self.assertTrue(job.done.is_set())
@@ -513,7 +511,7 @@ class ProcessManagerTests(unittest.TestCase):
     def test_jobs_redacts_commands_and_does_not_consume_results(self):
         from miniagent.commands import show_jobs
         started = self.manager.run(f'echo {self.secret}', background=True)
-        self.assertTrue(self.manager.wait_for_job(started['job_id'], 3000))
+        self.assertTrue(self.manager.wait_for_job(started['job_id'], SHELL_STARTUP_TIMEOUT * 1000))
         ui = mock.Mock(editor=None)
         show_jobs(ui, self.manager.list_jobs())
         text = ui.print.call_args.args[0]
@@ -531,9 +529,9 @@ class ProcessManagerTests(unittest.TestCase):
 
     def test_completed_jobs_are_evicted_at_limit(self):
         with mock.patch.object(processes, "MAX_JOBS", 2):
-            first = self.manager.run("echo first")
-            self.manager.run("echo second")
-            self.manager.run("echo third")
+            first = self.manager.run(self.python_command("print('first')"))
+            self.manager.run(self.python_command("print('second')"))
+            self.manager.run(self.python_command("print('third')"))
             self.assertEqual(len(self.manager._jobs), 2)
             self.assertTrue(self.manager.poll(first["job_id"])["uncertain"])
 
@@ -542,7 +540,7 @@ class ProcessManagerTests(unittest.TestCase):
                           {"command": "echo x", "timeout": -1},
                           {"command": "echo x", "background": "yes"}]:
             self.assertFalse(self.manager.run(**arguments)["ok"])
-        job = self.manager.run("echo x")
+        job = self.manager.run(self.python_command("print('x')"))
         self.assertFalse(self.manager.poll(job["job_id"], -1)["ok"])
         self.assertFalse(self.manager.poll(job["job_id"], 100000)["ok"])
 
@@ -550,7 +548,7 @@ class ProcessManagerTests(unittest.TestCase):
         source = ("from pathlib import Path;import sys,time;print('FIRST_ERROR',flush=True);"
                   "\nwhile not Path('go').exists(): time.sleep(.01)"
                   "\nprint('UNREAD_HEAD');print('z'*30000);print('FINAL_SUMMARY');sys.exit(2)")
-        started = self.manager.run(python_command(source), yield_time_ms=0)
+        started = self.manager.run(self.python_command(source), yield_time_ms=0)
         job_id = started["job_id"]
         self.wait_for(job_id, lambda r: "FIRST_ERROR" in r["output"], output_mode="tail")
         live = self.manager.poll(job_id, wait_ms=0)

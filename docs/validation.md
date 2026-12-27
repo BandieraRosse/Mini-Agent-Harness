@@ -2,6 +2,16 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
+## 2026-12-27 合并目标模式后的本地测试
+
+本地 `main` 快进到 `experiment/goal-harness` 的 `cefd527` 后，在 Windows 原生 Python 3.13.15 验证测试改动。
+
+- `python scripts/dev.py check` 首轮在 Windows 安装器的 10 秒启动上限处超时。为真实 Shell 启动单独设置 30 秒上限，保留退出码、参数和进程清理断言。重新执行整轮检查，Ruff、复杂度和默认回归通过，920 项中跳过 32 项，测试阶段耗时 134.7 秒。
+- `python scripts/dev.py test-fast` 两次均通过，168 项中跳过 2 项，分别耗时 71.3 秒和 22.4 秒。机器负载有波动，单次耗时不能作为固定速度保证。共享测试配置隔离改动另经 `python scripts/dev.py test-browser` 验证，11 项全部通过。
+- 使用临时 Git 仓库验证 `test-changed` 同时选择已暂存、未暂存和新建的测试文件，加入未映射的源码后回退到完整默认回归。Goal 的 CLI 用例用模拟模型回复和真实 Python 子进程验证验收命令退出 7 时拒绝完成，恢复后重新执行并观察到退出 0 才能完成。
+
+本次未运行真实模型或其他操作系统的回归。下文为合并前的历史记录。
+
 ## 2026-12-27 目标与 Harness 探索分支
 
 分支 `experiment/goal-harness`。运行端截至 `05b91c9`，后续评测脚本与测试截至 `8537d1f`。Ruff 和项目复杂度检查通过，没有修改复杂度基线。

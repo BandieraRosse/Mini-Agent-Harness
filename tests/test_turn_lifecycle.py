@@ -17,12 +17,13 @@ from miniagent.processes import ProcessManager
 from miniagent.sessions import Session, validate_and_repair
 from miniagent.tools import ToolRegistry
 from tests.test_core import ScriptedClient, call, completion
-from tests.test_processes import STARTUP_TIMEOUT, python_command
+from tests.process_fixtures import STARTUP_TIMEOUT, python_commands
 
 
 class TurnLifecycleTests(StorageCase):
     def setUp(self):
         super().setUp()
+        self.python_command = python_commands(self)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -250,7 +251,7 @@ class TurnLifecycleTests(StorageCase):
                          ['C and Vulkan project advice', 'Windows and PowerShell advice'])
 
     def test_untagged_replies_wait_for_required_job_result(self):
-        job = self.manager.run(python_command("raise SystemExit(3)"), yield_time_ms=0)
+        job = self.manager.run(self.python_command("raise SystemExit(3)"), yield_time_ms=0)
         self.assertTrue(self.manager._jobs[job["job_id"]].done.wait(STARTUP_TIMEOUT))
         draft = completion('The required job still needs checking')
         draft['choices'][0]['message'].pop('phase')
@@ -275,7 +276,7 @@ class TurnLifecycleTests(StorageCase):
         self.assertEqual(''.join(c.args[0] for c in self.ui.stream.call_args_list), 'CheckingDone')
 
     def test_finished_but_unobserved_job_blocks_final_until_poll(self):
-        job = self.manager.run(python_command("raise SystemExit(3)"), yield_time_ms=0)
+        job = self.manager.run(self.python_command("raise SystemExit(3)"), yield_time_ms=0)
         self.assertTrue(self.manager._jobs[job["job_id"]].done.wait(STARTUP_TIMEOUT))
         poll = call("poll", json.dumps({"job_id": job["job_id"]}), "poll_command")
         agent = self.agent(completion("Premature success"), completion(None, [poll]), completion("Verification failed with exit 3"))
@@ -288,7 +289,7 @@ class TurnLifecycleTests(StorageCase):
         self.assertEqual(self.manager.completion_blockers(), [])
 
     def test_first_command_result_shows_failure_tail_and_keeps_archived_details(self):
-        command = python_command("print('HEADER');print('x'*20000);print('FAILURE');print('t'*5000);raise SystemExit(3)")
+        command = self.python_command("print('HEADER');print('x'*20000);print('FAILURE');print('t'*5000);raise SystemExit(3)")
         run = call("run", json.dumps({"command": command}), "run_command")
         agent = self.agent(completion(None, [run]), completion("Verification failed"))
         self.assertTrue(agent.run("verify"))
@@ -322,16 +323,16 @@ class TurnLifecycleTests(StorageCase):
         self.assertIn("captured_bytes", archived)
 
     def test_live_required_job_blocks_but_explicit_service_does_not(self):
-        task = self.manager.run(python_command("import time;time.sleep(10)"), yield_time_ms=0)
+        task = self.manager.run(self.python_command("import time;time.sleep(10)"), yield_time_ms=0)
         agent = self.agent(completion("done"), max_rounds=1)
         self.assertFalse(agent.run("verify"))
         self.assertEqual(self.session.data["status"], "limit")
         self.manager.cancel(task["job_id"])
-        self.manager.run(python_command("import time;time.sleep(10)"), yield_time_ms=0, purpose="service")
+        self.manager.run(self.python_command("import time;time.sleep(10)"), yield_time_ms=0, purpose="service")
         self.assertTrue(self.agent(completion("Server running during this session")).run("start server"))
 
     def test_wait_threshold_auto_resumes_and_treats_continue_as_control_input(self):
-        command = python_command("from pathlib import Path;import time;"
+        command = self.python_command("from pathlib import Path;import time;"
                                  "\nwhile not Path('finish').exists(): time.sleep(.01)\nraise SystemExit(3)")
         launch = call('launch', json.dumps({'command': command, 'yield_time_ms': 0}), 'run_command')
         agent = self.agent(completion(None, [launch]), completion('premature'), completion('original failure'))
@@ -358,11 +359,11 @@ class TurnLifecycleTests(StorageCase):
         self.assertEqual(result['exit_code'], 3)
 
     def test_short_commands_after_wait_threshold_return_direct_results(self):
-        command = python_command("from pathlib import Path; import time\n"
+        command = self.python_command("from pathlib import Path; import time\n"
                                  "while not Path('finish').exists(): time.sleep(.01)")
         self.ui.result.side_effect = lambda result, **kwargs: (self.root / 'finish').touch()
         launch = call('launch', json.dumps({'command': command, 'yield_time_ms': 1000}), 'run_command')
-        short = call('short', json.dumps({'command': python_command("print('done')")}), 'run_command')
+        short = call('short', json.dumps({'command': self.python_command("print('done')")}), 'run_command')
         agent = self.agent(completion(None, [launch]), completion(None, [short]), completion('verified'))
         with patch('miniagent.core.INTERACTIVE_WAIT_MS', 10):
             self.assertTrue(agent.run('verify', interactive=True))
@@ -376,7 +377,7 @@ class TurnLifecycleTests(StorageCase):
         self.assertEqual(validate_and_repair(self.session.messages), self.session.messages)
 
     def test_paused_jobs_survive_a_separate_prompt_and_resume_together(self):
-        command = python_command("from pathlib import Path;import time;"
+        command = self.python_command("from pathlib import Path;import time;"
                                  "\nwhile not Path('finish').exists(): time.sleep(.01)\nraise SystemExit(3)")
         arguments = json.dumps({'command': command, 'yield_time_ms': 0})
         launches = [call(name, arguments, 'run_command') for name in ('first', 'second')]
@@ -402,7 +403,7 @@ class TurnLifecycleTests(StorageCase):
         self.session = Session(self.root, 'custom', 'fake')
         self.session.redact.add('session-secret')
         self.addCleanup(self.session.close)
-        command = python_command("print('one execution')")
+        command = self.python_command("print('one execution')")
         launch = call('launch', json.dumps({'command': command, 'yield_time_ms': 0}), 'run_command')
         failure = APIError('bad session-secret', status=502, request_id='req-1')
         agent = self.agent(completion(None, [launch]), completion('premature'), failure)
@@ -437,7 +438,7 @@ class TurnLifecycleTests(StorageCase):
         self.assertTrue(result['uncertain'])
 
     def test_followup_wakes_wait_without_stopping_the_process(self):
-        started = self.manager.run(python_command('import time; time.sleep(10)'), background=True)
+        started = self.manager.run(self.python_command('import time; time.sleep(10)'), background=True)
         job_id = started['job_id']
         pending = threading.Event()
         ready = threading.Event()
@@ -474,7 +475,7 @@ class TurnLifecycleTests(StorageCase):
         self.ui.notice.assert_any_call('追加输入已加入本轮，已停止等待，未取消后台任务。')
 
     def test_noninteractive_waits_for_job_and_observes_timeout(self):
-        command = python_command('import time; time.sleep(10)')
+        command = self.python_command('import time; time.sleep(10)')
         launch = call('launch', json.dumps({'command': command, 'timeout': .15, 'yield_time_ms': 0}), 'run_command')
         agent = self.agent(completion(None, [launch]), completion('premature'), completion('timed out'))
         self.assertTrue(agent.run('verify', interactive=False))
@@ -482,18 +483,25 @@ class TurnLifecycleTests(StorageCase):
         self.assertEqual(result['status'], 'timed_out')
 
     def test_default_command_waits_without_model_or_runtime_poll(self):
-        command = python_command("import time; time.sleep(.15); print('finished')")
-        launch = call('launch', json.dumps({'command': command, 'timeout': 5}), 'run_command')
+        command = self.python_command("import time; time.sleep(.15); print('finished')")
+        launch = call('launch', json.dumps({'command': command, 'timeout': STARTUP_TIMEOUT}), 'run_command')
         agent = self.agent(completion(None, [launch]), completion('verified'))
         with patch('miniagent.core.INTERACTIVE_WAIT_MS', 10):
             self.assertTrue(agent.run('verify', interactive=True))
         self.assertEqual(len(agent.client.requests), 2)
         results = [m for m in self.session.messages if m['role'] == 'tool']
         self.assertEqual([m['tool_call_id'] for m in results], ['launch'])
-        self.assertTrue(json.loads(results[0]['content'])['complete'])
+        result = json.loads(results[0]['content'])
+        self.assertTrue(result['complete'])
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['exit_code'], 0)
+        self.assertEqual(result['output'].strip(), 'finished')
+        observed, body = parse_observation(agent.client.requests[-1]['messages'][-1]['content'])
+        self.assertTrue(observed['ok'])
+        self.assertEqual((body or '').strip(), 'finished')
 
     def test_default_wait_can_outlast_the_interactive_budget(self):
-        started = self.manager.run(python_command('import time; time.sleep(.2); print("finished")'),
+        started = self.manager.run(self.python_command('import time; time.sleep(.2); print("finished")'),
                                    background=True)
         poll = call('poll', json.dumps({'job_id': started['job_id']}),
                     'poll_command')
@@ -505,7 +513,7 @@ class TurnLifecycleTests(StorageCase):
         self.assertIn('finished', body or '')
 
     def test_launch_only_can_finish_while_job_is_live(self):
-        command = python_command('import time; time.sleep(10)')
+        command = self.python_command('import time; time.sleep(10)')
         run = call('launch', json.dumps({'command': command, 'purpose': 'launch'}), 'run_command')
         agent = self.agent(completion(None, [run]), completion('started'))
         self.assertTrue(agent.run('start only', interactive=True))

@@ -17,6 +17,7 @@ from miniagent.sessions import Session, read_checkpoint, validate_and_repair
 from miniagent.tools import ToolRegistry
 from miniagent.ui import Terminal
 from tests.storage_case import StorageCase
+from tests.process_fixtures import python_commands
 from tests.test_core import ScriptedClient, call, completion
 
 
@@ -166,13 +167,17 @@ class GoalTests(StorageCase):
 
     def test_check_requires_real_success_and_invalidation_after_a_write(self):
         self.ui.approval = "trust"
+        python_command = python_commands(self)
+        check = python_command("print('verified')")
+
         def run(cid):
-            return tools(call(cid, '{"command":"echo verified"}', "run_command"))
+            return tools(call(cid, json.dumps({"command": check}), "run_command"))
         edit = tools(call("write", '{"path":"file","content":"x"}', "write_file"))
         agent = self.agent(tools(report(cid="early")), run("a"), edit, tools(report(cid="stale")),
                            run("b"), tools(report()), completion())
-        self.assertTrue(self.pursue(agent, check="echo verified"))
-        self.assertIn("echo verified", str(agent.client.requests[0]["messages"]))
+        self.assertTrue(self.pursue(agent, check=check))
+        self.assertTrue(any(json.dumps(check, ensure_ascii=False) in (m.get("content") or "")
+                            for m in agent.client.requests[0]["messages"]))
         outcomes = {m["tool_call_id"]: json.loads(m["content"])["ok"]
                     for m in self.session.messages if m["role"] == "tool"}
         self.assertEqual(outcomes, dict(early=False, a=True, write=True, stale=False, b=True, audit=True))

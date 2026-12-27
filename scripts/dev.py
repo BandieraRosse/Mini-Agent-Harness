@@ -9,10 +9,70 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALL_INPUTS = ("pyproject.toml", "Makefile", "scripts/dev.py",
                   "scripts/install_terminal.py", "scripts/build_release.py")
 TESTS = ("unittest", "discover", "-s", "tests", "-q")
+FAST_MODULES = ("dev", "config", "core", "goals", "cli", "read_snapshots", "tool_protocol",
+                "patch_recovery", "responses_custom_tools", "activity_display", "presentation")
+# Small, explicit groups for common edits. Unmapped changes use full discovery.
+RELATED = {
+    "scripts/dev.py": ("dev",),
+    "Makefile": ("dev",),
+    "miniagent/core.py": ("core", "goals", "turn_lifecycle"),
+    "miniagent/goals.py": ("goals", "cli", "turn_lifecycle"),
+    "miniagent/goal_commands.py": ("goals", "cli", "cli_interaction", "input"),
+    "miniagent/events.py": ("cli", "goals"),
+    "miniagent/cli.py": ("cli", "cli_interaction", "session_manager", "images"),
+    "miniagent/processes.py": ("processes", "turn_lifecycle", "ui", "terminal_live"),
+    "miniagent/budget.py": ("compaction", "read_snapshots", "core", "usage", "goals"),
+    "miniagent/compaction.py": ("compaction", "goals"),
+    "miniagent/sessions.py": ("sessions", "session_manager", "goals", "collaboration"),
+    "miniagent/session_journal.py": ("sessions", "session_manager", "goals"),
+    "miniagent/tools/files.py": ("tools", "patch_recovery", "read_snapshots", "writer_locks"),
+    "miniagent/tools/search.py": ("tools", "rg_search", "regex_search"),
+    "miniagent/tools/registry.py": ("tools", "core", "goals", "tool_protocol"),
+    "miniagent/api.py": ("api", "protocol_modes", "responses_custom_tools"),
+    "miniagent/transport.py": ("api", "performance"),
+    "miniagent/ui.py": ("ui", "terminal_live", "activity_display"),
+    "miniagent/terminal_app.py": ("terminal_live", "composer", "input"),
+    "miniagent/skills.py": ("skills", "skill_admin", "knowledge"),
+}
+
+
+def module_tests(modules):
+    return ("unittest", "-q", *(f"tests.test_{name}" for name in modules))
+
+
+def select_tests(paths):
+    modules = set()
+    for path in sorted(paths):
+        if path in RELATED:
+            modules.update(RELATED[path])
+        elif path.startswith("tests/test_") and path.endswith(".py"):
+            name = path[len("tests/test_"):-3]
+            if not name.isidentifier() or not (ROOT / path).is_file():
+                return TESTS
+            modules.add(name)
+        elif path not in {"README.md", "CHANGELOG.md", "AGENTS.md"} and not (
+                path.startswith("docs/") and path.endswith(".md")):
+            return TESTS
+    return module_tests(sorted(modules) or FAST_MODULES)
+
+
+def changed_tests():
+    paths = set()
+    try:
+        for args in (("diff", "--no-renames", "--name-only", "-z", "HEAD", "--"),
+                     ("ls-files", "-z", "--others", "--exclude-standard")):
+            output = subprocess.check_output(["git", *args], cwd=ROOT)
+            paths.update(os.fsdecode(path) for path in output.split(b"\0") if path)
+    except (OSError, subprocess.CalledProcessError):
+        return TESTS
+    return select_tests(paths)
+
+
 COMPLEXITY = ("scripts/check_complexity.py",)
 TASKS = {
     "complexity": [COMPLEXITY],
     "test": [("-m", *TESTS)],
+    "test-fast": [("-m", *module_tests(FAST_MODULES))],
     "test-browser": [("-m", "unittest", "tests.browser_checks", "-q")],
     "check": [COMPLEXITY, ("-m", "ruff", "check", "miniagent", "scripts", "tests", "agent.py"),
               ("-m", *TESTS)],
@@ -41,7 +101,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--venv", default=os.environ.get("VENV") or ".venv",
                         help="virtual environment directory relative to the checkout (default: .venv)")
-    parser.add_argument("task", choices=["run", "install", "dev", *TASKS])
+    parser.add_argument("task", choices=["run", "install", "dev", "test-changed", *TASKS])
     parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments passed to miniagent for run")
     options = parser.parse_args(argv)
     task = options.task
@@ -58,6 +118,10 @@ def main(argv=None):
             execute(python, "-m", "miniagent", *options.args)
         elif task == "dev":
             execute(python, "-m", "pip", "install", "-e", ".[dev]")
+        elif task == "test-changed":
+            suite = changed_tests()
+            print("test-changed", "full suite" if suite == TESTS else " ".join(suite[2:]), flush=True)
+            execute(python, "-m", *suite)
         else:
             for command in TASKS.get(task, ()):
                 execute(python, *command)

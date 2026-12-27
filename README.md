@@ -139,7 +139,9 @@ curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install
 - [验收记录](docs/validation.md)：自动测试与真实 API 验证。
 
 ```bash
-python -m unittest discover -s tests -q
+python scripts/dev.py test-changed  # 按未提交改动选择测试
+python scripts/dev.py test-fast     # 核心循环、Goal 等快速回归
+python scripts/dev.py check         # 复杂度、Ruff 和完整默认回归
 ```
 
 源码集中于 `miniagent/`；`agent.py` 保留兼容入口。会话按工作目录隔离，集中保存在用户状态目录下的 `workspaces/<目录名-摘要>/sessions/`，由 JSON 检查点和 JSONL 增量组成。

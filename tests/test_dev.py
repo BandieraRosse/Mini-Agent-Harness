@@ -92,6 +92,35 @@ class DevTasks(unittest.TestCase):
         self.assertEqual(dev.main([*self.args, "test-browser"]), 0)
         self.assertEqual(self.commands(), [[str(self.python), "-m", "unittest", "tests.browser_checks", "-q"]])
 
+    def test_fast_and_changed_keep_goal_tests_and_skip_browser(self):
+        self.existing_env()
+        self.assertEqual(dev.main([*self.args, "test-fast"]), 0)
+        with patch.object(subprocess, "check_output", return_value=b""), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dev.main([*self.args, "test-changed"]), 0)
+        fast, unchanged = self.commands()
+        self.assertEqual(fast, unchanged)
+        self.assertIn("tests.test_goals", fast)
+        self.assertNotIn("tests.browser_checks", fast)
+        for name in set(dev.FAST_MODULES).union(*dev.RELATED.values()):
+            self.assertTrue((dev.ROOT / "tests" / f"test_{name}.py").is_file(), name)
+
+    def test_changed_combines_tracked_and_new_tests_without_duplicates(self):
+        self.existing_env()
+        paths = [b"miniagent/events.py\0tests/test_goals.py\0docs/a b.md\0", b"tests/test_api.py\0"]
+        with patch.object(subprocess, "check_output", side_effect=paths) as git, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dev.main([*self.args, "test-changed"]), 0)
+        self.assertIn("HEAD", git.call_args_list[0].args[0])
+        self.assertIn("--others", git.call_args_list[1].args[0])
+        self.assertEqual(self.commands(), [[str(self.python), "-m", "unittest", "-q",
+                                            "tests.test_api", "tests.test_cli", "tests.test_goals"]])
+
+    def test_changed_falls_back_for_unknown_deleted_or_unavailable_paths(self):
+        for name in ("tests/storage_case.py", "tests/test_deleted.py", "miniagent/new.py",
+                     "miniagent/prompts/instructions.md", "pyproject.toml"):
+            self.assertEqual(dev.select_tests(["tests/test_core.py", name]), dev.TESTS)
+        with patch.object(subprocess, "check_output", side_effect=FileNotFoundError):
+            self.assertEqual(dev.changed_tests(), dev.TESTS)
+
     def test_missing_env_and_invalid_args_do_not_install(self):
         for args in (["check"], ["install", "--ask"], ["release"]):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

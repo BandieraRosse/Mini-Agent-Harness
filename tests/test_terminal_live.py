@@ -821,7 +821,8 @@ class LiveTerminalTests(unittest.TestCase):
 
     def test_cancel_task_preserves_another_turn_process(self):
         from miniagent.processes import ProcessManager
-        from tests.test_processes import python_command
+        from tests.process_fixtures import python_commands
+        python_command = python_commands(self)
         with self.terminal() as env, tempfile.TemporaryDirectory() as temp, ProcessManager(
                 Path(temp), lambda *args: True, env.ui.redact) as manager:
             command = python_command('import time; time.sleep(10)')
@@ -1095,7 +1096,8 @@ class LiveTerminalTests(unittest.TestCase):
 
     def test_foreground_command_rolls_output_before_returning(self):
         from miniagent.processes import ProcessManager
-        from tests.test_processes import STARTUP_TIMEOUT, python_command
+        from tests.process_fixtures import STARTUP_TIMEOUT, python_commands
+        python_command = python_commands(self)
 
         with self.terminal(timeout=STARTUP_TIMEOUT + 6) as env, tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -1134,7 +1136,8 @@ class LiveTerminalTests(unittest.TestCase):
         from miniagent.tools import ToolRegistry
         from miniagent.ui import TurnPaused
         from tests.test_core import ScriptedClient, call, completion
-        from tests.test_processes import STARTUP_TIMEOUT, python_command
+        from tests.process_fixtures import STARTUP_TIMEOUT, python_commands
+        python_command = python_commands(self)
 
         with self.terminal(timeout=STARTUP_TIMEOUT + 10) as env, tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -1187,7 +1190,8 @@ class LiveTerminalTests(unittest.TestCase):
 
     def test_ctrl_c_cancels_worker_and_returns_to_next_input(self):
         from miniagent.processes import ProcessManager
-        from tests.test_processes import python_command
+        from tests.process_fixtures import python_commands
+        python_command = python_commands(self)
         with self.terminal() as env, tempfile.TemporaryDirectory() as temp, ProcessManager(
                 Path(temp), lambda *args: True, env.ui.redact) as manager:
             job = manager.run(python_command('import time; time.sleep(10)'), background=True)

@@ -107,6 +107,49 @@ class CLITests(StorageCase):
                                           goal_progress=progress))
         self.assertNotIn("discarded", str(second))
 
+    def test_json_goal_rechecks_failed_command_after_resume(self):
+        from tests.process_fixtures import python_commands
+        from tests.test_core import call
+        from tests.test_goals import metered, report, tools
+
+        python_command = python_commands(self)
+        command = python_command("from pathlib import Path; open('runs','a').write('x'); "
+                                 "raise SystemExit(0 if Path('ready').is_file() else 7)")
+        flags = ["--json", "--trust", "--goal"]
+
+        def launch(cid):
+            args = json.dumps(dict(command=command, background=True))
+            return tools(call(cid, args, "run_command"))
+
+        def run(options, replies, exit_code):
+            code, rows, _ = self.invoke([*flags, "--max-rounds", str(len(replies)), *options],
+                                        [metered(reply) for reply in replies], events=True)
+            self.assertEqual(sum(r.get("name") == "run_command" for r in rows), 1)
+            results = {r["call_id"]: r for r in rows if r["type"] == "tool.result"}
+            self.assertEqual([r["exit_code"] for r in results.values() if r["complete"]], [exit_code])
+            self.assertNotIn("premature", str(rows))
+            self.assertNotIn(command, str(rows))
+            return code, rows, results
+
+        code, first, results = run(["--goal-check", command, "verify"],
+                                   [launch("bad"), completion("premature"), tools(report(cid="wrong"))], 7)
+        self.assertEqual((code, first[-1]["status"]), (1, "paused"))
+        self.assertFalse(results["wrong"]["ok"])
+        self.assertFalse(first[-1]["goal_progress"]["check_passed"])
+        self.assertEqual((self.workspace / "runs").read_bytes(), b"x")
+
+        (self.workspace / "ready").touch()
+        code, second, results = run(["--resume", first[0]["session_id"]],
+                                    [tools(report(cid="stale")), launch("good"), completion("premature"),
+                                     tools(report(cid="audit")), completion("verified")], 0)
+        self.assertNotIn("bad", results)
+        self.assertEqual((self.workspace / "runs").read_bytes(), b"xx")
+        self.assertFalse(results["stale"]["ok"])
+        self.assertTrue(results["audit"]["ok"])
+        self.assertEqual((code, second[-1]["status"], second[-1]["text"]), (0, "complete", "verified"))
+        self.assertTrue(second[-1]["goal_progress"]["check_passed"])
+        self.assertEqual(second[-1]["goal_progress"]["used_tokens"], 8 * 14)
+
     def test_json_reports_goal_totals_across_restarts_without_exporting_the_contract(self):
         from tests.test_goals import metered, report, tools
         code, first, _ = self.invoke(["--json", "--goal", "--goal-tokens", "14", "--goal-check",

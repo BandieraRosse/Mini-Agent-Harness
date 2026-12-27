@@ -16,7 +16,7 @@ from miniagent.sessions import Session, validate_and_repair
 from miniagent.tools import ToolRegistry
 from tests.storage_case import StorageCase
 from tests.test_core import ScriptedClient, call, completion
-from tests.test_processes import python_command
+from tests.process_fixtures import python_commands
 
 
 class CollaborationTests(StorageCase):
@@ -180,6 +180,7 @@ s.close()
     def test_message_wakes_wait_without_cancelling(self):
         manager = self.tools.process_manager = ProcessManager(self.root, lambda *args: True, str)
         self.addCleanup(manager.close)
+        python_command = python_commands(self)
         started = manager.run(python_command("import time; time.sleep(10)"), background=True)
         args = json.dumps({"job_id": started["job_id"]})
         agent = self.agent([completion(None, [call("poll", args, "poll_command")]),

@@ -51,7 +51,7 @@ def validate(parser, args):
 def _read_check(text):
     match = re.match(r"""--check\s+(["'])(.*?)\1(?=\s|$)""", text)
     if not match:
-        raise ValueError('验收命令需用引号包裹，例如 /goal --check "python -m unittest" 修复问题')
+        raise ValueError('验收命令需用引号包裹，例如 /goal --check "python -m unittest discover -s tests -q" 修复问题')
     return goals.check_command(match[2]), text[match.end():].lstrip()
 
 

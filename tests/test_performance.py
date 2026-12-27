@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import http.server
+import socket
 import socketserver
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -322,7 +322,8 @@ class HotPathAndKeepAliveTests(unittest.TestCase):
 
     def test_http_keepalive_reuse_handoff_and_stale_recovery(self):
         peers = []
-        close_after_first = {"flag": False}
+        close_next = threading.Event()
+        closed = threading.Event()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -331,6 +332,9 @@ class HotPathAndKeepAliveTests(unittest.TestCase):
                 return
 
             def do_GET(self):
+                # Decide before sending the response. The client may have already
+                # started its next request by the time wfile.write returns.
+                close = close_next.is_set()
                 peers.append(self.client_address)
                 body = b'{"data":[{"id":"m1"}]}'
                 self.send_response(200)
@@ -339,9 +343,11 @@ class HotPathAndKeepAliveTests(unittest.TestCase):
                 self.send_header("Connection", "keep-alive")
                 self.end_headers()
                 self.wfile.write(body)
-                if close_after_first["flag"]:
-                    close_after_first["flag"] = False
+                if close:
+                    close_next.clear()
                     self.close_connection = True
+                    self.connection.shutdown(socket.SHUT_WR)
+                    closed.set()
 
             def do_POST(self):
                 peers.append(self.client_address)
@@ -362,7 +368,7 @@ class HotPathAndKeepAliveTests(unittest.TestCase):
 
         server = _KeepAliveServer(("127.0.0.1", 0), Handler)
         port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:
             cfg1 = Config(provider="openai", base_url=f"http://127.0.0.1:{port}/v1", model="m1",
@@ -389,9 +395,10 @@ class HotPathAndKeepAliveTests(unittest.TestCase):
                 self.assertEqual(peers[0], peers[3])
 
                 # Stale server-side close is transparently recovered on next request.
-                close_after_first["flag"] = True
+                close_next.set()
                 self.assertEqual(c2.list_models(), ["m1"])
-                time.sleep(0.05)  # allow server FIN to arrive
+                self.assertTrue(closed.wait(3), "server did not close the stale connection")
+                self.assertEqual(peers[3], peers[4])
                 self.assertEqual(c2.list_models(), ["m1"])
                 self.assertNotEqual(peers[4], peers[5])
             finally:

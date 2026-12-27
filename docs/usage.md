@@ -228,7 +228,7 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 
 ```bash
 miniagent --json --read-only --no-save -p "检查配置加载顺序并列出覆盖关系"
-miniagent --json --ask --goal --goal-check "python -m unittest" -p "修复解析失败的用例并验证"
+miniagent --json --ask --goal --goal-check "python -m unittest discover -s tests -q" -p "修复解析失败的用例并验证"
 ```
 
 | `type` | 如何读取 |
