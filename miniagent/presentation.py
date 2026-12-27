@@ -1,9 +1,4 @@
-"""Pure tool transcript rendering; callers redact and sanitize every value first.
-
-Compact output follows Codex's activity cells: an action, status, and a short
-output preview. Expanded output displays meaningful inputs and returned content.
-The tuples work with prompt_toolkit, but this module needs only the stdlib.
-"""
+"""Compact and expanded tool transcripts; callers redact and sanitize every value first."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -55,7 +50,7 @@ class ToolRecord:
             self.poll_source = original.args if original else None
 
     def is_wait_only(self):
-        return (self.name == "poll_command" and self.args.get("wait") in (None, "completion")
+        return (self.name == "poll_command" and 'find' not in self.args and self.args.get("wait") in (None, "completion")
                 and self.args.get("offset") is None and self.args.get("output_mode") is None
                 and self.args.get("wait_ms") != 0 and self.args.get("wait_for_completion") is not False)
 
@@ -256,6 +251,8 @@ def _action_heading(record, width, path):
         return _edit_heading(record, name, args, result)
     if name == "run_command":
         command = _short(args.get("command", ""), max(12, width - 24))
+        if isinstance(args.get('then'), list):
+            return f"Run ×{1 + len(args['then'])}", '', ' ' + command
         return "Run [root]" if args.get("sudo") else "Run", "", " " + command if command else ""
     if name == "poll_command":
         return _poll_heading(record, width)
@@ -270,6 +267,8 @@ def _poll_heading(record, width):
     args = record.args
     if (record.call_id or "").startswith("runtime_"):
         label = "自动收集任务结果"
+    elif args.get('find'):
+        label = '查找日志 ' + _short(args['find'], 24)
     elif record.is_wait_only():
         label = "检查已有任务" if (record.result or {}).get("complete") else "等待已有任务"
     else:
@@ -364,11 +363,22 @@ def _search_details(name, args, result):
         yield from _block("搜索词" if name == "search_text" else "匹配模式", "\n".join(map(str, terms)))
 
 
-def _details(record, result):
+def _command_details(record, result):
     name, args = record.name, record.args
     command = (record.poll_source or args).get("command")
     if name in {"run_command", "poll_command"} and isinstance(command, str) and command:
         yield from _block("命令", command)
+        if isinstance(args.get('then'), list):
+            for index, step in enumerate(args['then'], 2):
+                yield from _block(f'步骤 {index}', str(step))
+            for index, step in enumerate(result.get('steps', []), 1):
+                yield from _block(f'步骤 {index} 结果', str(step.get('error_code') or step.get('status'))
+                                  + f" · exit {step.get('exit_code')}")
+
+
+def _details(record, result):
+    name, args = record.name, record.args
+    yield from _command_details(record, result)
     if name in {"search_text", "find_files"}:
         yield from _search_details(name, args, result)
     if name in {"read_file", "search_text", "find_files", "list_directory", "list_symbols"}:

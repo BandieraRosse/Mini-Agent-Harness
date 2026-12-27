@@ -11,6 +11,7 @@ from .budget import ALL_EDIT_TOOLS, LEGACY_EDIT_TOOLS, estimate_tokens, history_
 from .rag import CORPUS_TOOLS
 from .sessions import read_checkpoint
 from .tool_errors import NEXT_ACTIONS
+from .tool_metrics import ToolMetrics, metrics_report
 from .tools.registry import SCHEMAS
 
 _NAMES = {s['function']['name'] for s in SCHEMAS} | LEGACY_EDIT_TOOLS | CORPUS_TOOLS
@@ -51,6 +52,25 @@ def _requests(message, calls, rows):
     return model_calls
 
 
+def _legacy_page_reason(name, args, result):
+    # Only infer requested pages where the archived offsets prove the limit was reached.
+    if not result.get('truncated') or result.get('cut_reason') or result.get('next_column'):
+        return
+    if name not in ('read_file', 'search_text', 'find_files', 'list_directory'):
+        return
+    if result.get('scan_truncated'):
+        result['cut_reason'] = 'scan'
+        return
+    start = args.get('offset', 1 if name == 'read_file' else 0)
+    limit = args.get('limit')
+    if type(start) is int and type(limit) is int and limit > 0 and result.get('next_offset') == start + limit:
+        result['cut_reason'] = 'requested_lines' if name == 'read_file' else 'requested_limit'
+
+
+def _passive_cut(result):
+    return result.get('truncated') is True and result.get('cut_reason') not in ('requested_lines', 'requested_limit')
+
+
 def _compare(call, key, result, recent, row):
     args = call['params']
     signature = json.dumps(args, sort_keys=True)
@@ -58,7 +78,7 @@ def _compare(call, key, result, recent, row):
     recent['args'].add(signature)
     if call.get('repeat'):
         row['repeat'] += 1
-        row['repeat_cut'] += result.get('truncated') is True
+        row['repeat_cut'] += _passive_cut(result)
     if call['name'] != 'read_file' or args.get('column') or result.get('next_column'):
         return
     start = args.get('offset', 1)
@@ -72,16 +92,18 @@ def _compare(call, key, result, recent, row):
     recent[key] = start, stop
 
 
-def _observe(message, call, rows, recent):
+def _observe(message, call, rows, recent, metrics):
     name = call['name']
     row = rows[name if name in _NAMES else '其他工具']
     result = _object(message['content'])
+    _legacy_page_reason(name, call['params'], result)
+    metrics.observe(message, call, result)
     if call['outcome'] == 'failed':
         code = result.get('error_code')
-        rows['errors'][code if code in NEXT_ACTIONS else '未知'] += 1
+        rows['errors'][code if isinstance(code, str) and code in NEXT_ACTIONS else '未知'] += 1
     if type(result.get('truncated')) is bool:
         row['cut_known'] += 1
-        row['cut'] += result['truncated']
+        row['cut'] += _passive_cut(result)
     if type(message.get('tool_ms')) is int:
         row['timed'] += 1
         row['ms'] += message['tool_ms']
@@ -174,11 +196,13 @@ def summarize(data):
     recent = {name: {'args': set()} for name in ('read_file', 'search_text')}
     in_turn = False
     cmd_streak = 0
+    metrics = ToolMetrics(rows, data)
     for index, m in enumerate(messages):
+        metrics.advance(index, m)
         if str(index) in turns:
             in_turn = True
         if m['role'] == 'tool':
-            _observe(m, calls[m['tool_call_id']], rows, recent)
+            _observe(m, calls[m['tool_call_id']], rows, recent, metrics)
         else:
             if m["role"] == "assistant":
                 if "native_search" in m or "search_notes" in m:
@@ -237,6 +261,7 @@ def report(rows):
     t = rows['total']
     yield f"会话 {t['sessions']} · 跳过 {t['skipped']} · 调用 {t['calls']}（自动轮询 {t['auto']}）"
     yield from _native_report(rows.get("native"))
+    yield from metrics_report(rows)
     for name, row in sorted(rows.items(), key=lambda pair: -_count(pair[1])):
         if name == "native" or not _count(row):
             continue
@@ -244,7 +269,7 @@ def report(rows):
         success = _rate(row['ok'], row['ok'] + row['failed'])
         line = f"{name} · {_count(row)} 次 · 成功 {success} · 未知 {row['unknown']}"
         if name in _NAMES or name == '其他工具':
-            line += f" · 平均 {elapsed} · 结果 ≈{row['result']:,} · 截断 {_rate(row['cut'], row['cut_known'])}"
+            line += f" · 平均 {elapsed} · 结果 ≈{row['result']:,} · 截断（含原因未知）{_rate(row['cut'], row['cut_known'])}"
         yield line
         if name in ('read_file', 'search_text'):
             yield (f"  同参 {row['same_args']} · 相同结果 {_rate(row['repeat'], row['ok'])}"

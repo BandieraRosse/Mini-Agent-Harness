@@ -8,6 +8,7 @@ import threading
 from datetime import datetime, timezone
 from time import monotonic
 
+from . import __version__
 from .locks import acquire_lock
 from .storage import checked, workspace_root
 
@@ -62,7 +63,7 @@ def log_event(session, event, **fields):
                     if old.exists():
                         old.replace(checked(path.with_suffix(f".jsonl.{index+1}")))
             record = dict(time=datetime.now(timezone.utc).isoformat(), event=event, session=session.data["id"] if session.messages else None,
-                          pid=os.getpid(), viewer=session.viewer, **fields)
+                          pid=os.getpid(), viewer=session.viewer, agent_version=__version__, **fields)
             fd = os.open(path, os.O_APPEND | os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record) + "\n")

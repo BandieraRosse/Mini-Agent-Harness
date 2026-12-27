@@ -46,14 +46,15 @@ def _command_observation(result):
     running = not result["complete"]
     has_more = result.get("has_more")
     truncated = result.get("truncated")
-    keys = ["ok", "complete", "exit_code", "output", "output_tail", "error_code"]
+    keys = ["ok", "complete", "exit_code", "output", "output_tail", "error_code", "steps",
+            "remaining_steps", "found", "match_offset", "next_match_offset", "shell_hint"]
     if result.get("error_code") not in (None, "COMMAND_FAILED"):
         keys.extend(("error", "next_action", "uncertain", "interrupted", "denied", "declined"))
     if result.get("status") in ("timed_out", "cancelled"):
         keys.append("status")
     if result.get("status") == "timed_out":
         keys.append("timeout")
-    if running or has_more or truncated or result.get("skipped_range"):
+    if any((running, has_more, truncated, result.get('skipped_range'), 'found' in result)):
         keys.append("job_id")
     if running and result.get("purpose") in {"service", "launch"}:
         keys.append("purpose")
@@ -302,7 +303,7 @@ def request_size(messages, schemas, config, *, chars=False):
 
 def _edit_diagnostics(result, value, limit):
     for key in ("path", "edit_index", "near_line", "candidate_lines", "hunk", "offending_line",
-                "expected", "actual", "diagnostics_truncated"):
+                "expected", "actual", "diagnostics_truncated", "failed_indices", "conflicting_indices", "reuse"):
         if key in value:
             result[key] = value[key]
     for field in ("failed_edits", "failed_hunks"):
@@ -323,7 +324,8 @@ def preview_result(message, limit):
     content = message["content"]
     value, body = parse_observation(content)
     keep = ("ok", "error_code", "error", "retryable", "next_action", "guidance", "recent_editors",
-            "exit_code", "status", "complete", "job_id", "purpose",
+            "exit_code", "status", "complete", "job_id", "purpose", "steps", "remaining_steps",
+            "found", "match_offset", "next_match_offset", "shell_hint", "cut_reason", "reason",
             "elapsed", "timeout", "remaining",
             "partial_write", "applied_files", "uncertain", "interrupted", "denied", "declined", "next_offset",
             "has_more", "output_mode", "omitted_range", "skipped_range", "output_tail_end_offset",
@@ -333,6 +335,9 @@ def preview_result(message, limit):
     result.update(result_ref=message["tool_call_id"], context_truncated=True)
     if "recovery" in result:
         _edit_diagnostics(result, value, limit)
+        if isinstance(result['recovery'], dict) and result['recovery'].get('action') == 'correct_anchors':
+            result['recovery'] = {'action': 'inspect_archived_context', 'requires_reread': True}
+            result['next_action'] = 'Read result_ref for omitted context or reread the file.'
     else:
         source = body if body is not None else content
         result["preview"] = source[:limit // 2] + "\n[... omitted ...]\n" + source[-limit // 2:]
@@ -404,7 +409,7 @@ def tool_statistics(messages):
         if not result:
             continue
         if _known_outcome(result):
-            call["outcome"] = "failed" if result.get("ok") is False else "ok"
+            call['outcome'] = _call_outcome(call['name'], result)
             args = queries.pop(item["tool_call_id"], None)
             if args is not None and result.get("ok") is True:
                 key = _observation_key(call["name"], args, result, content)
@@ -413,6 +418,14 @@ def tool_statistics(messages):
                 call["repeat"] = key in seen
                 seen.add(key)
     return calls
+
+
+def _call_outcome(name, result):
+    # A terminal job failure is not a failure to inspect its log or to cancel it.
+    if result.get('complete') and result.get('job_id'):
+        if name == 'poll_command' or (name == 'cancel_command' and result.get('error_code') == 'COMMAND_CANCELLED'):
+            return 'ok'
+    return 'ok' if result['ok'] else 'failed'
 
 
 def _known_outcome(result):

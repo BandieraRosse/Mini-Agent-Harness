@@ -18,7 +18,7 @@ from ..skills import CatalogWindow
 
 
 from .files import MAX_FILE_BYTES, READ_FILE_DEFAULT_LIMIT, READ_FILE_MAX_LIMIT, FileTools, _bounded_text, _protected
-from .search import SearchTools
+from .search import SEARCH_DEFAULT_LIMIT, SearchTools
 from .shell import ShellTools
 from .web import WebTools
 from ..rag import CORPUS_TOOLS
@@ -43,6 +43,16 @@ _INT_MAX_CLAMPS = {
     ("search_text", "context_lines"): 5,
     ("search_text", "limit"): 200,
 }
+
+
+def _page_reason(name, args, result):
+    if result.get('scan_truncated'):
+        return 'scan'
+    default = SEARCH_DEFAULT_LIMIT if name == 'search_text' else 100
+    count = result['next_offset'] - args.get('offset', 0)
+    if count >= args.get('limit', default):
+        return 'requested_limit' if 'limit' in args else 'default_limit'
+    return 'output_budget' if name == 'search_text' else 'chars'
 
 
 def _normalize_edit_file(result):
@@ -112,7 +122,8 @@ OUTPUT_BUDGET = {"type": "integer", "minimum": 256, "maximum": 65536,
                  "description": "Max bytes (default 2k/16k/24k)"}
 EDIT_ITEM = {"type": "object", "additionalProperties": False, "required": ["old_text", "new_text"],
              "properties": {"old_text": _string("Unique text to replace"),
-                            "new_text": {"type": "string"}}}
+                            "new_text": {"type": "string"},
+                            "line": {"type": "integer", "minimum": 1, "description": "Require match starting on this line"}}}
 
 
 PLAN_STATUSES = ["pending", "in_progress", "completed"]
@@ -187,11 +198,15 @@ SCHEMAS = [
              "content": {"type": "string"}}, ["path", "content"]),
     _schema("edit_file", "Apply non-overlapping unique replacements atomically to a UTF-8 file (supports absolute, ~/ or ..).",
             {"path": {"type": "string"},
-             "edits": {"type": "array", "items": EDIT_ITEM, "minItems": 1,
+             "reuse": _string("One-use preflight token: supply corrections only, in failed_indices order"),
+             "edits": {"type": "array", "items": EDIT_ITEM, "minItems": 1, "maxItems": 64,
                        "description": "Non-overlapping edits on original text"}},
             ["path", "edits"]),
     _schema("run_command", "Run shell command (waits until exit; poll_command with job_id if running).",
             {"command": {"type": "string"}, "cwd": _string("Dir, default '.'"),
+             "then": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 7,
+                      "description": "Further checks in fresh shells; foreground task, stops on failure"},
+             "continue_on_error": {"type": "boolean", "description": "Continue then after nonzero exit; still fails"},
              "sudo": {"type": "boolean", "description": "Root shell after /sudo grant"},
              "timeout": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400, "description": "Seconds (default 600; service/launch 86400)"},
              "purpose": {"type": "string", "enum": ["task", "service", "launch"], "description": "task, service (server), or launch (start-only)"},
@@ -201,6 +216,7 @@ SCHEMAS = [
     _schema("poll_command", "Check or wait on a job. job_id alone waits for exit; offset/output_mode reads immediately.",
             {"job_id": {"type": "string"},
              "offset": {"type": "integer", "minimum": 0, "description": "Byte offset (next_offset)"},
+             "find": {**_string("Find literal in retained logs from offset, immediate"), "minLength": 1, "maxLength": 256},
              "wait": {"type": "string", "enum": ["completion", "output", "immediate"],
                       "description": "completion, output (<=30s), or immediate"},
              "output_mode": OUTPUT_MODE,
@@ -348,6 +364,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, Me
     def bind_session(self, session):
         if self.session is not session:
             self.changes = ChangeTracker()
+            self._pending_edits = None
             self._catalog_window = None
         self.session = session
 
@@ -415,6 +432,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, Me
             self._validate(name, arguments)
             self._check_cancelled()
             result = getattr(self, "_" + name)(**arguments)
+            if name in ('search_text', 'find_files', 'list_directory') and result.get('truncated'):
+                result['cut_reason'] = _page_reason(name, arguments, result)
             return self._redact(result)
         except (ToolError, OSError, ValueError, TypeError) as exc:
             code = exc.code if isinstance(exc, ToolError) else (

@@ -19,8 +19,10 @@ import time
 from typing import Callable
 import uuid
 
+from .command_output import utf8_start, find_retained, page_budget, needs_tail_preview
 from .tool_errors import tool_failure
 from .sudo import SudoGrant
+from .shell_info import failure_hint
 from .windows_job import _WindowsJob
 
 
@@ -41,24 +43,6 @@ def _default_wait(incremental: bool, wait_ms: int | None) -> str:
     if incremental:
         return "completion"
     return "immediate" if wait_ms is None else "output"
-
-
-def _page_budget(output_mode: str, max_output_bytes: int, *, tail_preview: bool, incremental: bool, ok: bool) -> int:
-    if not tail_preview:
-        return max_output_bytes
-    return max_output_bytes // (4 if not ok and (output_mode == "head_tail" or incremental) else 2)
-
-
-def _needs_tail_preview(job: _Job, output_mode: str, offset: int, max_output_bytes: int,
-                        *, incremental: bool, complete: bool, ok: bool) -> bool:
-    remaining = job.total_bytes - offset
-    if output_mode == "head_tail":
-        return remaining > max_output_bytes
-    if output_mode != "page":
-        return False
-    if incremental:
-        return complete and not ok and remaining > max_output_bytes
-    return bool(job.dropped_bytes and offset < len(job.output))
 
 
 def shell_description() -> str:
@@ -460,7 +444,8 @@ class ProcessManager:
         with job.lock:
             size = job.total_bytes
             if offset > size:
-                return self._error("offset exceeds the output; use next_offset from a previous result.", "INVALID_OFFSET", job_id=job.job_id)
+                return self._error("offset exceeds the output; use next_offset.", "INVALID_OFFSET",
+                                   job_id=job.job_id, next_offset=size)
             complete = job.done.is_set()
             status = (job.reason or "completed") if complete else "running"
             code = job.process.returncode if complete else None
@@ -484,13 +469,14 @@ class ProcessManager:
                 segment, start = (job.output, 0) if offset < head_end else (job.tail, tail_start)
                 local = offset - start
                 if local < len(segment) and segment[local] & 0xC0 == 0x80:
-                    return self._error("offset splits a UTF-8 character; use next_offset from a previous result.", "INVALID_OFFSET", job_id=job.job_id)
-                tail_preview = _needs_tail_preview(
+                    return self._error("offset splits a UTF-8 character; use next_offset.", "INVALID_OFFSET",
+                                       job_id=job.job_id, next_offset=start + utf8_start(segment, local))
+                tail_preview = needs_tail_preview(
                     job, output_mode, offset, max_output_bytes,
                     incremental=incremental, complete=complete, ok=ok)
-                page_budget = _page_budget(output_mode, max_output_bytes,
-                                           tail_preview=tail_preview, incremental=incremental, ok=ok)
-                text = bytes(segment[local:local + page_budget]).decode("utf-8", errors="ignore")
+                budget = page_budget(output_mode, max_output_bytes,
+                                     tail_preview=tail_preview, incremental=incremental, ok=ok)
+                text = bytes(segment[local:local + budget]).decode("utf-8", errors="ignore")
             end = offset + len(text.encode("utf-8"))
             elapsed = (job.ended if job.ended is not None else time.monotonic()) - job.started
             result = {"ok": ok,
@@ -526,6 +512,32 @@ class ProcessManager:
                 result.update(self._error(message, error_code))
             elif complete and code != 0:
                 result.update(self._error(f"Command exited with code {code}.", "COMMAND_FAILED"))
+                if hint := failure_hint(self.shell, code, text + result.get('output_tail', '')):
+                    result['shell_hint'] = hint
+            return result
+
+    def find_output(self, job_id, find, offset=0, max_output_bytes=None):
+        """Read a matching page without moving the incremental poll cursor."""
+        if not isinstance(find, str) or not 1 <= len(find) <= 256:
+            return self._error('find requires 1–256 characters.')
+        if error := self._output_error('page', max_output_bytes, None):
+            return error
+        if type(offset) is not int or offset < 0:
+            return self._error('Expected a nonnegative byte offset.', 'INVALID_OFFSET')
+        if job_id not in self._jobs:
+            return self.poll(job_id)
+        job = self._jobs[job_id]
+        needle = find.encode('utf-8')
+        with job.lock:
+            initial = self._result(job, offset, 256, 'page')
+            if initial.get('error_code') == 'INVALID_OFFSET':
+                return initial
+            hit = find_retained(job, needle, offset)
+            start = job.total_bytes if hit is None else hit
+            result = self._observe(job, start, max_output_bytes, 'page')
+            result['found'] = hit is not None
+            if hit is not None:
+                result.update(match_offset=hit, next_match_offset=hit + len(needle))
             return result
 
     def _poll_wait(self, job: _Job, wait: str, wait_ms: int | None, offset: int) -> None:

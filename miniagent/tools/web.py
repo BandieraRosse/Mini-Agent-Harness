@@ -13,7 +13,7 @@ from html.parser import HTMLParser
 from typing import NamedTuple
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
-from ..tool_errors import ToolError
+from ..tool_errors import ToolError, tool_failure
 from ..transport import APIError
 from . import bing, search_quality
 
@@ -365,8 +365,11 @@ def _summary(provider, queries, rows, limit):
         results.append(row)
         if len(results) == limit:
             break
-    return dict(ok=True, untrusted=True, provider=provider, quality=search_quality.quality(rows[:limit]),
-                queries_used=list(dict.fromkeys(queries)), request_count=len(queries),
+    relevance = search_quality.quality(rows[:limit])
+    query_count = len(queries) if provider == 'google' else len(set(queries))
+    return dict(ok=True, untrusted=True, provider=provider, quality=relevance, source_relevance=relevance,
+                summary_available=False, sources_available=bool(results), query_count=query_count,
+                queries_used=list(dict.fromkeys(queries)), request_count=1 if provider == 'google' else len(queries),
                 total_candidates=len(rows), returned_count=len(results), results=results)
 
 
@@ -418,16 +421,24 @@ def _format_google_result(data, query, domains, max_results, category, redact):
             for src in data.get("sources") or ()]
     items = _normalize(rows, domains)
     summary = redact(data.get("summary") or "").strip()[:4000]
-    queries = data.get("queries") or [query]
+    queries = data.get('queries') or []
     if (not data.get("searched") and not items) or (domains and not items):
         return None, bool(domains and data.get("searched")), queries
     ranked = search_quality.rank(query, items, category == "news")
     result = _summary("google", queries, ranked, max_results)
-    if summary:
-        result["summary"] = summary
-        if result["quality"] == "empty":
-            result["quality"] = "good"
+    _google_quality(result, query, summary, category)
     return result, False, queries
+
+
+def _google_quality(result, query, summary, category):
+    # Domain labels and opaque grounding URLs provide no article-level lexical evidence.
+    titled = [r for r in result['results'] if not re.fullmatch(r'[\w.-]+\.[a-zA-Z]{2,}', r['title'])]
+    relevance = search_quality.quality(titled) if titled or not result['results'] else 'unknown'
+    result.update(source_relevance=relevance, quality=relevance)
+    if summary:
+        score = search_quality.summary_score(query, summary, category == 'news')
+        result.update(summary=summary, summary_available=True, summary_relevance=score,
+                      quality='good' if score >= .5 else 'low' if score else 'irrelevant')
 
 
 class WebTools:
@@ -461,11 +472,23 @@ class WebTools:
         query, domains = _site_filter(query, domains)
         return self._search_engine(query, domains, max_results, category)
 
+    def _provider_result(self, provider, search, args):
+        started = time.monotonic()
+        try:
+            result = search(*args)
+        except ToolError as exc:
+            result = tool_failure(exc.code, self.redact(str(exc))[:2000], provider=provider)
+        if result is not None:
+            result['provider_ms'] = round((time.monotonic() - started) * 1000)
+        return result
+
     def _search_engine(self, query, domains, max_results, category):
-        if self.search_mode in ("auto", "native") and self.native_search_client is not None:
-            result = self._google_search(query, domains, max_results, category)
-            if result is not None:
-                return result
+        args = query, domains, max_results, category
+        prior = None
+        if self.search_mode in ('auto', 'native') and self.native_search_client is not None:
+            prior = self._provider_result('google', self._google_search, args)
+            if prior is not None and not prior.get('fallback'):
+                return prior
         if self.search_mode == "auto":
             self.search_notice("MiniAgent 回退到 Bing 搜索")
         if self.search_mode == "native":
@@ -473,8 +496,11 @@ class WebTools:
         if self.search_mode == "exa" and not self.exa_key:
             raise ToolError("请先在 /settings 配置 Exa 密钥。", "WEB_DENIED")
         if self.search_mode in ("auto", "bing") or not self.exa_key:
-            return self._bing_search(query, domains, max_results, category)
-        return self._exa_search(query, domains, max_results, category)
+            result = self._provider_result('bing', self._bing_search, args)
+            if prior:
+                result['prior_search'] = prior
+            return result
+        return self._provider_result('exa', self._exa_search, args)
 
     def _google_search(self, query, domains, max_results, category):
         client = self.native_search_client() if self.native_search_client else None
@@ -486,17 +512,15 @@ class WebTools:
         except APIError as exc:
             if self.search_mode == "native":
                 raise ToolError(f"Google 原生搜索失败：{exc}", "WEB_ERROR") from None
-            return None
-        if not data:
-            return None
-        result, domain_empty, queries = _format_google_result(data, query, domains, max_results, category, self.redact)
+            return dict(provider='google', ok=False, fallback=True, request_count=1)
+        result, domain_empty, queries = _format_google_result(data or {}, query, domains, max_results, category, self.redact)
         if result is not None:
             return result
         if self.search_mode == "native":
             if domain_empty:
                 return _summary("google", queries, [], max_results)
             raise ToolError("Google 原生搜索未返回检索结果。", "WEB_ERROR")
-        return None
+        return dict(provider='google', ok=True, fallback=True, quality='empty', request_count=1, query_count=len(queries))
 
     def _exa_search(self, query, domains, max_results, category):
         payload = dict(query=query, numResults=max_results, contents={"highlights": True})
@@ -512,16 +536,22 @@ class WebTools:
         ranked = search_quality.rank(query, items, category == "news")
         return _summary("exa", [query], ranked, max_results)
 
-    def _bing_request(self, query, domains, rss, prefix):
+    def _bing_request(self, query, domains, rss, prefix, attempts):
         if prefix:
             url = bing.search_url("site:" + domains[0] + " " + query, None, rss)
         else:
             url = bing.search_url(query, domains, rss)
-        self._authorize_web(f"Bing {'RSS' if rss else 'HTML'}: {query}\nGET {url}")
-        redirect, _, text = _request(url, self._check_cancelled)
-        if redirect:
-            raise ToolError("Unexpected Bing redirect.", "WEB_ERROR")
-        return bing.parse(text, rss, domains)
+        while len(attempts) < 3:
+            self._authorize_web(f"Bing {'RSS' if rss else 'HTML'}: {query}\nGET {url}")
+            attempts.append(query)
+            redirect, _, text = _request(url, self._check_cancelled)
+            if not redirect:
+                return bing.parse(text, rss, domains)
+            parts, host, _ = _target(redirect)
+            if parts.scheme != 'https' or host not in {'cn.bing.com', 'www.bing.com', 'bing.com'} or parts.path != '/search':
+                raise ToolError('Unexpected Bing redirect outside HTTPS search endpoints.', 'WEB_ERROR')
+            url = redirect
+        raise ToolError('Unexpected Bing redirect: request budget exhausted.', 'WEB_ERROR')
 
     def _bing_search(self, query, domains, limit, category):
         queries, rows = [], []
@@ -529,15 +559,14 @@ class WebTools:
         prefix = False
         parsed = False
         formats = [True, False]
-        while formats:
+        while formats and len(queries) < 3:
             rss = formats.pop(0)
-            queries.append(current)
             try:
-                batch = self._bing_request(current, domains, rss, prefix)
+                batch = self._bing_request(current, domains, rss, prefix, queries)
             except ToolError as exc:
                 if not _can_fallback(exc):
                     raise
-                if not rss and not parsed:
+                if (not rss or len(queries) >= 3) and not parsed:
                     raise
                 batch = None
             if batch is not None:

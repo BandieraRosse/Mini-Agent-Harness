@@ -78,7 +78,7 @@ def _news_weight(hits, path, title):
             return 0
         if _RELEASE.intersection(hits) and not any(hits[t] for t in _RELEASE.intersection(hits)):
             return 0
-    if not path.strip("/") or re.search("百科|注册|登录|价格|pricing|login|sign up", title):
+    if path is not None and (not path.strip("/") or re.search("百科|注册|登录|价格|pricing|login|sign up", title)):
         return .45
     return 1
 
@@ -94,13 +94,19 @@ def _score(row, terms, news):
         return 0
     score = .95 * sum(hits.values()) / max(1, len(hits))
     if news:
-        score *= _news_weight(hits, parts.path, title)
+        score *= _news_weight(hits, parts.path if url else None, title)
     if score and any(host.endswith("." + domain) for t, domain in _OFFICIAL.items() if t in terms):
         score += .08
     # "Python documentation" alone misses the subject of "Python asyncio documentation".
     if coverage < len(entities) and "or" not in terms:
         score = min(score, .49)
     return round(min(1, score), 3)
+
+
+def summary_score(query, summary, news=False):
+    """Score the text alone without inventing a page URL, title or host signal."""
+    row = dict(title='', snippet=summary, url='')
+    return rank(query, [row], news)[0]['relevance_score']
 
 
 def rank(query, rows, news=False):

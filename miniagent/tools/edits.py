@@ -30,16 +30,19 @@ def newline_of(text: str) -> str:
     return "\r\n" if "\r\n" in text else "\n"
 
 
-def validate_edits(edits: list, max_bytes: int) -> list[tuple[str, str]]:
+def validate_edits(edits: list, max_bytes: int) -> list[tuple[str, str, int | None]]:
     if not isinstance(edits, list) or not edits:
         raise ToolError("edits must be a non-empty array of {old_text, new_text} objects.")
     if len(edits) > MAX_EDITS:
         raise ToolError(f"Too many edits in one call (maximum {MAX_EDITS}).")
-    parsed: list[tuple[str, str]] = []
+    parsed = []
     total = 0
     for index, item in enumerate(edits):
-        if not isinstance(item, dict) or set(item) != {"old_text", "new_text"}:
-            raise ToolError(f"edits[{index}] must be an object with exactly old_text and new_text.")
+        if not isinstance(item, dict) or set(item) - {'line'} != {'old_text', 'new_text'}:
+            raise ToolError(f"edits[{index}] requires old_text, new_text and optional line.")
+        line = item.get('line')
+        if 'line' in item and (type(line) is not int or line < 1):
+            raise ToolError(f'edits[{index}].line must be a positive integer.')
         old_text, new_text = item["old_text"], item["new_text"]
         if not isinstance(old_text, str) or not isinstance(new_text, str):
             raise ToolError(f"edits[{index}].old_text and new_text must be strings.")
@@ -48,7 +51,7 @@ def validate_edits(edits: list, max_bytes: int) -> list[tuple[str, str]]:
         total += len(old_text) + len(new_text)
         if total > max_bytes * 2:
             raise ToolError("Combined edits exceed the file size limit.")
-        parsed.append((old_text, new_text))
+        parsed.append((old_text, new_text, line))
     return parsed
 
 
@@ -67,12 +70,12 @@ def _line_number(content: str, offset: int) -> int:
     return content.count("\n", 0, offset) + 1
 
 
-def _find_all(haystack: str, needle: str, limit: int = 6) -> list[int]:
+def _find_all(haystack: str, needle: str, row: _Line | None) -> list[int]:
     hits: list[int] = []
-    pos = haystack.find(needle)
-    while pos >= 0:
+    pos = haystack.find(needle, row.start if row else 0)
+    while pos >= 0 and (row is None or pos < row.end):
         hits.append(pos)
-        if len(hits) >= limit:
+        if len(hits) >= 6:
             break
         pos = haystack.find(needle, pos + 1)
     return hits
@@ -89,7 +92,7 @@ def _lines_match_at(rows: list[_Line], start: int, expected: list[tuple[str, boo
     return True
 
 
-def _match_rstrip_lines(rows: list[_Line], old_text: str) -> list[tuple[int, int]]:
+def _match_rstrip_lines(rows: list[_Line], old_text: str, line=None) -> list[tuple[int, int]]:
     norm = old_text.replace("\r\n", "\n")
     parts = norm.splitlines(keepends=True)
     if not parts:
@@ -99,7 +102,9 @@ def _match_rstrip_lines(rows: list[_Line], old_text: str) -> list[tuple[int, int
     if count == 1 and not expected[0][1] and not expected[0][0]:
         return []
     hits: list[tuple[int, int]] = []
-    for start in range(len(rows) - count + 1):
+    start_at = line - 1 if line else 0
+    stop = min(line or len(rows), len(rows) - count + 1)
+    for start in range(start_at, stop):
         if _lines_match_at(rows, start, expected):
             last_row = rows[start + count - 1]
             span_end = last_row.end if expected[-1][1] else last_row.body_end
@@ -109,9 +114,12 @@ def _match_rstrip_lines(rows: list[_Line], old_text: str) -> list[tuple[int, int
     return hits
 
 
-def _locate_one(content: str, rows: list[_Line], old_text: str, file_nl: str, redact) -> tuple[tuple[int, int] | None, dict | None]:
+def _locate_one(content: str, rows: list[_Line], old_text: str, file_nl: str, redact, line=None):
+    if line and line > len(rows):
+        return None, {'reason': 'not_found', 'near_line': len(rows), 'past_eof': True}
+    row = rows[line - 1] if line else None
     # Level 1: exact literal match.
-    hits = _find_all(content, old_text)
+    hits = _find_all(content, old_text, row)
     if len(hits) == 1:
         return (hits[0], hits[0] + len(old_text)), None
     if len(hits) > 1:
@@ -120,14 +128,14 @@ def _locate_one(content: str, rows: list[_Line], old_text: str, file_nl: str, re
     # Level 2: LF/CRLF normalized match.
     normalized = old_text.replace("\r\n", "\n").replace("\n", file_nl)
     if normalized != old_text:
-        hits = _find_all(content, normalized)
+        hits = _find_all(content, normalized, row)
         if len(hits) == 1:
             return (hits[0], hits[0] + len(normalized)), None
         if len(hits) > 1:
             return None, {"reason": "ambiguous", "candidate_lines": [_line_number(content, pos) for pos in hits[:5]]}
 
     # Level 3: line-based trailing whitespace normalization (bounded to full lines).
-    spans = _match_rstrip_lines(rows, old_text)
+    spans = _match_rstrip_lines(rows, old_text, line)
     if len(spans) == 1:
         return spans[0], None
     if len(spans) > 1:
@@ -250,26 +258,26 @@ def _overlap_failure(rel_path: str, first: tuple, second: tuple, content: str) -
         "EDIT_CONFLICT",
         f"{rel_path}: edits[{idx_a}] and edits[{idx_b}] overlap near line {line}.",
         path=rel_path,
-        edit_index=idx_b,
+        edit_index=idx_b, reason='overlap', conflicting_indices=[idx_a, idx_b],
         near_line=line,
         files_modified=False,
     )
 
 
-def apply_edits(content: str, rel_path: str, edits: list[tuple[str, str]], redact=lambda s: s) -> tuple[str | None, dict | None]:
+def apply_edits(content: str, rel_path: str, edits: list, redact=lambda s: s) -> tuple[str | None, dict | None]:
     if not content:
         return None, tool_failure(
             "EDIT_CONFLICT",
             f"{rel_path}: file is empty; use write_file to write content.",
-            path=rel_path,
+            path=rel_path, reason='empty',
             files_modified=False,
         )
     rows = _split_lines(content)
     file_nl = newline_of(content)
     located: list[tuple[int, int, int, str]] = []
     failures: list[dict] = []
-    for index, (old_text, new_text) in enumerate(edits):
-        span, error = _locate_one(content, rows, old_text, file_nl, redact)
+    for index, (old_text, new_text, *line) in enumerate(edits):
+        span, error = _locate_one(content, rows, old_text, file_nl, redact, *line)
         if error is not None:
             failures.append({"edit_index": index, **error})
             continue
@@ -279,11 +287,13 @@ def apply_edits(content: str, rel_path: str, edits: list[tuple[str, str]], redac
     if failures:
         first = failures[0]
         context = _failure_context(rows, failures, redact)
-        detail = _format_failure(rel_path, first, len(failures), bool(context))
+        covered = bool(context) and _covers_failures(context, failures)
+        detail = _format_failure(rel_path, first, len(failures), covered)
         extra = {
             "path": rel_path,
             "edit_index": first["edit_index"],
-            "failed_count": len(failures),
+            "failed_count": len(failures), 'reason': first['reason'],
+            'failed_indices': [item['edit_index'] for item in failures],
             "files_modified": False,
         }
         for key in ("near_line", "candidate_lines", "expected", "actual"):
@@ -292,13 +302,15 @@ def apply_edits(content: str, rel_path: str, edits: list[tuple[str, str]], redac
         if len(failures) > 1:
             extra["failed_edits"] = failures[:MAX_DIAGNOSTICS]
         if context:
-            extra["context"] = context
-            extra["next_action"] = "Use the returned context snippet to adjust old_text and retry edit_file, or read_file if more context is needed."
+            extra['context'] = context
+            if covered:
+                extra['next_action'] = 'Use the context snippet to correct old_text or specify its exact starting line; reread if needed.'
+                extra['context_complete'] = True
         return None, tool_failure("EDIT_CONFLICT", detail, **extra)
 
     located.sort(key=lambda item: (item[0], item[1]))
     for prev, curr in zip(located, located[1:]):
-        if prev[1] > curr[0] or (prev[0] == curr[0] and prev[1] == curr[1]):
+        if prev[1] > curr[0]:
             return None, _overlap_failure(rel_path, prev, curr, content)
 
     parts: list[str] = []
@@ -309,6 +321,18 @@ def apply_edits(content: str, rel_path: str, edits: list[tuple[str, str]], redac
         cursor = end
     parts.append(content[cursor:])
     return "".join(parts), None
+
+
+def _covers_failures(context, failures):
+    if len(failures) > MAX_DIAGNOSTICS:
+        return False
+    visible = {int(n) for line in context.splitlines() if (n := line.partition(':')[0]).isdigit()
+               and not line.endswith('…')}
+    for item in failures:
+        anchors = item.get('candidate_lines') or [item.get('near_line')]
+        if item.get('past_eof') or len(anchors) >= 5 or not visible.issuperset(anchors):
+            return False
+    return True
 
 
 def _format_failure(rel_path: str, first: dict, count: int, has_context: bool = False) -> str:

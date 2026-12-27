@@ -23,6 +23,16 @@ def edit_result(name, result, can_repair=False):
     if code not in ACTIONS:
         return result
     action, reread = ACTIONS[code]
+    if code == 'EDIT_CONFLICT':
+        reason = result.setdefault('reason', 'file_changed')
+        if reason == 'overlap':
+            action, reread = 'merge_overlapping_edits', False
+            result['next_action'] = 'Combine overlapping changes against the same original text.'
+        elif reason == 'empty':
+            action, reread = 'initialize_empty_file', False
+            result['next_action'] = 'Use write_file to initialize this empty file.'
+        elif result.get('context_complete'):
+            action, reread = 'correct_anchors', False
     recovery = {"action": action}
     if action == "correct_arguments":
         recovery["tool"] = name

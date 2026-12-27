@@ -15,7 +15,9 @@ from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .lifecycle import log_event
 from .security import Redactor
-from . import goals
+from . import __version__, goals
+from .processes import shell_description
+from .shell_info import shell_info
 from .session_journal import JOURNAL_FIELDS, journal_path, read_checkpoint, read_journal, signature
 from .storage import checked, workspace_root
 from .tables import get_cwidth
@@ -214,6 +216,7 @@ class Session:
         self._closed = False
         self.viewer = False
         self.on_message = None
+        self._new_epoch = True
         self.dirty = False
         self.data = {
             "version": 1, "id": datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8],
@@ -345,6 +348,12 @@ class Session:
 
     def append(self, message, *, counts=None):
         self._ensure_writer()
+        if self._new_epoch:
+            epochs = self.data.setdefault('runtime_epochs', [])
+            epochs.append(dict(start=len(self.messages), agent_version=__version__, at=now(),
+                               **shell_info(shell_description())))
+            self._new_epoch = False
+            self.dirty = True  # Persist the boundary once, not in every journal entry.
         self._message_time(message)
         self.messages.append(self.redact.value(message))
         first = len(self.messages) == 1 and message["role"] == "user" and not self.data.get("title")
@@ -527,7 +536,7 @@ class Session:
             raise ValueError("Use a session ID from /sessions")
         if not (self.directory / f"{identifier}.json").is_file():
             matches = [r["id"] for r in self.list_saved(all_sessions=True)
-                       if r["id"].split("-")[-1].startswith(identifier)]
+                       if r["id"].startswith(identifier) or r["id"].split("-")[-1].startswith(identifier)]
             if len(matches) > 1:
                 raise ValueError("会话 ID 不唯一，请输入更多字符。")
             if not matches:
@@ -577,6 +586,7 @@ class Session:
             pending.pop_all()
         if previous[1] is not None and writer is not previous[1]:
             previous[1].close()
+        self._new_epoch = True
         self.follow_busy = view and not explicit_view
         return self
 
@@ -598,6 +608,8 @@ class Session:
             raise ValueError("Unsupported or invalid session")
         if not isinstance(data.get("workspace"), str) or Path(data["workspace"]).resolve() != self.workspace:
             raise ValueError("Session belongs to another workspace")
+        if not isinstance(data.get('runtime_epochs', []), list):
+            raise ValueError('Invalid runtime epochs')
         messages = validate_and_repair(data.get("messages"), live=live)
         validate_attachments(messages)
         # Legacy DeepSeek Responses sessions predate per-message display flags.

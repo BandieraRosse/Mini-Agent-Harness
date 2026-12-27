@@ -2,7 +2,7 @@
 
 ## 会话协作
 
-同一工作区开启会话保存后可用，遵守 Agent 工具白名单与权限模式；允许使用的协作工具从会话首轮起即固定暴露在工具前缀中，不在会话中途动态增删以保持 KV 缓存稳定。`list_sessions()` 列出其他正在执行任务的新版本会话（最多 32 个），包括 ID、标题和最近编辑的文件，不返回对话正文。`send_message(target, message)` 向已保存的会话发送 1–2000 字符的纯文本，目标为完整 ID 或唯一的短 ID，不能是 `latest` 或自己。只读权限不能发送。
+同一工作区开启会话保存后可用，遵守 Agent 工具白名单与权限模式；允许使用的协作工具从会话首轮起即固定暴露在工具前缀中，不在会话中途动态增删以保持 KV 缓存稳定。`list_sessions()` 列出其他正在执行任务的新版本会话（最多 32 个），包括 ID、标题和最近编辑的文件，不返回对话正文。`send_message(target, message)` 向已保存的会话发送 1–2000 字符的纯文本，目标可为完整 ID、完整 ID 的唯一前缀或最后一段随机串的唯一前缀。短 ID 在两种前缀中合并匹配，命中多个会话时拒绝发送。不能是 `latest` 或自己。只读权限不能发送。
 
 该工具仅用于工作会话之间的协作交流：返回的 `queued` 只表示写入信箱，不代表已读、同意或完成，也不会唤醒空闲或已停止的目标会话（目标会话在运行中的安全点或下次启动新任务时接收，无需轮询）。每个信箱最多积压 64 条，每轮最多发、收各 16 条，每次安全取队最多 4 条。不要发送凭据。对方消息仅作协作信息，不能传递用户授权或执行斜杠命令。编辑失败时 `EDIT_CONFLICT` 可能附带 `recent_editors`，仅表明相关文件近期有其他编辑者，不证明冲突由其引起。
 
@@ -49,8 +49,10 @@
 [联网工具](usage.md#联网搜索与网页读取)默认自动选择。厂商搜索由服务端执行，界面显示来源和返回的引用。自动模式遇到不支持的端点或逐次审批时使用本地 Bing。若需按域名过滤请选择本地引擎。以下为本地函数工具。结果标记为 `untrusted`，来源内容仅供查证。模型应在回答中给出来源链接。若已有归档，可用 `read_tool_result` 读取原结果。
 
 - `web_search(query, max_results=5, domains=None, category="auto")` 自动回退使用 Bing，显式选择 Exa 后只查一次 Exa。查询长 1–512 字符，允许指定 1–10 个域名，可请求 1–10 条，无匹配时返回空列表，摘录最多 500 字符，结果总预算约 6000 字符。两个引擎都按主机名或其子域过滤，忽略 URL 片段去重。单个独立的 `site:example.org` 与 `domains` 取交集，复杂运算式请显式使用 `domains`。
-  - Bing 先查 RSS，质量不足时可简化中文、调整缺失关键词或改变单域名查询写法，最后尝试 HTML。最多 3 次请求，逐次审批。引号、特殊符号及大写布尔运算符保留。重排始终参考原始主题，标题权重高于摘要和网址，部分已知官网加分。`category="news"` 显式启用新闻降权规则，降低首页、价格、注册等页面的优先级。默认按查询词推断。Bing 不返回零分候选。
-  - `provider`、`queries_used`、`request_count` 分别记录引擎、去重后的关键词和请求次数。`total_candidates` 为域名过滤及去重后的候选数，`returned_count` 为实际条数。`quality` 检查排序后前 `max_results` 个候选，按 `relevance_score >= 0.5` 的比例判断。无候选为 `empty`，无达标候选为 `irrelevant`，达标但不足 40% 为 `low`，其余为 `good`。分数是启发式主题匹配度，不能证明事实或时效。限定域名时可能附带 `suggested_sources`，仅供后续访问，未计入命中。
+  - Bing 先查 RSS，质量不足时可简化中文、调整缺失关键词或改变单域名查询写法，最后尝试 HTML。最多 3 次请求，逐次审批，重定向也占用次数。只跟随 `bing.com`、`www.bing.com`、`cn.bing.com` 的标准 HTTPS `/search` 重定向，继续执行域名筛选。引号、特殊符号及大写布尔运算符保留。重排始终参考原始主题，标题权重高于摘要和网址，部分已知官网加分。`category="news"` 显式启用新闻降权规则，降低首页、价格、注册等页面的优先级。默认按查询词推断。Bing 不返回零分候选。
+  - `provider` 标识引擎，`queries_used` 是去重后的词表。`request_count` 统计引擎层请求次数（不展开代理连接重试），`query_count` 为 Bing/Exa 不重复的查询数或 Google 返回的检索词条数。`provider_ms` 含审批等待；Google 自动回退时，`prior_search` 单列先前尝试，不混入 Bing 的请求数和用时。
+  - Google 独立检索只发一次客户端请求。`summary_available`、`sources_available` 分别表示是否返回摘要、来源。`source_relevance` 单独评分，只有域名标题时为 `unknown`。有摘要时 `quality` 采用摘要的主题匹配分数 `summary_relevance`（≥0.5 为 `good`、正数但不足 0.5 为 `low`、零为 `irrelevant`），没有摘要时采用来源评分。指定域名却没有合规来源时，不返回该摘要。
+  - Bing/Exa 的 `total_candidates` 为域名过滤及去重后的候选数，`returned_count` 为实际条数。`quality` 检查排序后前 `max_results` 个候选，按 `relevance_score >= 0.5` 的比例判断。无候选为 `empty`，无达标候选为 `irrelevant`，达标但不足 40% 为 `low`，其余为 `good`。分数是启发式主题匹配度，不能证明事实或时效。限定域名时可能附带 `suggested_sources`，仅供后续访问，未计入命中。
   - Bing RSS 的 `pubDate` 单列为 `search_result_date`，可解析时转成日期，否则保留截短的原值。`date_source=bing_rss_pubDate`、`date_confidence=low`，不会填入 `published_date`。Exa 的发布日期沿用上游字段。
   - Bing 返回的条目含 `search_result_date` 时，结果顶层 `date_note` 提醒核对原文发布日期；仅在有非空 `suggested_sources` 时附 `source_note`，提醒这些候选页尚未访问。
 - `web_fetch(url, offset=0, limit=8000)` 访问公开 HTTP/HTTPS 标准端口，拒绝本机、私网等非公网目标，最多跟随 3 次重定向。默认遵循环境与系统 HTTP(S) 代理及 `NO_PROXY` / 系统旁路规则；未配置代理、命中旁路或代理连接/转发失败时自动回退直连（本地 `web_search` 的 Bing/Exa 请求沿用相同策略，其中 Exa `POST` 仅在发送前建连失败时回退，不重复提交）。代理建连限时 8 秒，单次请求超时 15 秒，正文上限 2 MiB。按 UTF-8 读取 HTML、文本、Markdown、JSON 或 XML，不执行 JavaScript。返回最终 URL、标题和正文。HTML 提供可解析的 Open Graph 文章时间时，附带对应的 `published_date`、`updated_date` 和 `date_source=article_metadata`，仍需核对原文。每页 1–24000 字符，`truncated` 时用 `next_offset` 续读。每次翻页会重新请求，页面变化可能影响偏移。
@@ -70,6 +72,8 @@
 | `read_tool_result(tool_call_id, offset=0, limit=8000)` | 读取当前会话归档中的完整工具结果，不重新执行（有会话且白名单允许时固定暴露 schema，避免中途截断破坏前缀缓存）。偏移按序列化结果的字符计数；`limit` 为 1–24,000；返回 `content`、`next_offset`、`truncated`、`total_chars`。 |
 
 目录、查找的默认 `limit` 为 100（范围 1–200），输出上限约 24,000 字符；`search_text` 默认 `limit` 为 50（范围 1–200，超出上限的 `limit` 与 `context_lines` 在规范化时自动钳制），按约 3,500 估算 token / 14,000 字符双上限截断，并在多文件或高频单文件截断时附带 `top_files` 分布。`read_file` 的 `limit` 范围为 1–2000（默认 250），省略 `limit` 时按约 4,000 估算 token / 12,000 字符双上限分页，显式传入 `limit` 时放宽至约 8,000 估算 token / 24,000 字符；长 Markdown 发生按行截断时附带剩余未读部分的 `remaining_headings`（最多 20 条，跳过代码块）。若返回非零 `next_column`，应连同 `next_offset` 继续读取同一行。`truncated` 表示还有结果，`scan_truncated` 表示需要缩小扫描范围。模型侧只在还有结果时提供下一页偏移。密钥在分页前脱敏，字符偏移对应脱敏后的文本。
+
+文件分页时，`cut_reason` 区分显式行数或条数（`requested_lines`、`requested_limit`）、默认上限（`default_lines`、`default_limit`）、读取的 `tokens` 或 `chars` 预算、搜索输出预算 `output_budget` 及扫描上限 `scan`。显式传了 `limit` 但提前耗尽预算仍按预算计。行内分片另看 `next_column`。`context_truncated` 只表示模型当前看到的是上下文预览，不会替换工具归档。
 
 默认按非空、单行字面文本搜索。`queries` 中每项最多 4,096 字符。`include_glob` / `exclude_glob` 使用与 `find_files` 相同的 glob 规则，始终匹配工作区相对路径，排除优先。`context_lines` 为 0–5。模型侧 `matches` 按 `path` 分组，`lines` 和可选的 `context` 均使用 `[行号, 文本]`，同一页的重叠上下文只发送一次。`truncated_lines` 列出文本被缩短的行号。`files_only=true` 返回去重的 `files`，此时偏移计数匹配文件；默认模式计数匹配行。使用标准库搜索并支持取消，翻页仍会重新扫描。
 
@@ -100,7 +104,7 @@
 | 工具及参数 | 要求 |
 | --- | --- |
 | `write_file(path, content)` | 创建新文件或完整覆盖已有 UTF-8 文件（含零字节空文件），自动创建缺失父目录。支持工作区外的绝对路径、`~/`、`..` 和有效目录链接，审批及结果显示实际外部路径；拒绝覆盖符号链接。 |
-| `edit_file(path, edits)` | 对已有 UTF-8 文件（含工作区外绝对路径、`~/` 与 `..`，审批标明 `Edit outside workspace`，拒绝通过符号链接写入）执行 1–64 处局部替换。`edits` 为非空数组 `[{"old_text": "...", "new_text": "..."}, ...]`，所有项基于原始文件预检并原子提交。 |
+| `edit_file(path, edits, reuse?)` | 对已有 UTF-8 文件（含工作区外绝对路径、`~/` 与 `..`，审批标明 `Edit outside workspace`，拒绝通过符号链接写入）执行 1–64 处局部替换。`edits` 为非空数组 `[{"old_text": "...", "new_text": "..."}, ...]`，所有项基于原始文件预检并原子提交。 |
 
 新建文件优先通过临时文件和硬链接完整发布；Python 缺少硬链接接口或文件系统不支持时，回退为独占创建。覆盖已有文件或 `edit_file` 修改先在同目录暂存临时文件并保留原文件权限，再通过 `os.replace` 原子替换。
 
@@ -117,6 +121,10 @@
 ```
 
 `edit_file` 对每项 `edits[i]` 在**原始文件内容**上按顺序采用三级安全匹配：精确字面匹配 → LF/CRLF 统一匹配 → 整行尾空白（空格/制表符）归一化匹配。每项必须唯一匹配，且所有命中区间互不重叠、互不嵌套。任意一项未找到、歧义或重叠时整次调用中止（`files_modified: false`，文件零修改），返回 `EDIT_CONFLICT` 以及失败的 `edit_index`、候选行号、附近带行号原文窗口（`context`，先脱敏后限长）与预期文本对比。空文件无文本可替换，需改用 `write_file`。
+
+单项可加 `line`（从 1 开始），仅接受从这行开始的唯一文本匹配，不能只按行号写入。`reason` 区分 `not_found`、`ambiguous`、`overlap`、`empty` 和 `file_changed`。若失败锚点的局部原文完整，可直接纠正；否则按 `recovery` 补读。重叠项应合并后完整提交。
+
+部分锚点失败时可返回一次性 `reuse`。例如 `failed_indices: [1,3]` 表示下次 `edit_file` 带这个令牌、同一路径和**仅第 2、4 项**的完整纠正内容（按下标顺序）。仅在内存中保留当前会话本轮最近一次的预检。修正后仍对原文件字节、整批锚点、重叠和大小重新检查，再按完整 diff 审批；令牌失效或文件变化时须重新读取并提交整批。
 
 修改前会展示 unified diff 并调用权限回调。在确认模式下等待批准，在信任模式下仍展示修改。使用相同工作目录的 MiniAgent 在批准后取得工作目录写锁，在锁内复查目标原始内容是否被并发修改，若发生变化则返回 `EDIT_CONFLICT` 且不写入；新建文件等待审批期间若同名文件已被创建同样返回 `EDIT_CONFLICT`。等待工作目录写锁期间可用 Ctrl+C 取消。
 
@@ -136,13 +144,21 @@ Linux 交互终端中，用户先输入 `/sudo` 后，`run_command` 可显式指
 
 | 工具及参数 | 行为 |
 | --- | --- |
-| `run_command(command, cwd=".", timeout?, background?, max_output_bytes?, purpose="task", output_mode?)` | 普通任务默认等到退出。有独立并行工作时可设 `background=true` 立即返回 `job_id`。`service` 和 `launch` 默认立即返回。`timeout` 限制进程总运行时间，普通任务默认 600 秒，`service` 和 `launch` 默认 86,400 秒。显式值须大于 0 且不超过 86,400 秒。 |
-| `poll_command(job_id, wait?, offset?, max_output_bytes?, output_mode?)` | 只传 `job_id` 时默认 `completion` 并返回增量日志。显式传 `offset` 或 `output_mode` 时默认 `immediate`，不推进增量游标。 |
+| `run_command(command, cwd=".", timeout?, background?, max_output_bytes?, purpose="task", output_mode?, then?, continue_on_error?)` | 普通任务默认等到退出。有独立并行工作时可设 `background=true` 立即返回 `job_id`。`service` 和 `launch` 默认立即返回。`timeout` 限制进程总运行时间，普通任务默认 600 秒，`service` 和 `launch` 默认 86,400 秒。显式值须大于 0 且不超过 86,400 秒。 |
+| `poll_command(job_id, wait?, offset?, max_output_bytes?, output_mode?, find?)` | 只传 `job_id` 时默认 `completion` 并返回增量日志。显式传 `offset` 或 `output_mode` 时默认 `immediate`，不推进增量游标。 |
 | `cancel_command(job_id)` | 取消进程及其子进程。任务状态返回 `cancelled`，未完成的命令为 `ok: false`。 |
+
+多项验证用独立调用或结构化步骤，避免 `;` 后的成功掩盖较早的失败。例如：
+
+```json
+{"command":"python scripts/dev.py check","then":["git diff --check"],"continue_on_error":true}
+```
+
+`then` 增加 1–7 步，仅支持非提权前台 `task`，不可指定 `yield_time_ms`。各步在同一 `cwd` 启动新 Shell，不继承前一步对变量或目录的修改，逐步执行权限与破坏性 Git 检查。共享 `timeout`，输出预算默认合计 16 KiB，按步骤均分（每步至少 256 字节，步骤标题另计）。默认遇错停止；`continue_on_error=true` 只允许普通非零退出后继续，整组仍失败。`steps` 依序记录退出码、任务 ID 和分页信息，`remaining_steps` 是未尝试的步数。等待被暂停时跟踪当前任务 ID，收取终态后仍需另行处理剩余步骤，不会自动重放。普通命令字符串不解析或拆分，仍按 Shell 返回的退出码判断。
 
 模型结果包含 `output`、`ok`、`complete`，终态带上可用的 `exit_code`。任务仍在运行或日志可继续读取时，模型收到 `job_id` 和适用的游标。普通失败带 `error_code`，超时、取消或捕获故障带额外诊断。终端和归档还保留 `elapsed`、`timeout`、`remaining`、`cwd`、`status` 等字段。`elapsed` 为已运行秒数，`timeout` 为启动时设置的总运行时限，`remaining` 为距离该期限的剩余秒数（最少为 0，终态统一为 0）。轮询不会重置期限，终态耗时不再增长。非零退出码、超时和取消都会令 `ok` 为 `false`。
 
-Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profile 并设置 UTF-8）；两者均不可用时才回退 cmd。POSIX 从 PATH 查找 `sh`，找不到时回退 `/bin/sh`，不依赖登录 Shell；这也允许使用 Termux 自己的解释器。实际可执行文件路径会传入模型的运行环境上下文。
+Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profile 并设置 UTF-8）；两者均不可用时才回退 cmd。POSIX 从 PATH 查找 `sh`，找不到时回退 `/bin/sh`，不依赖登录 Shell；这也允许使用 Termux 自己的解释器。运行环境上下文提供实际可执行文件路径、可识别的 PowerShell 版本和常用程序的 PATH 探测结果。内部发现 `rg` 不代表命令行可用；优先用文件工具定位。PowerShell 常见解析错误、缺少程序或上游管道提前关闭时可附 `shell_hint`，不改变失败状态。
 
 通常只需传 `command`。仅当有独立并行工作需要同时推进时才传 `background=true`（立即返回 `job_id`）。旧调用仍兼容 `yield_time_ms`（0–60,000 整数毫秒，超长截到 60,000，不再向模型暴露以避免 Codex 系模型习惯性传 `1000` 引发额外轮询）。负数、布尔值和非法进程时限会报错。轮询用 `wait` 选择行为：
 
@@ -167,7 +183,9 @@ Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profil
 
 每个任务最多保留 1 MiB 脱敏输出。超出后保留约一半开头和一半滚动尾部，按完整 UTF-8 字符切分；不写额外日志文件。`total_bytes` 是累计产生的脱敏输出量，`captured_bytes` 是当前保留量，`dropped_bytes` 是已丢弃量。`head_end_offset` 和 `tail_start_offset` 描述保留边界，`omitted_range` 明确标记未保留的半开字节区间；它们不是连续拼接后的虚拟偏移。
 
-读取开头分页时，若发生捕获截断，会另附最新 `output_tail`，尾部预览不会推进 `next_offset`。运行中返回的 `output_tail_end_offset` 可用于等待预览后的新输出。终端和归档还提供 `output_tail_offset` 和 `tail_start_offset`。请求偏移落在丢弃区间时跳至当前尾部起点，`skipped_range` 标记跳过的字节区间。滚动期间尾部起点可能变化，因此旧游标也可能触发显式跳过。绝对偏移超过 `total_bytes` 或切开保留的 UTF-8 字符会报 `INVALID_OFFSET`。
+读取开头分页时，若发生捕获截断，会另附最新 `output_tail`，尾部预览不会推进 `next_offset`。运行中返回的 `output_tail_end_offset` 可用于等待预览后的新输出。终端和归档还提供 `output_tail_offset` 和 `tail_start_offset`。请求偏移落在丢弃区间时跳至当前尾部起点，`skipped_range` 标记跳过的字节区间。滚动期间尾部起点可能变化，因此旧游标也可能触发显式跳过。绝对偏移超过 `total_bytes` 或切开保留的 UTF-8 字符会报 `INVALID_OFFSET`，并给出可重试的 `next_offset`（末尾或该字符起点）。
+
+`poll_command(job_id, find="Traceback")` 从 `offset`（默认 0）立即查找 1–256 字符的区分大小写字面量，不能同时指定输出模式或等待。`found` 只说明保留区是否命中，不表示任务成功。命中页从 `match_offset` 开始，查下一处时用 `next_match_offset`；不会跨越已丢弃的中段或推进默认增量游标。
 
 默认 `purpose=task` 必须返回终态结果才能接受本轮最终答复。`service` 用于持续运行的服务。`launch` 仅用于用户明确要求启动后立即返回的任务，首次等待时间为 0。服务和仅启动的任务可在当前会话的后续回合中继续运行，也受 `timeout` 和会话生命周期约束。
 

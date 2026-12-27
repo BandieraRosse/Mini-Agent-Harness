@@ -6,6 +6,7 @@ from pathlib import Path
 from .config import user_directory
 from .prompts import instruction
 from .processes import shell_description
+from .shell_info import shell_context
 from .storage import workspace_root
 
 
@@ -84,7 +85,7 @@ def fixed_messages(workspace):
     instructions = instruction("instructions")
     shell = shell_description()
     environment = (
-        f"Workspace: {workspace}\nOS: {_os_description()}\nShell: {shell}\n"
+        f"Workspace: {workspace}\nOS: {_os_description()}\n{shell_context(shell)}\n"
         f"MiniAgent source: {Path(__file__).resolve().parent}\n"
         f"Preferences: {user_directory() / 'config.json'}\n"
         f"MiniAgent data for this workspace: {workspace_root(workspace)}\n"

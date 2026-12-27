@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import uuid
 
 from ..budget import token_units
 from ..locks import acquire_lock
@@ -230,12 +231,14 @@ class FileTools:
         max_lines = limit if explicit else READ_FILE_DEFAULT_LIMIT
         char_cap = READ_FILE_EXPLICIT_MAX_CHARS if explicit else READ_FILE_DEFAULT_MAX_CHARS
         unit_cap = (READ_FILE_EXPLICIT_MAX_TOKENS if explicit else READ_FILE_DEFAULT_MAX_TOKENS) * 6
-        output, index, next_column = self._slice_lines(lines, index, max_lines, column, char_cap, unit_cap)
+        output, index, next_column, reason = self._slice_lines(lines, index, max_lines, column, char_cap, unit_cap)
         truncated = index < len(lines)
         result = {"ok": True, "path": self._relative(target),
                   "content": "\n".join(output), "total_lines": len(lines), "offset": offset,
                   "next_offset": index + 1, "next_column": next_column, "truncated": truncated,
                   "mtime_ns": mtime_ns}
+        if truncated:
+            result['cut_reason'] = reason or ('requested_lines' if explicit else 'default_lines')
         if truncated and next_column == 0 and target.suffix.lower() in {".md", ".markdown"}:
             headings = _remaining_markdown_headings(lines, index)
             if headings:
@@ -244,8 +247,9 @@ class FileTools:
 
     @staticmethod
     def _slice_lines(lines: list[str], index: int, max_lines: int, column: int,
-                     char_cap: int, unit_cap: int) -> tuple[list[str], int, int]:
+                     char_cap: int, unit_cap: int) -> tuple[list[str], int, int, str | None]:
         output = []
+        reason = None
         used_chars = used_units = consumed = 0
         next_column = column
         while index < len(lines) and consumed < max_lines:
@@ -254,10 +258,12 @@ class FileTools:
             avail_chars = char_cap - used_chars - len(prefix) - 1
             avail_units = unit_cap - used_units - token_units(prefix) - 2
             if avail_chars <= 0 or avail_units <= 0:
+                reason = 'chars' if avail_chars <= 0 else 'tokens'
                 break
             rest = line[next_column:]
             fragment = _fit_line_fragment(rest, avail_chars, avail_units)
             if len(fragment) < len(rest):
+                reason = 'chars' if len(fragment) == avail_chars else 'tokens'
                 if output and next_column == 0:
                     break
                 if not fragment and rest:
@@ -271,7 +277,7 @@ class FileTools:
             index += 1
             consumed += 1
             next_column = 0
-        return output, index, next_column
+        return output, index, next_column, reason
 
     def _diff(self, path: Path, before: str, after: str, *, created: bool = False) -> str:
         name = self._relative(path)
@@ -378,13 +384,38 @@ class FileTools:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def _edit_file(self, path: str, edits: list) -> dict:
+    _pending_edits = None
+
+    def _edit_scope(self):
+        data = getattr(self.session, 'data', None) or {}
+        return data.get('id'), (data.get('active_turn') or {}).get('start')
+
+    def _reuse_edits(self, pending, reuse, target, original, corrections):
+        if not pending or pending[:3] != (reuse, self._edit_scope(), target) or pending[3] != original:
+            raise ToolError('Edit preflight expired or file changed. Re-read and submit the full batch.', 'EDIT_CONFLICT')
+        items, indices = pending[4:]
+        if len(corrections) != len(indices):
+            raise ToolError('Supply exactly one correction per failed index in order. Resubmit the full batch.')
+        for index, item in zip(indices, corrections):
+            items[index] = item
+        return items
+
+    def _edit_file(self, path: str, edits: list, reuse: str | None = None) -> dict:
+        pending, self._pending_edits = self._pending_edits, None
         target = self._path(path)
         parsed = validate_edits(edits, MAX_FILE_BYTES)
         original, before = self._read(target)
+        if reuse is not None:
+            edits = self._reuse_edits(pending, reuse, target, original, edits)
+            parsed = validate_edits(edits, MAX_FILE_BYTES)
         rel = self._relative(target)
         after, failure = apply_edits(before, rel, parsed, self.redact)
         if failure is not None:
+            indices = failure.get('failed_indices', [])
+            if reuse is None and 0 < len(indices) < len(edits):
+                token = uuid.uuid4().hex[:16]
+                self._pending_edits = (token, self._edit_scope(), target, original, [dict(e) for e in edits], indices.copy())
+                failure['reuse'] = token
             return failure
         updated = after.encode("utf-8")
         self.changes.prepare(rel, original, updated)
