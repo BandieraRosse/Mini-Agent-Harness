@@ -154,6 +154,7 @@ class TerminalChannelTests(StorageCase):
         until(channel, "RECEIVED")
         channel.send("keys", [[c, c] for c in "finish"] + [[Keys.Enter, "\r"]])
         until(channel, "FINISHED")
+        channel.send("keys", [[c, c] for c in "/exit"] + [[Keys.Enter, "\r"]])
         self.assertEqual(process.wait(5), 0)
         self.assertFalse(background._marker(session).exists())
         self.assertFalse(list(background._marker(session).parent.glob("*.terminal")))
