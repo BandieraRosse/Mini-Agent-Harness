@@ -8,7 +8,6 @@ from miniagent import goal_commands, goals
 from miniagent.api import APIError
 from miniagent.core import Agent
 from miniagent.processes import ProcessManager
-from miniagent.reply import round_notice
 from miniagent.security import Redactor
 from miniagent.sessions import Session, read_checkpoint, validate_and_repair
 from miniagent.tools import ToolRegistry
@@ -116,11 +115,8 @@ class GoalTests(StorageCase):
         self.assertEqual(self.session.data["goal"]["used"], 28)
         self.assertEqual(self.session.data["active_turn"]["rounds"], 1)
         self.assertEqual(self.session.data["turn_usage"]["0"]["requests"], 2)
-        self.assertIn("1 model reply", agent.client.requests[0]["messages"][-1]["content"])
+        self.assertNotIn("Remaining this run", str(agent.client.requests))
         self.assertNotIn("Remaining this run", str(self.session.messages))
-        self.assertFalse(round_notice(1, None))
-        self.assertFalse(round_notice(5, 50))
-        self.assertIn("2 model replies", round_notice(49, 50))
 
     def test_pending_input_invalidates_completion_even_at_round_limit(self):
         agent = self.agent(completion(), review(reason="stale verdict"), max_rounds=1)

@@ -256,6 +256,17 @@ class AgentTests(StorageCase):
         restored.append({"role": "user", "content": "next"})
         self.assertGreater(resumed.context_usage()[0], 850)
 
+    def test_round_limit_preserves_request_prefix(self):
+        replies = [completion(None, [call(str(i))]) for i in range(8)]
+        agent = self.agent(*replies, completion(), max_rounds=9)
+        self.assertTrue(agent.run("work"))
+        requests = [r["messages"] for r in agent.client.requests]
+        self.assertEqual(len(requests), 9)
+        self.assertEqual(requests[0][-1]["content"], "work")
+        for previous, current in zip(requests, requests[1:]):
+            self.assertEqual(current[:-2], previous)
+            self.assertEqual([m["role"] for m in current[-2:]], ["assistant", "tool"])
+
     def test_output_limit_continuation_reduces_size_without_replaying_calls(self):
         from miniagent.transport import OutputLimitError
         agent = self.agent(completion(None, [call("one")]), OutputLimitError(), completion())

@@ -20,7 +20,7 @@ from .transport import OutputLimitError
 from .config import DEFAULT_OUTPUT_TOKENS
 from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute, observation, track_job
 from .reply import (ReplyDisplay, ReplyGuard, continuation_prompt, discard_reply, failure_diagnostic,
-                    review_goal, round_notice, validate_reply)
+                    review_goal, validate_reply)
 from .budget import CONTEXT_TOKENS, PromptCalibration, context_usage_key, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
 from .prompts import active_messages, collect_turn_skills, fixed_messages, inject_sudo_notice
 from .responses import sync_cache_key
@@ -495,13 +495,9 @@ class Agent:
             followup = True
         return followup, prefix if prefix and not compacted else self.request_messages()
 
-    def _work_request(self, messages, number):
+    def _work_request(self, messages):
         self.inbox.inject(messages, lambda batch: self._request_size(batch) <= self.input_budget)
         inject_sudo_notice(messages, self.tools, lambda batch: self._request_size(batch) <= self.input_budget)
-        if note := round_notice(number, self.max_rounds):
-            candidate = [*messages, {"role": "user", "content": note}]
-            if self._request_size(candidate) <= self.input_budget:
-                messages = candidate
         if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
@@ -513,7 +509,7 @@ class Agent:
         callbacks = display.callbacks()
         if self.phase_diagnostics:
             callbacks["phase_diagnostics"] = True
-        request = self._work_request(messages, number)
+        request = self._work_request(messages)
         schemas = self.tools.schemas
         response = self.client.complete(request, schemas, **callbacks)
         self.session.record_usage(response.get("usage"))

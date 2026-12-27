@@ -58,14 +58,6 @@ def thought(message, mode):
     return message.get("reasoning_summary"), False
 
 
-def round_notice(number, rounds):
-    if not rounds or (number not in (1, 1 + rounds // 3, 1 + 2 * rounds // 3) and rounds - number >= 3):
-        return ""
-    count = rounds - number + 1
-    return (f"MiniAgent runtime: Remaining this run: {count} model {'reply' if count == 1 else 'replies'} "
-            "including this one. Reserve time for verification and a final answer. Report unfinished work honestly.")
-
-
 def continuation_prompt(agent, message):
     if message.get("completion_deferred"):
         return goals.continuation(agent.session)

@@ -116,7 +116,7 @@ def metrics(messages, usage):
     return result
 
 
-def run_agent(box, prompt, config, key, args, *, snapshot=None):
+def run_agent(box, prompt, config, key, args, *, snapshot=None, probe=None):
     from miniagent.api import ChatClient
     from miniagent.budget import usage_counts
     from miniagent.context import fixed_messages
@@ -133,6 +133,11 @@ def run_agent(box, prompt, config, key, args, *, snapshot=None):
     compression = Counter(compactions=0, fallbacks=0)
 
     class MeasuredAgent(Agent):
+        def _dispatch_calls(self, calls, usage):
+            super()._dispatch_calls(calls, usage)
+            if probe is not None:
+                probe.observe(calls, self.session.messages[-len(calls):])
+
         def compact(self, *args, **kwargs):
             changed = super().compact(*args, **kwargs)
             if changed:
@@ -164,6 +169,8 @@ def run_agent(box, prompt, config, key, args, *, snapshot=None):
 
     class MeteredClient(ChatClient):
         def complete(self, *args, **kwargs):
+            if probe is not None:
+                probe.request(args[0])
             result = super().complete(*args, **kwargs)
             usage.append(usage_counts(result.get("usage")))
             return result
@@ -184,6 +191,8 @@ def run_agent(box, prompt, config, key, args, *, snapshot=None):
                 fixed = redact.value(fixed_messages(root))
                 fixed[0]["content"] = fixed[0]["content"].split("\n\nWorkspace: ")[0] + (
                     "\n\nWorkspace: /testbed (Linux, Bash, offline). Use repository-relative paths and cwd.")
+                if probe is not None:
+                    probe.configure(tools, fixed)
                 window = {"context_tokens": args.context_tokens} if args.context_tokens else {}
                 agent = MeasuredAgent(client, session, tools, fixed, ui, max_rounds=steps, **window)
                 ui._cancel_event = client.cancel_event = processes.cancel_event = cancel
