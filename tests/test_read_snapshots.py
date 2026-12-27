@@ -21,37 +21,33 @@ def page(cid, start, end, *, changed=(), column=0, path="module.py", **extra):
 
 
 class ReadSnapshotTests(unittest.TestCase):
-    def test_overlapping_pages_keep_boundaries_and_pointer_targets_visible(self):
+    def test_overlapping_pages_stay_contiguous(self):
         messages = page("one", 1, 100) + page("two", 51, 150) + page("three", 101, 200)
         original = copy.deepcopy(messages)
         projected = list(model_history(messages))
         self.assertEqual(projected[:2], list(model_history(messages[:2])))
         self.assertEqual(original, messages)
-        for index, source, start in ((3, "one", 51), (5, "two", 101)):
-            meta, body = parse_observation(projected[index]["content"])
-            self.assertEqual((meta["from_call"], meta["reuse_lines"]), (source, [[start, start + 47]]))
-            self.assertTrue(body.startswith(f"{start + 48}: "))
-            self.assertEqual(meta["next_offset"], start + 100)
-            old = parse_observation(projected[index - 2]["content"])[1]
-            restored = [row for row in old.splitlines() if start <= int(row.partition(":")[0]) <= start + 47]
-            self.assertEqual("\n".join([*restored, body]), json.loads(messages[index]["content"])["content"])
+        for index in (1, 3, 5):
+            _, body = parse_observation(projected[index]["content"])
+            self.assertEqual(body, json.loads(messages[index]["content"])["content"])
 
-    def test_edits_and_neighbors_survive_both_prefix_and_suffix_reuse(self):
-        messages = page("before", 1, 100) + page("after", 1, 100, changed=(41, 47))
-        meta, body = parse_observation(list(model_history(messages))[-1]["content"])
-        self.assertEqual(meta["reuse_lines"], [[1, 38], [50, 100]])
-        self.assertIn("41: changed", body)
-        self.assertIn("47: changed", body)
-        self.assertEqual(len(body.splitlines()), 11)
-        self.assertIn("39: original", body)
-        self.assertIn("49: original", body)
+    def test_edits_reverts_and_focused_rereads_are_not_exact_repeats(self):
+        messages = (page("before", 1, 100) + page("after", 1, 100, changed=(41, 47))
+                    + page("revert", 1, 100) + page("focus", 35, 49)
+                    + page("copy", 35, 49) + page("again", 35, 49))
+        projected = list(model_history(messages))
+        for index in (3, 5, 7):
+            _, body = parse_observation(projected[index]["content"])
+            self.assertEqual(body, json.loads(messages[index]["content"])["content"])
+        for index in (9, 11):
+            self.assertEqual(json.loads(projected[index]["content"])["unchanged_since"], "focus")
 
     def test_preview_and_fragment_cases_do_not_replace_needed_content(self):
-        current = page("now", 51, 150)
+        current = page("now", 1, 100)
         for old, new, preview in (
             (page("old", 1, 100), current, 2),
             (page("old", 1, 100, column=10), current, 0),
-            (page("old", 1, 100), page("now", 51, 150, column=2), 0),
+            (page("old", 1, 100), page("now", 1, 100, column=2), 0),
             (page("old", 1, 100, next_column=11), current, 0),
             (page("old", 1, 100, path="other.py"), current, 0),
             (page("old", 1, 60), current, 0),

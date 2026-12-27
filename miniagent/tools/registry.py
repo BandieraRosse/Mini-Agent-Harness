@@ -10,7 +10,6 @@ import math
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import goals
 from ..tool_errors import ToolError, tool_failure
 from ..budget import EDIT_TOOLS
 from ..edit_recovery import edit_result
@@ -129,11 +128,6 @@ SCHEMAS = [
     _schema("update_plan", "Show current plan (<=1 in_progress). Skip routine tasks.",
             {"plan": {"type": "array", "items": PLAN_ITEM, "minItems": 1, "maxItems": 12},
              "explanation": {**_string("Reason for change"), "maxLength": 400}}, ["plan"]),
-    _schema("update_goal", "Record progress. Before final, call alone: complete only after verifying every "
-            "requirement, blocked only if no work remains possible without external input.",
-            {"status": {"type": "string", "enum": ["active", "complete", "blocked"]},
-             "evidence": {**_string("Results of checks, remaining work or exact blocker"), "maxLength": 1200}},
-            ["status", "evidence"]),
     *CORPUS_SCHEMAS,
     _schema("web_search", "Search public web (short public queries only; no secrets or private code).",
             {"query": _string("Focused query (<=512 chars); prefer domains over site:"),
@@ -202,7 +196,7 @@ SCHEMAS = [
              "sudo": {"type": "boolean", "description": "Root shell after /sudo grant"},
              "timeout": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400, "description": "Seconds (default 600; service/launch 86400)"},
              "purpose": {"type": "string", "enum": ["task", "service", "launch"], "description": "task, service (server), or launch (start-only)"},
-             "background": {"type": "boolean", "description": "Start in background and return job_id immediately (only when doing parallel work)"},
+             "background": {"type": "boolean", "description": "Start in background and return job_id immediately"},
              "output_mode": OUTPUT_MODE,
              "max_output_bytes": OUTPUT_BUDGET}, ["command"]),
     _schema("poll_command", "Check or wait on a job. job_id alone waits for exit; offset/output_mode reads immediately.",
@@ -257,12 +251,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
             return self.search_enabled
         if name == "update_plan":
             return self.update_plan_enabled
-        if name == "update_goal":
-            return bool(goals.active(self.session))
         return self.permission_mode() != "read-only" or name in self.parallel_safe | {"poll_command"}
-
-    def _update_goal(self, status, evidence):
-        return goals.checkpoint(self.session, status, evidence)
 
     def _update_plan(self, plan, explanation=None):
         # The paired call in the session is the snapshot. Never run or approve steps here.
@@ -406,7 +395,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
             return
         if name in ("list_sessions", "send_message") and not getattr(self.session, "enabled", False):
             raise ToolError("Session messaging requires saved sessions.", "PERMISSION_DENIED")
-        if name in {"update_plan", "update_goal"} or not self.permitted(name):
+        if name == "update_plan" or not self.permitted(name):
             raise ToolError("Tool unavailable for this Agent or workspace.", "PERMISSION_DENIED")
         if name in ("web_search", "web_fetch"):
             raise ToolError("Web tool disabled.", "WEB_DENIED")
@@ -418,8 +407,6 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
             arguments = normalize_arguments(name, arguments, self._specs[name])
             self._validate(name, arguments)
             self._check_cancelled()
-            if (goal := goals.active(self.session)) and goals.limit(goal):
-                raise ToolError("Goal budget exhausted. Tool not executed.", "GOAL_LIMIT")
             result = getattr(self, "_" + name)(**arguments)
             return self._redact(result)
         except (ToolError, OSError, ValueError, TypeError) as exc:

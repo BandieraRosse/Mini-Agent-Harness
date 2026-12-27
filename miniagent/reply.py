@@ -1,8 +1,12 @@
 """Display a provisional response and reconcile it after validation."""
 
-from .messages import MessageDisplay, classify
+from . import goals, images
+from .activity import phase
+from .budget import request_size
+from .messages import MessageDisplay, classify, unapplied_marker
+from .prompts import instruction
 from .sessions import now
-from .transport import APIError
+from .transport import APIError, OutputLimitError
 
 
 def failure_diagnostic(session, error, stage):
@@ -52,6 +56,88 @@ def thought(message, mode):
     if mode != "summary" and message.get("reasoning_content") and message.get("deepseek_thinking") is not False:
         return message["reasoning_content"], True
     return message.get("reasoning_summary"), False
+
+
+def round_notice(number, rounds):
+    if not rounds or (number not in (1, 1 + rounds // 3, 1 + 2 * rounds // 3) and rounds - number >= 3):
+        return ""
+    count = rounds - number + 1
+    return (f"MiniAgent runtime: Remaining this run: {count} model {'reply' if count == 1 else 'replies'} "
+            "including this one. Reserve time for verification and a final answer. Report unfinished work honestly.")
+
+
+def continuation_prompt(agent, message):
+    if message.get("completion_deferred"):
+        return goals.continuation(agent.session)
+    if getattr(agent.client.config, "uses_responses", False):
+        return instruction("native_continue")
+    marker = unapplied_marker(message)
+    return instruction("phase_conflict").format(marker=marker) if marker else instruction("continue")
+
+
+def _review_request(agent, messages, tail):
+    config = agent.client.config
+    budget = agent.input_budget - images.reserve(agent.session)
+
+    def fits(prefix):
+        return request_size([*prefix, *tail], [], config, chars=agent.context_chars is not None) <= budget
+
+    if not fits(messages):
+        messages = agent.request_messages(budget=agent.input_budget - agent._size(tail))
+        if not fits(messages):
+            raise goals.GoalPause("目标复核上下文过长，已暂停。请压缩上下文后恢复。")
+    request = images.attach(messages, agent.session, config, agent.vision)
+    request = images.attach_tool_images(request, agent.session, config, agent.vision)
+    return [*request, *tail]
+
+
+def review_goal(agent, goal, messages, draft):
+    """One private, tool-free decision. Never dispatch or replay the review output."""
+    goal["evidence"] = ""
+    if agent._has_followup():
+        return None
+    session = agent.session
+    tail = [session.redact.value(draft), {"role": "user", "content": goals.REVIEW}]
+    request = _review_request(agent, messages, tail)
+    with phase(agent.ui, '正在复核目标'):
+        try:
+            response = agent.client.complete(request, [])
+        except OutputLimitError as error:
+            raise goals.GoalPause("目标复核输出超限，已暂停。") from error
+    session.record_usage(response.get("usage"))
+    agent.ui.check_cancelled()
+    if agent._has_followup():
+        return None
+    verdict, _, final, _ = validate_reply(response["choices"][0], session.messages)
+    if not final or verdict.get("refusal"):
+        raise goals.GoalPause("目标复核未返回有效判断，已暂停。")
+    status, reason = goals.decision(verdict.get("content"))
+    goal["evidence"] = session.redact(reason)[:300]
+    label = "继续" if status == "continue" else goals.STATUSES[status]
+    agent.ui.notice(f"目标复核 · {label}：{goal['evidence']}")
+    return None if status == "continue" else status
+
+
+class ReplyGuard:
+    """Bound non-working loops without treating three different updates as a stall."""
+
+    def __init__(self):
+        self.last = None
+        self.repeats = self.administrative = self.total = 0
+
+    def stalled(self, message, final):
+        calls = message.get("tool_calls") or []
+        if final or any(c["function"]["name"] != "update_plan" for c in calls):
+            self.last = None
+            self.repeats = self.administrative = self.total = 0
+            return False
+        text = (message.get("content") or "").strip()
+        self.repeats = self.repeats + 1 if text == self.last else 1
+        self.last = text
+        self.total += 1
+        if calls or message.get("completion_deferred"):
+            self.administrative += 1
+        return self.repeats >= 3 or self.administrative >= 3 or self.total >= 8
 
 
 class ReplyDisplay:

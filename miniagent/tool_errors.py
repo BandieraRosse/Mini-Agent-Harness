@@ -19,7 +19,6 @@ NEXT_ACTIONS = {
     "APPROVAL_FAILED": "Resolve the approval failure before requesting the action again.",
     "COMMAND_DENIED": "Respect the command restriction; do not bypass it.",
     "JOB_LIMIT": "Wait for or cancel an existing job before starting another.",
-    "GOAL_LIMIT": "Work stopped at the goal budget. Only the user can extend it.",
     "UNKNOWN_JOB": "Inspect actual state; do not replay the command automatically.",
     "INVALID_OFFSET": "Use a returned next_offset or tail_start_offset.",
     "COMMAND_TIMEOUT": "Inspect output and side effects before deciding whether to run again.",

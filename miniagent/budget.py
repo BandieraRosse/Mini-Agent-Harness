@@ -435,57 +435,6 @@ def _parse_numbered_lines(body):
     return lines or None
 
 
-def _matching_read_snapshot(seen_reads, path, digest, current_lines):
-    for prev_id, prev_digest, prev_lines in seen_reads.get(path, ()):
-        if prev_digest == digest:
-            return prev_id
-        if current_lines and prev_lines and all(
-            no in prev_lines and prev_lines[no] == text for no, text in current_lines.items()
-        ):
-            return prev_id
-    return None
-
-
-def _shared_edge(lines, previous, reverse):
-    """Leave two matching lines visible beside any new or edited text."""
-    count = 0
-    for n in reversed(lines) if reverse else lines:
-        if lines[n] != previous.get(n):
-            break
-        count += 1
-    return max(0, count - 2)
-
-
-def _reuse_edges(projected, meta, body, lines, snapshots):
-    """Point only at rows that are fully visible in a single prior tool result."""
-    if not snapshots or not lines or len(body) < 1200:
-        return None
-    best = 0
-    for call_id, _, previous in snapshots:
-        if not previous:
-            continue
-        left = _shared_edge(lines, previous, False)
-        right = _shared_edge(lines, previous, True)
-        if left + right > best:
-            best = left + right
-            start, end, source = left, len(lines) - right, call_id
-    if not best:
-        return None
-    first = next(iter(lines))
-    spans = []
-    if start:
-        spans.append([first, first + start - 1])
-    if end < len(lines):
-        spans.append([first + end, first + len(lines) - 1])
-    visible = "\n".join(body.split("\n")[start:end])
-    updated = dict(meta, reuse_lines=spans, from_call=source,
-                   note="Omitted ranges are identical to the indicated earlier read.")
-    content = _format_text_observation(updated, visible)
-    if len(projected["content"]) - len(content) < 800:
-        return None
-    return {**projected, "content": content}, visible
-
-
 def _dedup_read_file(projected, seen_reads, truncated):
     meta, body = parse_observation(projected["content"])
     if (meta.get("ok") is not True or meta.get("next_column")
@@ -494,27 +443,22 @@ def _dedup_read_file(projected, seen_reads, truncated):
     path = meta.get("path")
     if not isinstance(path, str) or not path:
         return projected
-    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    current_lines = _parse_numbered_lines(body)
-    prev_id = _matching_read_snapshot(seen_reads, path, digest, current_lines)
-    if prev_id is not None:
-        pointer = {"ok": True, "path": path, "unchanged_since": prev_id,
-                   "note": "Identical to earlier read in active context; reuse that snapshot."}
-        if current_lines:
-            pointer["lines"] = [next(iter(current_lines)), next(reversed(current_lines))]
-        for field in ("total_lines", "next_offset", "truncated", "remaining_headings"):
-            if field in meta:
-                pointer[field] = meta[field]
-        return {**projected, "content": json.dumps(pointer, ensure_ascii=False, separators=(",", ":"))}
-    if not truncated:
-        snapshots = seen_reads.setdefault(path, [])
-        if reuse := _reuse_edges(projected, meta, body, current_lines, snapshots):
-            projected, body = reuse
-            # Future references must never rely on rows already omitted here.
-            digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-            current_lines = _parse_numbered_lines(body)
-        snapshots.append((projected["tool_call_id"], digest, current_lines))
-    return projected
+    # Keep focused rereads, overlapping pages and edited files contiguous.
+    previous = seen_reads.get(path)
+    if not previous or body != previous[1]:
+        if not truncated:
+            seen_reads[path] = (projected["tool_call_id"], body)
+        else:
+            seen_reads.pop(path, None)
+        return projected
+    pointer = {"ok": True, "path": path, "unchanged_since": previous[0],
+               "note": "Identical to earlier read in active context; reuse that snapshot."}
+    if lines := _parse_numbered_lines(body):
+        pointer["lines"] = [next(iter(lines)), next(reversed(lines))]
+    for field in ("total_lines", "next_offset", "truncated", "remaining_headings"):
+        if field in meta:
+            pointer[field] = meta[field]
+    return {**projected, "content": json.dumps(pointer, ensure_ascii=False, separators=(",", ":"))}
 
 
 _PRIVATE_MESSAGE_KEYS = frozenset({
@@ -571,7 +515,6 @@ class PromptCalibration:
 
     @staticmethod
     def _digest(messages, schemas, config):
-        import hashlib
         key = [getattr(config, k, None) for k in ("provider", "base_url", "model", "uses_responses",
                                                  "search_mode", "reasoning_effort", "grammar_mode")]
         return hashlib.sha256(json.dumps([key, messages, schemas], ensure_ascii=False).encode()).hexdigest()

@@ -85,6 +85,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(Preferences().config().model, "deep-model")
         self.assertNotIn("account", restarted.data)
 
+    def test_retry_limit_survives_model_changes_including_zero(self):
+        prefs = Preferences()
+        self.assertEqual(prefs.config().max_retries, 2)
+        for limit in (0, 5):
+            prefs.data.update(max_retries=limit, max_retry_after=30)
+            prefs.save(prefs.config(model="other"))
+            config = Preferences().config()
+            self.assertEqual((config.max_retries, config.max_retry_after), (limit, 30))
+        prefs.data["max_retries"] = False
+        with self.assertRaisesRegex(ValueError, "max_retries"):
+            prefs.config()
+
     def test_modes_persist_and_effort_is_per_model(self):
         prefs = Preferences()
         prefs.save(Config(model="first", reasoning_effort="high"))

@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 
 DEFAULT_OUTPUT_TOKENS = 32_768
+DEFAULT_MAX_RETRIES = 2
 DEFAULT_MAX_RETRY_AFTER = 180
 
 PROVIDERS = {
@@ -112,6 +113,7 @@ class Preferences:
         profile = self.data.get("profiles", {}).get(provider, {})
         model = model or profile.get("model")
         return Config(provider=provider, model=model,
+                      max_retries=self.data.get("max_retries", DEFAULT_MAX_RETRIES),
                       max_retry_after=self.data.get("max_retry_after", DEFAULT_MAX_RETRY_AFTER),
                       api_mode=profile.get("api_mode", "auto") if not base_url else "auto",
                       thinking_display=self.data.get("thinking_display", "auto"),
@@ -154,7 +156,7 @@ class Preferences:
                                          api_mode=config.api_mode, efforts=levels)
         data = dict(version=1, provider=config.provider, profiles=profiles,
                     thinking_display=config.thinking_display)
-        for key in ("search", "search_mode", "terminal", "max_retry_after"):
+        for key in ("search", "search_mode", "terminal", "max_retries", "max_retry_after"):
             if key in self.data:
                 data[key] = self.data[key]
         self._write(data)
@@ -210,7 +212,7 @@ class Config:
     model: str | None = None
     base_url: str | None = None
     timeout: float = 120.0
-    max_retries: int = 2
+    max_retries: int = DEFAULT_MAX_RETRIES
     max_tokens: int = DEFAULT_OUTPUT_TOKENS
     api_mode: str = "auto"
     reasoning_effort: str = "auto"

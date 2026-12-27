@@ -130,9 +130,11 @@ def _check_modes(data, manifest):
     if "resume_after" in manifest:
         step = manifest["resume_after"]
         if (not data["goal"] or type(step) is not int or not 0 < step < data["steps"]
-                or manifest.get("check") != "git diff --check"):
+                or ("check" in manifest and manifest["check"] != "git diff --check")):
             raise ValueError("Invalid restart configuration")
-        data.update(resume_after=step, check="git diff --check")
+        data["resume_after"] = step
+        if "check" in manifest:
+            data["check"] = manifest["check"]
 
 
 def _outcome(report, row, iid):
@@ -149,7 +151,9 @@ def _flags(data, row):
     if "review_sha256" in data:
         fields.extend(("reviewed", "patch_changed"))
     if "resume_after" in data:
-        fields.extend(("restarted", "check_passed"))
+        fields.append("restarted")
+        if "check" in data:
+            fields.append("check_passed")
     if any(type(row.get(field)) is not bool for field in fields):
         raise ValueError("Invalid experiment counters")
     result = {key: row[key] for key in fields}

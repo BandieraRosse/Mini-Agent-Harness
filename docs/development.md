@@ -77,7 +77,7 @@ python scripts/dev.py test-changed --base main
 
 - 没有改动或只改了说明文档时，运行 `test-fast`。它固定覆盖核心循环、Goal、CLI、配置、工具协议、读取快照和部分显示逻辑。
 - 遇到未映射的源码、共享测试辅助文件、删除的测试或 Git 不可用时，回退到完整默认回归。增加常用映射时，同步检查相关模块及 `tests/test_dev.py`。
-- 快速选择只用于迭代。目标模式需要完整验收时，可指定 `--goal-check "python scripts/dev.py check"`。
+- 快速选择只用于迭代。需要完整验收时，可在目标正文中明确要求运行 `python scripts/dev.py check` 并报告结果。
 
 用 `python scripts/dev.py test-profile` 跑一次完整默认回归，列出最慢的 20 项、各模块累计用时和当前测试解释器观察到的 `subprocess.Popen` 调用数。总耗时包含发现测试，模块耗时仅累加各用例（含单项准备与清理）。进程计数从测试运行开始，不追踪孙进程或记录命令参数。仅在整轮通过时，将总秒数写入已忽略的 `tmp/test-profile-*.json`，按平台和 Python 主次版本保留最近 5 次，显示中位数和总体标准差。比较时注意测试数量、跳过项及系统负载。
 

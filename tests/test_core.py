@@ -658,7 +658,7 @@ class AgentTests(StorageCase):
         self.assertIn("result_ref", json.loads(previewed[1]["content"]))
         self.assertNotIn("unchanged_since", previewed[3]["content"])
 
-    def test_model_history_deduplicates_unchanged_read_file_subsets_and_preserves_metadata(self):
+    def test_model_history_preserves_focused_rereads_and_metadata(self):
         from miniagent.budget import model_history, model_observation
         full_lines = [f"{i}: line content number {i:03d}" for i in range(1, 41)]
         subset_body = "\n".join(full_lines[9:25])
@@ -678,9 +678,8 @@ class AgentTests(StorageCase):
             {"role": "tool", "tool_call_id": "r3", "content": edited_raw},
         ]
         projected = list(model_history(history))
-        sub = json.loads(projected[3]["content"])
-        self.assertEqual(sub["unchanged_since"], "r1")
-        self.assertEqual(sub["lines"], [10, 25])
+        sub, focused = parse_observation(projected[3]["content"])
+        self.assertEqual(focused, subset_body)
         _, edited_body = parse_observation(projected[5]["content"])
         self.assertIn("16: edited line content 016", edited_body)
 

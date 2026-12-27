@@ -253,10 +253,7 @@ def show_stop(app, *, paused):
     ui.end_stream()
     if not paused and ui.editor is None:
         app.processes.cancel_all()
-    from .goals import continuing
-    if continuing(app.agent) and app.session.data["goal"]["status"] == "budget_limited":
-        ui.notice("用 /goal 查看目标，用 /goal resume 调整预算后继续。")
-    elif paused:
+    if paused:
         ui.notice("已暂停，可用 /continue 继续。" if app.agent.can_continue else "操作已中断。")
     else:
         ui.notice("当前工作已中断；输入 /continue 可继续任务。" if app.agent.can_continue

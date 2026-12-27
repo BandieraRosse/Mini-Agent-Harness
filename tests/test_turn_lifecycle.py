@@ -574,6 +574,17 @@ class TurnLifecycleTests(StorageCase):
         self.assertNotIn("Continue the current task after your commentary", reminder)
         self.assertEqual(self.session.messages[1]["phase"], "commentary")
 
+    def test_distinct_commentary_has_room_but_cannot_loop_forever(self):
+        def progress(i):
+            response = completion(f"finding {i}")
+            response["choices"][0]["message"]["phase"] = "commentary"
+            return response
+        agent = self.agent(*(progress(i) for i in range(3)), completion("done"))
+        self.assertTrue(agent.run("check"))
+        agent = self.agent(*(progress(i) for i in range(8)))
+        self.assertFalse(agent.run("another check"))
+        self.assertEqual(self.session.data["status"], "stalled")
+
     def test_repeated_commentary_stops_instead_of_relooping(self):
         repeated = [completion("[commentary]\nStill checking") for _ in range(3)]
         for response in repeated:

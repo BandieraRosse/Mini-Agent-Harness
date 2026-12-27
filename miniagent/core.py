@@ -19,17 +19,14 @@ from .api import APIError
 from .transport import OutputLimitError
 from .config import DEFAULT_OUTPUT_TOKENS
 from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute, observation, track_job
-from .messages import unapplied_marker
-from .reply import ReplyDisplay, discard_reply, failure_diagnostic, validate_reply
+from .reply import (ReplyDisplay, ReplyGuard, continuation_prompt, discard_reply, failure_diagnostic,
+                    review_goal, round_notice, validate_reply)
 from .budget import CONTEXT_TOKENS, PromptCalibration, context_usage_key, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
-from .prompts import active_messages, collect_turn_skills, fixed_messages, inject_sudo_notice, instruction
+from .prompts import active_messages, collect_turn_skills, fixed_messages, inject_sudo_notice
 from .responses import sync_cache_key
 from .tools.messaging import SessionChannel
 
 
-# A well-behaved turn continues with tool calls or a final answer; stop instead of
-# re-asking a model that keeps resending commentary text.
-COMMENTARY_LIMIT = 3
 INTERACTIVE_WAIT_MS = 30_000
 RESUMABLE = {'interrupted', 'limit', 'waiting_jobs', 'awaiting_model', 'stalled'}
 
@@ -430,19 +427,20 @@ class Agent:
     def _round_range(self):
         return itertools.count(1) if self.max_rounds is None else range(1, self.max_rounds + 1)
 
-    def _record_reply(self, message, response, display, blockers, number):
+    def _record_reply(self, message, response, display, number):
         turn = self.session.data["active_turn"]
         round_no = int(turn.get("rounds") or 0) + 1
         turn["rounds"] = round_no
         self.ui.current_round = round_no
         self.session.append(message, counts={**usage_counts(response.get("usage")), "round": round_no})
-        display.reconcile(message, admitted=not (message.get("completion_deferred")))
+        deferred = bool(message.get("completion_deferred"))
+        display.reconcile(message, admitted=not deferred)
         if message.get("tool_calls"):
             return
         self.ui.usage(response.get("usage") or {})
         if self.phase_diagnostics and message.get("phase") is None:
             diagnostic = {**response.get("phase_diagnostic", {}), "round": number,
-                          "stage": "reply", "phase": "missing", "deferred": bool(blockers)}
+                          "stage": "reply", "phase": "missing", "deferred": deferred}
             self.ui.notice("阶段诊断：" + json.dumps(diagnostic, sort_keys=True))
 
     def _append_user(self, prompt, refs=None):
@@ -458,12 +456,11 @@ class Agent:
         jobs = self.session.data.get('active_turn', {}).get('jobs')
         followup = append_followups(self.ui, self._append_user, jobs, getattr(self.tools, 'process_manager', None))
         received = self.inbox.drain() or followup
-        if received:
-            goals.invalidate_check(self.session)
+        if received and (goal := goals.active(self.session)):
+            goal["evidence"] = ""
         return received
 
     def _prepare_request(self, managed_wait, wait_before_request, resuming):
-        goals.check(self.session)
         self.ui.check_cancelled()
         followup = self._append_pending_inputs()
         pending_jobs = self._completion_blockers()
@@ -498,24 +495,25 @@ class Agent:
             followup = True
         return followup, prefix if prefix and not compacted else self.request_messages()
 
-    def _request_reply(self, pending_jobs, number, messages):
-        goals.check(self.session)
-        audit = goals.needs_audit(self.session)
-        display = ReplyDisplay(self.ui, self.client.config, pending_jobs or audit)
-        callbacks = display.callbacks()
-        if self.phase_diagnostics:
-            callbacks["phase_diagnostics"] = True
+    def _work_request(self, messages, number):
         self.inbox.inject(messages, lambda batch: self._request_size(batch) <= self.input_budget)
         inject_sudo_notice(messages, self.tools, lambda batch: self._request_size(batch) <= self.input_budget)
-        original = messages
-        if note := goals.budget_notice(self.session, number, self.max_rounds):
+        if note := round_notice(number, self.max_rounds):
             candidate = [*messages, {"role": "user", "content": note}]
             if self._request_size(candidate) <= self.input_budget:
                 messages = candidate
         if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
-        request = images.attach_tool_images(request, self.session, self.client.config, self.vision)
+        return images.attach_tool_images(request, self.session, self.client.config, self.vision)
+
+    def _request_reply(self, pending_jobs, number, messages):
+        goal = goals.active(self.session)
+        display = ReplyDisplay(self.ui, self.client.config, pending_jobs or goal)
+        callbacks = display.callbacks()
+        if self.phase_diagnostics:
+            callbacks["phase_diagnostics"] = True
+        request = self._work_request(messages, number)
         schemas = self.tools.schemas
         response = self.client.complete(request, schemas, **callbacks)
         self.session.record_usage(response.get("usage"))
@@ -524,24 +522,32 @@ class Agent:
         self.session.data.pop("last_failure", None)
         display.finish_summary(message, ids)
         blockers = self._completion_blockers() if not calls else []
-        if final and (blockers or audit or (goals.active(self.session) and self._has_followup())):
-            message["completion_deferred"] = True
-            final = bool(blockers)
         self.session.data["status"] = "running"
-        if request is original:
-            reply = next(model_history([message]))
+        reply = next(model_history([message]))
+        if request is messages:
             self.calibration.observe(messages, schemas, self.client.config, response.get("usage"), reply)
             self.session.data["context_measurement"] = self.calibration.measurement
-        self._record_reply(message, response, display, blockers, number)
-        return message, calls, final, blockers, response.get("usage") or {}
+        decision = None
+        if final and (blockers or goal):
+            message["completion_deferred"] = True
+        try:
+            if final and goal and not blockers:
+                decision = review_goal(self, goal, messages, reply)
+                final = bool(decision)
+                if final:
+                    message.pop("completion_deferred")
+        finally:
+            self._record_reply(message, response, display, number)
+        return message, calls, final, blockers, response.get("usage") or {}, decision
 
-    def _finish_or_continue(self, message, final, blockers, commentary_rounds, number):
+    def _finish_or_continue(self, message, final, blockers, decision, number):
         """Return True/False for a terminal state, None for another request."""
         if final and not blockers:
             if self._has_more_rounds(number) and self._append_pending_inputs():
                 return None
             self._flush_turn_elapsed()
-            goals.finish(self.session)
+            if decision:
+                self.session.data["goal"]["status"] = decision
             self.session.data["status"] = "complete"
             self.session.save()
             return True
@@ -549,20 +555,7 @@ class Agent:
             self.ui.notice("必需任务尚未完成或结果未被观察，继续检查后再收尾。")
             continuation = "Final answer deferred. Required job results must be observed: " + json.dumps(blockers)
         else:
-            if commentary_rounds >= COMMENTARY_LIMIT:
-                self._flush_turn_elapsed()
-                self.session.data["status"] = "stalled"
-                self.session.save()
-                self.ui.notice("连续多次仅输出中间说明且没有进展；任务未标记完成，请检查回复阶段。")
-                return False
-            if message.get("completion_deferred"):
-                self.ui.notice("目标尚未验收，继续核对完成条件。")
-                continuation = goals.CONTINUE
-            elif getattr(self.client.config, "uses_responses", False):
-                continuation = instruction("native_continue")
-            else:
-                marker = unapplied_marker(message)
-                continuation = instruction("phase_conflict").format(marker=marker) if marker else instruction("continue")
+            continuation = continuation_prompt(self, message)
         self.session.append({"role": "user", "content": "MiniAgent runtime: " + continuation})
         return None
 
@@ -631,7 +624,8 @@ class Agent:
     def _run(self, prompt, *, managed_wait=False, refs=None):
         self._begin_turn(prompt, refs)
         self.inbox.start()
-        commentary_rounds, stage, retried_output, wait_before_request = 0, 'waiting_jobs', False, prompt is None
+        guard = ReplyGuard()
+        stage, retried_output, wait_before_request = 'waiting_jobs', False, prompt is None
         try:
             for number in self._round_range():
                 stage = "waiting_jobs"
@@ -639,9 +633,9 @@ class Agent:
                 stage = "model_request"
                 followup, prefix = self._prepare_context(followup)
                 if followup:
-                    commentary_rounds = 0
+                    guard = ReplyGuard()
                 try:
-                    message, calls, final, blockers, usage = self._request_reply(pending, number, prefix)
+                    message, calls, final, blockers, usage, decision = self._request_reply(pending, number, prefix)
                 except OutputLimitError:
                     if retried_output or not self._has_more_rounds(number):
                         raise
@@ -654,13 +648,18 @@ class Agent:
                 if calls:
                     stage = "tool_execution"
                     self._dispatch_calls(calls, usage)
-                    commentary_rounds = 0
+                if guard.stalled(message, final):
+                    if self._has_more_rounds(number) and self._append_pending_inputs():
+                        guard = ReplyGuard()
+                        continue
+                    self._flush_turn_elapsed()
+                    self.session.data["status"] = "stalled"
+                    self.session.save()
+                    self.ui.notice("连续多轮只有中间说明、计划或未通过的答复，已暂停。可用 /continue 继续。")
+                    return False
+                if calls:
                     continue
-                commentary_rounds = 0 if final else commentary_rounds + 1
-                if commentary_rounds >= COMMENTARY_LIMIT and self._has_more_rounds(number) and self._append_pending_inputs():
-                    commentary_rounds = 0
-                    continue
-                outcome = self._finish_or_continue(message, final, blockers, commentary_rounds, number)
+                outcome = self._finish_or_continue(message, final, blockers, decision, number)
                 if outcome is not None:
                     return outcome
             stage = "waiting_jobs"
@@ -686,7 +685,6 @@ class Agent:
             name = function.get("name", "unknown")
             self.ui.tool(name, function.get("arguments", ""), call_id=call["id"])
             result, elapsed, started = future.result() if future is not None else timed_execute(self.tools, call)
-            goals.observe(self.session, function, result)
             track_job(self.session.data, name, result)
             self._edit_recovery.observe(name, result)
             entry = observation(call["id"], result, elapsed, started - self._turn_started, future is not None)

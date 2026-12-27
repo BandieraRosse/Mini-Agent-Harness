@@ -90,27 +90,27 @@ class CLITests(StorageCase):
             self.assertNotIn(private, str(rows))
 
     def test_json_resume_excludes_old_results_and_deferred_answers(self):
-        from tests.test_goals import report, tools
+        from tests.test_goals import review
         code, first, _ = self.invoke(["--goal", "--max-rounds", "1", "--json", "inspect"],
-                                     [completion("discarded")], events=True)
+                                     [completion("discarded"), review("continue")], events=True)
         self.assertEqual(code, 1)
         self.assertEqual(first[-1]["status"], "paused")
         self.assertTrue(first[1]["deferred"])
         self.assertNotIn("discarded", str(first))
         code, second, _ = self.invoke(["--goal", "--resume", first[0]["session_id"], "--json"],
-                                      [tools(report("blocked")), completion("needs data")], events=True)
+                                      [completion("needs data"), review("blocked")], events=True)
         self.assertEqual(code, 1)
         self.assertEqual(second[0], first[0])
         self.assertGreater(second[1]["index"], first[1]["index"])
-        progress = dict(used_tokens=0, usage_missing=True, token_limit=None, deadline_unix=None, check_passed=None)
+        progress = dict(used_tokens=0, usage_missing=True)
         self.assertEqual(second[-1], dict(type="run.finished", text="needs data", status="blocked", exit_code=1,
                                           goal_progress=progress))
         self.assertNotIn("discarded", str(second))
 
-    def test_json_goal_rechecks_failed_command_after_resume(self):
+    def test_json_goal_reviews_after_observing_required_job_across_resume(self):
         from tests.process_fixtures import python_commands
         from tests.test_core import call
-        from tests.test_goals import metered, report, tools
+        from tests.test_goals import metered, review, tools
 
         python_command = python_commands(self)
         command = python_command("from pathlib import Path; open('runs','a').write('x'); "
@@ -122,7 +122,7 @@ class CLITests(StorageCase):
             return tools(call(cid, args, "run_command"))
 
         def run(options, replies, exit_code):
-            code, rows, _ = self.invoke([*flags, "--max-rounds", str(len(replies)), *options],
+            code, rows, _ = self.invoke([*flags, "--max-rounds", "3", *options],
                                         [metered(reply) for reply in replies], events=True)
             self.assertEqual(sum(r.get("name") == "run_command" for r in rows), 1)
             results = {r["call_id"]: r for r in rows if r["type"] == "tool.result"}
@@ -131,41 +131,36 @@ class CLITests(StorageCase):
             self.assertNotIn(command, str(rows))
             return code, rows, results
 
-        code, first, results = run(["--goal-check", command, "verify"],
-                                   [launch("bad"), completion("premature"), tools(report(cid="wrong"))], 7)
+        code, first, results = run(["verify"], [launch("bad"), completion("premature"),
+                                                completion("failed"), review("continue", "Check failed")], 7)
         self.assertEqual((code, first[-1]["status"]), (1, "paused"))
-        self.assertFalse(results["wrong"]["ok"])
-        self.assertFalse(first[-1]["goal_progress"]["check_passed"])
+        self.assertTrue(first[-2]["deferred"])
         self.assertEqual((self.workspace / "runs").read_bytes(), b"x")
 
         (self.workspace / "ready").touch()
         code, second, results = run(["--resume", first[0]["session_id"]],
-                                    [tools(report(cid="stale")), launch("good"), completion("premature"),
-                                     tools(report(cid="audit")), completion("verified")], 0)
+                                    [launch("good"), completion("premature"), completion("verified"), review()], 0)
         self.assertNotIn("bad", results)
         self.assertEqual((self.workspace / "runs").read_bytes(), b"xx")
-        self.assertFalse(results["stale"]["ok"])
-        self.assertTrue(results["audit"]["ok"])
+        self.assertFalse(second[-2]["deferred"])
         self.assertEqual((code, second[-1]["status"], second[-1]["text"]), (0, "complete", "verified"))
-        self.assertTrue(second[-1]["goal_progress"]["check_passed"])
         self.assertEqual(second[-1]["goal_progress"]["used_tokens"], 8 * 14)
 
     def test_json_reports_goal_totals_across_restarts_without_exporting_the_contract(self):
-        from tests.test_goals import metered, report, tools
-        code, first, _ = self.invoke(["--json", "--goal", "--goal-tokens", "14", "--goal-check",
-                                      "echo private-check", "private-objective"],
-                                     [metered(completion("draft"))], events=True)
-        self.assertEqual((code, first[-1]["status"]), (1, "budget_limited"))
+        from tests.test_goals import metered, review
+        code, first, err = self.invoke(["--json", "--goal", "--max-rounds", "1", "private-objective"],
+                                       [metered(completion("draft")), metered(review("continue", "private-gap"))],
+                                       events=True)
+        self.assertEqual((code, first[-1]["status"]), (1, "paused"))
+        self.assertIn("目标复核 · 继续：private-gap", err)
         self.assertEqual(first[-1]["goal_progress"], first[1]["goal_progress"])
-        self.assertEqual(first[1]["goal_progress"]["used_tokens"], 14)
-        code, second, _ = self.invoke(["--json", "--goal", "--resume", first[0]["session_id"],
-                                       "--goal-tokens", "100"],
-                                      [metered(tools(report("blocked"))), metered(completion("blocked"))],
+        self.assertEqual(first[1]["goal_progress"]["used_tokens"], 28)
+        code, second, _ = self.invoke(["--json", "--goal", "--resume", first[0]["session_id"]],
+                                      [metered(completion("blocked")), metered(review("blocked"))],
                                       events=True)
         self.assertEqual(code, 1)
-        self.assertEqual(second[1]["goal_progress"]["used_tokens"], 28)
-        self.assertEqual(second[-1]["goal_progress"], dict(used_tokens=42, usage_missing=False,
-                         token_limit=100, deadline_unix=None, check_passed=False))
+        self.assertEqual(second[1]["goal_progress"]["used_tokens"], 56)
+        self.assertEqual(second[-1]["goal_progress"], dict(used_tokens=56, usage_missing=False))
         self.assertNotIn("private-", str(first + second))
 
     def test_json_failure_and_no_permission_bypass(self):
@@ -191,16 +186,17 @@ class CLITests(StorageCase):
             self.assertEqual("## Planning" in requests[0][0]["content"], bool(flags))
 
     def test_goal_cli_explicit_resume_and_clear(self):
-        from tests.test_goals import report, tools
+        from tests.test_goals import review
         code, output, _, _ = self.invoke(["--goal", "--max-rounds", "1", "-p", "verify"],
-                                         [tools(report("active", "read files", "progress"))])
+                                         [completion("unverified draft"), review("continue")])
         self.assertEqual(code, 1, output)
         self.assertIn("已暂停", output)
         code, output, requests, _ = self.invoke(["--resume"], stdin="/goal\n/quit\n")
         self.assertEqual(code, 0, output)
-        self.assertIn("read files", output)
+        self.assertIn("verify", output)
+        self.assertNotIn("unverified draft", output)
         self.assertFalse(requests)
-        code, output, requests, _ = self.invoke(["--resume", "--goal"], [tools(report()), completion("finished")])
+        code, output, requests, _ = self.invoke(["--resume", "--goal"], [completion("finished"), review()])
         self.assertEqual(code, 0, output)
         self.assertIn("finished", output)
         self.assertIn("已完成", output)
@@ -211,22 +207,23 @@ class CLITests(StorageCase):
         self.assertFalse(requests)
 
     def test_goal_slash_command_and_cli_blocked_exit(self):
-        from tests.test_goals import report, tools
-        code, output, requests, _ = self.invoke(["--read-only", "--no-save"], [tools(report()), completion()],
+        from tests.test_goals import review
+        code, output, requests, _ = self.invoke(["--read-only", "--no-save"], [completion(), review()],
                                                 stdin="/goal inspect\n/goal\n/quit\n")
         self.assertEqual(code, 0, output)
         self.assertIn("已完成", output)
         self.assertEqual(requests[0][-1]["content"], "inspect")
-        code, output, _, _ = self.invoke(["--goal", "inspect"], [tools(report("blocked")), completion()])
+        code, output, _, _ = self.invoke(["--goal", "inspect"], [completion("missing data"), review("blocked")])
         self.assertEqual(code, 1, output)
         self.assertIn("受阻", output)
+        self.assertEqual(self.reconnect_flags, [False, False])
 
     def test_goal_flag_constraints(self):
         from miniagent.cli import parse_options
         for args in (["--goal"], ["--goal-until", "09:00", "-p", "work"],
                      ["--goal-check", "test", "work"], ["--goal", "--resume", "--goal-check", "test"],
                      ["--goal", "--view", "latest"], ["--goal", "--resume", "--clarify"],
-                     ["--goal", "-p", "work", "--goal-tokens", "-1"]):
+                     ["--goal", "-p", "work", "--goal-tokens", "100"]):
             with self.subTest(args=args), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 parse_options(args)
 

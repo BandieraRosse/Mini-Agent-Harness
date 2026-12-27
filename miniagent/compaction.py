@@ -5,7 +5,6 @@ import time
 from dataclasses import dataclass, replace
 from collections import Counter
 
-from . import goals
 from .history_preview import description, line_source, message_kind
 from .prompts import instruction
 from .stale_reads import deprioritize_stale_batch, stale_read_ids
@@ -398,7 +397,6 @@ def repair_keep(agent, report, started, index, refs, discarded):
         log["keep_retry_skipped"] = "window"
         return {}
     agent.ui.check_cancelled()
-    goals.check(agent.session)
     retry = log["keep_retry"] = {}
     try:
         response = timed_request(agent.ui, report, started, lambda: agent.client.complete(
@@ -635,7 +633,6 @@ def checked_memory(client, session, ui, report, memory, b):
 
 
 def shorten_memory(client, session, report, memory, b):
-    goals.check(session)
     report.diagnostics["retry_count"] = 1
     request = [{"role": "user", "content": (
         f"仅精简以下摘要，从 {len(memory)} 字符缩至约 {b.summary_target_chars} 字符。"

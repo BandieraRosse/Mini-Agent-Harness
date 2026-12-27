@@ -188,10 +188,10 @@ def run_agent(box, prompt, config, key, args, *, snapshot=None):
                 agent = MeasuredAgent(client, session, tools, fixed, ui, max_rounds=steps, **window)
                 ui._cancel_event = client.cancel_event = processes.cancel_event = cancel
                 if args.goal:
-                    from miniagent.goals import Options, pursue
-                    check = "git diff --check" if args.resume_after and not resume else None
-                    opts = Options(resume=resume, check=check) if args.resume_after else Options()
-                    pursue(agent, None if resume else prompt, opts, interactive=False)
+                    from miniagent import goals
+                    # The runner also accepts archived source trees predating model review.
+                    legacy = [goals.Options(resume=resume)] if hasattr(goals, "Options") else []
+                    goals.pursue(agent, None if resume else prompt, *legacy, interactive=False)
                     return session.data["goal"]["status"]
                 complete = agent.run(prompt, interactive=False)
                 if complete and snapshot and len(usage) < steps and not cancel.is_set():
@@ -229,7 +229,7 @@ def run_agent(box, prompt, config, key, args, *, snapshot=None):
         timer.cancel()
     extra = {}
     if args.resume_after:
-        extra = dict(restarted=restarted, check_passed=session.data.get("goal", {}).get("passed") is True)
+        extra = dict(restarted=restarted)
     return {"stop": stop, "seconds": round(time.monotonic() - started, 2), **extra, **compression,
             **metrics(session.messages, usage)}
 
@@ -336,7 +336,7 @@ def options():
     parser.add_argument("--goal", action="store_true", help="Exercise the opt-in goal loop")
     parser.add_argument("--review", action="store_true", help="Review once in the same session, saving both patches")
     parser.add_argument("--resume-after", type=int, metavar="N",
-                        help="Pause goal after N replies, reload from disk and require git diff --check")
+                        help="Pause goal after N work replies and reload from disk")
     parser.add_argument("--reference", action="store_true", help="Use the local mini-SWE-agent adapter")
     args = parser.parse_args()
     if not args.source and not args.grade:
@@ -367,7 +367,7 @@ def save_manifest(args, commit, config, images, template):
     if args.context_tokens:
         manifest["context_tokens"] = args.context_tokens
     if args.resume_after:
-        manifest.update(resume_after=args.resume_after, check="git diff --check")
+        manifest.update(resume_after=args.resume_after)
     if args.reference:
         manifest["harness"] = "mini-swe-agent-" + version("mini-swe-agent")
     if args.review:

@@ -82,6 +82,15 @@ class VerifiedReportTests(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 report.collect(self.run)
 
+    def test_restart_without_legacy_command_does_not_report_a_check(self):
+        self.save("manifest", dict(self.manifest, goal=True, resume_after=3))
+        for iid in self.ids:
+            self.save(iid, dict(self.row, instance_id=iid, patch_bytes=5 if iid == self.a else 0,
+                                restarted=True))
+        stats = report.aggregate(report.collect(self.run))
+        self.assertEqual(stats["restarted"], 2)
+        self.assertNotIn("check_passed", stats)
+
     def test_restart_check_and_resolution_are_independent(self):
         self.save("manifest", dict(self.manifest, goal=True, resume_after=3, check="git diff --check"))
         for iid in self.ids:

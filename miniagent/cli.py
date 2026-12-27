@@ -42,7 +42,7 @@ def nonnegative(value):
 
 
 def _terminal_options(result):
-    goal_commands.add_options(result, positive_int)
+    goal_commands.add_options(result)
     result.add_argument("--clarify", action="store_true", help="Clarify the next new task before execution")
     result.add_argument("--max-questions", type=positive_int, default=3, help="Maximum answers per clarification (default 3)")
     result.add_argument("--no-auto-title", action="store_true", help="Use the first message as title without an extra model request")
@@ -309,8 +309,7 @@ class Application:
             self.manager.menu()
         self.queue_files(args.image)
         if task or args.goal:
-            goal = goal_commands.options(args, task) if args.goal else None
-            return 0 if self.run_task(task, interactive=False, goal=goal) else 1
+            return 0 if self.run_task(task, interactive=False, goal=args.goal) else 1
         return self.interact()
 
     def configure_terminal(self):
@@ -610,8 +609,8 @@ class Application:
         self.agent.tools.search_mode = config.search_mode
         self.ui.thinking_display = config.thinking_display
 
-    def run_task(self, prompt=None, *, interactive=True, goal=None):
-        from .goals import Options, continuing, pursue
+    def run_task(self, prompt=None, *, interactive=True, goal=False):
+        from .goals import continuing, pursue
         self.manager.prepare_write()
         if prompt is not None and not prompt.strip():
             return False
@@ -626,13 +625,12 @@ class Application:
         if self.pending_images and prompt:
             images.require_images(self.config, self.args.vision)
             attachments, self.pending_images = self.pending_images, []
-        if prompt is None and goal is None and continuing(self.agent):
-            goal = Options(resume=True)
+        goal = goal or (prompt is None and continuing(self.agent))
         if stream := getattr(self.args, "events", None):
-            stream.start(self.session, goal is not None)
+            stream.start(self.session, goal)
         def action():
             options = dict(interactive=interactive and self.ui.tty, attachments=attachments)
-            return (pursue(self.agent, prompt, goal, **options) if goal else
+            return (pursue(self.agent, prompt, **options) if goal else
                     self.agent.run(prompt, **options))
         result = self.ui.run_action(action,
                                     client=self.agent.client, processes=self.processes, allow_input=True)

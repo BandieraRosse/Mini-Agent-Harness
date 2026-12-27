@@ -53,8 +53,6 @@ class Events:
         # Include earlier runs and compression without exposing the command or objective.
         return {"goal_progress": {
             "used_tokens": goal["used"], "usage_missing": bool(goal.get("missing")),
-            "token_limit": goal.get("tokens"), "deadline_unix": goal.get("until"),
-            "check_passed": goal.get("passed", False) if goal.get("check") else None,
         }}
 
     def on_message(self, _prompt):
