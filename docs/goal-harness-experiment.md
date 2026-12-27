@@ -79,6 +79,17 @@
 
 第一次有 21 次压缩集中在 Django 10554，该题触及 900 秒时限。针对大批工具结果可能直接撑破压缩请求的情况，后续版本先尝试有界预览，并在小窗口压缩后给新结果留空间。复测无超时，功能通过集合不变。只有 3 题和 2 题分别发生压缩，不能从中估计典型回退率。
 
+### 同会话复查
+
+[复查前后的评分记录](../experiments/results/review.jsonl)来自同一组 7 次解题。运行端固定为 `7b5ed4e`，Astra high，默认窗口。首次正常结束时保存一份补丁，继续在同一会话中要求模型对照题面检查差异、尝试用测试推翻自己的假设、只改有证据的问题。初稿和最终稿各自进入独立评分容器。
+
+| 阶段 | 通过 | 累计请求 | 输入 token | 未缓存输入 | 平均秒数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 首次结束 | 4/7 | 60 | 584528 | 103976 | 150.7 |
+| 追加复查后 | 4/7 | 96 | 1165457 | 136951 | 264.0 |
+
+7 次都进入复查。Django 12325、Pylint 4604、Pytest 7571 的补丁发生了变化，7 题的判定均未改变。Django 13158 复查时记录 `APIError-200`，按保留的工作树评分，未改动的初稿仍通过。该错误标签只说明接收或解析阶段出现异常，不能推断具体原因。鉴于额外成本和当前样本的结果，复查仅保留在实验运行器中，不作为日常默认步骤。
+
 ## 在独立副本中维护 MiniAgent
 
 在两个临时 Git 仓库中分别运行一次普通模式和目标恢复模式。运行端使用 `8ec6eec`，模型为 Astra high。待修复副本取自修复前的 `102b1a4`，只提供 `miniagent/`、入口、项目元数据、使用与架构文档，以及 `test_goals`、`test_core`、`test_compaction` 和测试辅助文件。模型无权访问运行端源码或实际开发仓库。命令在断网、无额外能力的非 root Linux 容器内运行，Python 3.11.5。上下文窗口 48000，工作轮次上限 50，总时限 1500 秒。
@@ -102,6 +113,7 @@ python experiments/verified_report.py experiments/results/verified.jsonl --pair 
 python experiments/verified_report.py experiments/results/verified.jsonl experiments/results/replication.jsonl --pair astra-baseline,holdout-main,extra-main miniswe-astra,holdout-reference,extra-reference
 python experiments/verified_report.py experiments/results/verified.jsonl experiments/results/replication.jsonl experiments/results/current.jsonl --pair astra-baseline,holdout-main,extra-main astra-current
 python experiments/verified_report.py experiments/results/replication.jsonl experiments/results/current.jsonl --pair astra-window32 astra-window32-fit
+python experiments/verified_report.py experiments/results/review.jsonl --pair initial astra-review
 ```
 
 同一侧用逗号拼接批次时，提交、执行器、模式和预算等参数必须完全相同且题号不得重复。逐题 `tests` 只保留官方 `FAIL_TO_PASS` 和 `PASS_TO_PASS` 两类测试的成功与失败数量。前者检查要修复的行为，后者检查应保持的行为。报告中缺少明细时省略 `tests`，不能视为测试通过。收集错误也可能导致测试未被执行，因此零回归失败仍需结合执行数量判断。
