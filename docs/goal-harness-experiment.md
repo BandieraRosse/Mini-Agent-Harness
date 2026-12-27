@@ -2,7 +2,20 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
-2026-12-27，分支 `experiment/goal-harness`。先看[目标模式](usage.md#目标模式)、[脚本事件](usage.md#json-lines-事件)和[逐题数据](../experiments/results/verified.jsonl)。这份记录用来比较本机的开发版本。样本量、模型路由和任务选择均不支持对外部产品或完整榜单做性能推断。
+2026-12-27，分支 `experiment/goal-harness`。先看[目标模式](usage.md#目标模式)、[脚本事件](usage.md#json-lines-事件)和[逐题数据](../experiments/results/)。这份记录用来比较本机的开发版本。样本量、模型路由和任务选择均不支持对外部产品或完整榜单做性能推断。
+
+## 结论和覆盖范围
+
+本机原有 20 题清单，已缓存 7 个实例镜像。本次补齐 8 个，另外 5 个因下载未完成而未测。共评估 **15 道不同题目，147 次解题，154 份评分记录**。其中 Astra 119 次，Gemini 28 次。额外 7 份是同一会话复查前的快照。官方参考补丁另跑 15 题，14 题通过。
+
+| Astra high 普通模式，15 题 | 通过 | 空补丁 | 请求 | 未缓存输入 | 平均秒数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 主线 `d596a8e` | 9 | 0 | 176 | 306095 | 203.7 |
+| 探索版 `7b5ed4e` | 8 | 1 | 164 | 292380 | 209.3 |
+
+每个提交在每题只取该组首跑结果。前 13 题逐题一致。最后加入的[两道 Seaborn 题](../experiments/results/seaborn.jsonl)中，两版都通过 3187。探索版在 3069 的第 5 次已计量回复之后遇到 `APIError-200`，没有生成补丁。同配置单独重跑通过，首跑记录和上表均保留原判。只看官方参考补丁通过的 14 题，主线为 9/14，探索版为 8/14。提前中断会减少请求和用量，需要与修复结果一起看。
+
+**可以确认的收益**包括目标恢复、可检查的验收状态、独立副本的维护流程和合成历史下的本地请求准备提速。这批数据没有显示功能通过率提高。未运行 Codex 产品的同条件对照，不能推断两者能力相当。
 
 ## 设计依据
 
@@ -12,7 +25,7 @@
 
 ## 怎样读结果
 
-开始时只缓存了 7 个官方实例镜像。定下第二版策略后才导入另外 3 个实例，作为补充对照。没有向解题模型提供参考补丁、评分器测试或此前的解题记录。所有行都是单次实测。输入列为全组服务端累计 token，包含缓存，耗时为解题阶段均值，单位为秒。模型名按请求路由记，无法从中确定上游权重版本。
+[首批数据](../experiments/results/verified.jsonl)涵盖开始时的 7 题和定下第二版策略后导入的 3 题。没有向解题模型提供参考补丁、评分器测试或此前的解题记录。输入列为全组服务端累计 token，包含缓存，耗时为解题阶段均值，单位为秒。模型名按请求路由记，无法从中确定上游权重版本。
 
 | 初始 7 题 | 通过 | 超时 / 空补丁 | 平均请求 | 平均工具调用 | 输入 | 未缓存输入 | 平均耗时 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -68,6 +81,8 @@
 
 逐题没有胜负变化。总输入下降约 12.8%，未缓存输入下降约 2.3%。平均耗时上升，中位耗时下降。只有一次完整配对，网关负载、缓存和生成选择都可能造成变动。
 
+这 13 题中，探索版未通过的 6 题均未满足全部目标测试。Django 10554 和 12325 各有 2 项目标测试失败，已有回归测试分别通过 23 项和 201 项。Pylint 4604 的评分报告列出 21 项目标失败，回归通过数为 0，结合测试收集中断来看，不能解读为 21 个独立的代码缺陷。其余三题各有 1 项目标失败。较早的记录没有首次编辑或测试命令的轮次，`null` 不能当作从未测试。
+
 ### 小窗口恢复压力测试
 
 首批 7 题启用目标和第 3 轮重载，显式窗口为 32768。两次运行都在同一题集上验收。压缩、回退和请求列均为全组总数。
@@ -114,6 +129,7 @@ python experiments/verified_report.py experiments/results/verified.jsonl experim
 python experiments/verified_report.py experiments/results/verified.jsonl experiments/results/replication.jsonl experiments/results/current.jsonl --pair astra-baseline,holdout-main,extra-main astra-current
 python experiments/verified_report.py experiments/results/replication.jsonl experiments/results/current.jsonl --pair astra-window32 astra-window32-fit
 python experiments/verified_report.py experiments/results/review.jsonl --pair initial astra-review
+python experiments/verified_report.py experiments/results/verified.jsonl experiments/results/replication.jsonl experiments/results/current.jsonl experiments/results/seaborn.jsonl --pair astra-baseline,holdout-main,extra-main,sea1-main,sea2-main astra-current,sea1-current,sea2-current
 ```
 
 同一侧用逗号拼接批次时，提交、执行器、模式和预算等参数必须完全相同且题号不得重复。逐题 `tests` 只保留官方 `FAIL_TO_PASS` 和 `PASS_TO_PASS` 两类测试的成功与失败数量。前者检查要修复的行为，后者检查应保持的行为。报告中缺少明细时省略 `tests`，不能视为测试通过。收集错误也可能导致测试未被执行，因此零回归失败仍需结合执行数量判断。
@@ -138,6 +154,17 @@ python "$REPO/experiments/verified_report.py" ../runs/goal-3 --export ../runs/co
 - 参考补丁单独使用官方评分器的 `--predictions_path gold --run_id control --instance_ids ...` 运行。导出时按题集追加 `--gold 参考结果目录`。补丁、原始会话和评分日志不随仓库分发。
 
 ## 本地请求准备耗时
+
+对主线和最终运行代码另做串行复测，Ubuntu、Python 3.12.13，取 `--repeats 31` 的进程 CPU 时间中位数。每项含 100 次历史读取。下表的字节数为假客户端收到的消息与工具定义的序列化大小。
+
+| 步长与协议 | 主线 `d596a8e` 毫秒 | 探索版 `05b91c9` 毫秒 | 主线字节 | 探索版字节 |
+| --- | ---: | ---: | ---: | ---: |
+| 64 行，Chat | 33.543 | 20.308 | 433310 | 433460 |
+| 64 行，Responses | 31.252 | 20.025 | 433310 | 433460 |
+| 16 行，Chat | 29.704 | 17.732 | 430038 | 291980 |
+| 16 行，Responses | 29.740 | 17.327 | 430038 | 291980 |
+
+不同提交的运行指令也有调整，非重叠样本的请求增大了 150 字节。Responses 的本地时间下降约 36%，不含远端模型生成和网络等待。以下分阶段数据用来区分请求复用和重叠读取各自的影响。
 
 用[合成历史基准](../experiments/context_cost.py)生成 10 或 100 次文件读取，每次 64 行混合中英文，运行一次完整的本地任务回合。使用假客户端，不含模型网络等待。每项预热一次，取 15 次进程 CPU 时间中位数，单位为毫秒。
 
