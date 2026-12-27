@@ -26,6 +26,13 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 
+REVIEW = ("Review your patch against the original issue before handing it back. Inspect the actual diff "
+          "and identify the most plausible way the fix could still fail. Try to disprove it with a "
+          "focused regression check, including an adjacent case if relevant. Correct concrete defects "
+          "and verify any further changes. Keep the original scope and submission rules. If the evidence "
+          "supports the current patch, leave it unchanged. Report the checks and remaining uncertainty.")
+
+
 def save(path, data):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -44,19 +51,29 @@ def inside(box, *command):
                           capture_output=True, timeout=60, check=True).stdout.decode("utf-8")
 
 
-def prediction(box, base):
-    # Work only inside the disposable container. Compare to the original commit
-    # even if the agent staged or committed files. Include new, nonignored files.
-    inside(box, "git", "add", "-A")
-    return inside(box, "git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", base)
+def prediction(box, base, *, temporary=False):
+    # A mid-run snapshot must not change the index the model will inspect.
+    git = ["git"]
+    if temporary:
+        directory = inside(box, "mktemp", "-d").strip()
+        git = ["env", f"GIT_INDEX_FILE={directory}/index", "git"]
+        inside(box, *git, "read-tree", base)
+    inside(box, *git, "add", "-A")
+    return inside(box, *git, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", base)
 
 
-def metrics(messages, usage):
-    from miniagent.budget import parse_observation
+def save_case(out, iid, row, patch, key):
+    if key in patch:
+        raise ValueError("Unsafe patch")
+    data = dict(row, instance_id=iid, patch_bytes=len(patch.encode()))
+    (out / (iid + ".patch")).write_bytes(patch.encode())
+    save(out / (iid + ".json"), data)
+
+
+def call_positions(messages):
     from miniagent.tools.registry import SCHEMAS
 
     known = {s["function"]["name"] for s in SCHEMAS}
-    calls, errors, truncated = Counter(), Counter(), Counter()
     names = {}
     first_edit = first_check = None
     turns = 0
@@ -72,6 +89,15 @@ def metrics(messages, usage):
                 args = call["function"].get("arguments") or ""
                 if re.search(r"\b(pytest|runtests|unittest|tox|nosetests)\b", args):
                     first_check = turns
+    return names, first_edit, first_check
+
+
+def metrics(messages, usage):
+    from miniagent.budget import parse_observation
+
+    names, first_edit, first_check = call_positions(messages)
+    calls, errors, truncated = Counter(), Counter(), Counter()
+    for message in messages:
         if message["role"] != "tool":
             continue
         name = names.get(message["tool_call_id"], "other")
@@ -90,7 +116,7 @@ def metrics(messages, usage):
     return result
 
 
-def run_agent(box, prompt, config, key, args):
+def run_agent(box, prompt, config, key, args, *, snapshot=None):
     from miniagent.api import ChatClient
     from miniagent.budget import usage_counts
     from miniagent.context import fixed_messages
@@ -167,7 +193,12 @@ def run_agent(box, prompt, config, key, args):
                     opts = Options(resume=resume, check=check) if args.resume_after else Options()
                     pursue(agent, None if resume else prompt, opts, interactive=False)
                     return session.data["goal"]["status"]
-                agent.run(prompt, interactive=False)
+                complete = agent.run(prompt, interactive=False)
+                if complete and snapshot and len(usage) < steps and not cancel.is_set():
+                    snapshot(dict(stop=session.data["status"], seconds=round(time.monotonic() - started, 2),
+                                  **compression, **metrics(session.messages, usage)))
+                    agent.max_rounds = steps - len(usage)
+                    agent.run(REVIEW, interactive=False)
                 return session.data["status"]
         finally:
             client.close()
@@ -241,18 +272,23 @@ def evaluate(args, suite, images, config, key, tasks):
                 if inside(box, "git", "status", "--porcelain"):
                     raise ValueError("Unexpected initial changes")
                 statement = tasks[iid]["problem_statement"]
+                drafts = []
+
+                def snapshot(record):
+                    drafts.append((record, prediction(box, base, temporary=True)))
+
                 if args.reference:
                     row = reference(suite, box, statement, config, key, args)
                 else:
                     prompt = suite.TASK_PROMPT_TEMPLATE.format(problem_statement=statement)
-                    row = run_agent(box, prompt, config, key, args)
+                    row = run_agent(box, prompt, config, key, args, snapshot=snapshot if args.review else None)
                 patch = prediction(box, base)
-                if key in patch:
-                    raise ValueError("Unsafe patch")
-                row.update(instance_id=iid, patch_bytes=len(patch.encode()))
-                (out / (iid + ".patch")).write_bytes(patch.encode())
-                save(path, row)
-                print("done", iid, row["stop"], row["requests"], row["patch_bytes"], flush=True)
+                if args.review:
+                    initial, draft = drafts[0] if drafts else (row, patch)
+                    save_case(out / "initial", iid, initial, draft, key)
+                    row.update(reviewed=bool(drafts), patch_changed=draft != patch)
+                save_case(out, iid, row, patch, key)
+                print("done", iid, row["stop"], row["requests"], len(patch.encode()), flush=True)
         except Exception as exc:
             # Exception text can contain response bodies. Report locations only.
             import traceback
@@ -282,7 +318,7 @@ def grade(out, workers):
     print("graded", out.name, flush=True)
 
 
-def main():
+def options():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--suite", type=Path, default=Path.cwd())
@@ -298,10 +334,20 @@ def main():
     parser.add_argument("--ids", nargs="+")
     parser.add_argument("--grade", action="store_true")
     parser.add_argument("--goal", action="store_true", help="Exercise the opt-in goal loop")
+    parser.add_argument("--review", action="store_true", help="Review once in the same session, saving both patches")
     parser.add_argument("--resume-after", type=int, metavar="N",
                         help="Pause goal after N replies, reload from disk and require git diff --check")
     parser.add_argument("--reference", action="store_true", help="Use the local mini-SWE-agent adapter")
     args = parser.parse_args()
+    if not args.source and not args.grade:
+        parser.error("provide a frozen source archive")
+    validate(parser, args)
+    return parser, args
+
+
+def validate(parser, args):
+    if args.review and (args.reference or args.goal):
+        parser.error("review requires ordinary MiniAgent mode")
     if args.resume_after is not None and not (args.goal and 0 < args.resume_after < args.steps):
         parser.error("--resume-after needs --goal and a point inside the round budget")
     if args.reference and (args.goal or args.api != "responses" or args.context_tokens is not None):
@@ -310,12 +356,45 @@ def main():
         parser.error("the window must leave room for input, 16384 output and 4096 reserved tokens")
     if min(args.steps, args.timeout, args.workers) <= 0:
         parser.error("budgets and workers must be positive")
+
+
+def save_manifest(args, commit, config, images, template):
+    manifest = dict(commit=commit, model=config.model, effort=args.effort, api=args.api, steps=args.steps,
+                    timeout=args.timeout, instances=list(images), max_tokens=config.max_tokens,
+                    prompt_sha256=hashlib.sha256(template.encode()).hexdigest())
+    if args.goal:
+        manifest["goal"] = True
+    if args.context_tokens:
+        manifest["context_tokens"] = args.context_tokens
+    if args.resume_after:
+        manifest.update(resume_after=args.resume_after, check="git diff --check")
+    if args.reference:
+        manifest["harness"] = "mini-swe-agent-" + version("mini-swe-agent")
+    if args.review:
+        manifest["review_sha256"] = hashlib.sha256(REVIEW.encode()).hexdigest()
+    path = args.out / "manifest.json"
+    if path.exists() and json.loads(path.read_text(encoding="utf-8")) != manifest:
+        raise SystemExit("incompatible run directory")
+    save(path, manifest)
+    if args.review:
+        draft = args.out / "initial"
+        draft.mkdir(exist_ok=True)
+        save(draft / "manifest.json", {k: v for k, v in manifest.items() if k != "review_sha256"})
+
+
+def main():
+    parser, args = options()
     os.environ.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1")
     args.out = args.out.resolve()
-    if not args.source:
-        if args.grade:
-            return grade(args.out, args.workers)
-        parser.error("provide a frozen source archive")
+    if args.source:
+        solve_all(parser, args)
+    if args.grade:
+        if args.review:
+            grade(args.out / "initial", args.workers)
+        grade(args.out, args.workers)
+
+
+def solve_all(parser, args):
     sys.path.insert(0, str(args.suite.resolve()))
     import run_benchmark as suite
     images = available(args.suite)
@@ -335,22 +414,9 @@ def main():
         config = Config(provider="openai", model=model, base_url=base_url, api_mode=args.api,
                         reasoning_effort=args.effort, search_mode="auto", max_tokens=16384,
                         thinking_display="off", timeout=min(args.timeout, 180))
-        manifest = dict(commit=commit, model=model, effort=args.effort, api=args.api, steps=args.steps,
-                        timeout=args.timeout, instances=list(images), max_tokens=config.max_tokens,
-                        prompt_sha256=hashlib.sha256(suite.TASK_PROMPT_TEMPLATE.encode()).hexdigest())
-        if args.goal:
-            manifest["goal"] = True
-        if args.context_tokens:
-            manifest["context_tokens"] = args.context_tokens
-        if args.resume_after:
-            manifest.update(resume_after=args.resume_after, check="git diff --check")
+        save_manifest(args, commit, config, images, suite.TASK_PROMPT_TEMPLATE)
         if args.reference:
-            manifest["harness"] = "mini-swe-agent-" + version("mini-swe-agent")
             os.environ["no_proxy"] = urlsplit(base_url).hostname
-        path = args.out / "manifest.json"
-        if path.exists() and json.loads(path.read_text(encoding="utf-8")) != manifest:
-            parser.error("incompatible run directory")
-        save(path, manifest)
         tasks = suite.load_verified_map()
         os.environ.update(XDG_CONFIG_HOME=home, XDG_DATA_HOME=home, MINIAGENT_HOME=str(Path(home) / "state"))
         with contextlib.ExitStack() as stack:
@@ -360,8 +426,6 @@ def main():
                 stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
             evaluate(args, suite, images, config, key, tasks)
-    if args.grade:
-        grade(args.out, args.workers)
 
 
 if __name__ == "__main__":

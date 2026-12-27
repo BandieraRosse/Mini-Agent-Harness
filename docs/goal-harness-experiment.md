@@ -57,7 +57,29 @@
 
 另测 `gemini-4-neon-medium`，7 题中 5 次遇到 HTTP 429，2 次超时，5 次没有补丁。保留了中断前的工作树成果，其中一份补丁通过。此组反映路由限制，不足以比较模型能力。
 
-### 在独立副本中维护 MiniAgent
+## 固定版本对照
+
+[第三批逐题数据](../experiments/results/current.jsonl)固定运行端为 `7b5ed4e`。普通模式一次跑完 13 题，与 `d596a8e` 的三个不重复批次逐题配对。二者都使用 Astra high、默认 256k 窗口，均没有超时、空补丁或评分错误。
+
+| 13 题普通模式 | 通过 | 请求 | 工具调用 | 输入 token | 未缓存输入 | 平均秒数 | 中位秒数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `d596a8e` | 7 | 148 | 364 | 2326713 | 252778 | 187.9 | 169.7 |
+| `7b5ed4e` | 7 | 138 | 345 | 2029129 | 246947 | 205.8 | 157.9 |
+
+逐题没有胜负变化。总输入下降约 12.8%，未缓存输入下降约 2.3%。平均耗时上升，中位耗时下降。只有一次完整配对，网关负载、缓存和生成选择都可能造成变动。
+
+### 小窗口恢复压力测试
+
+首批 7 题启用目标和第 3 轮重载，显式窗口为 32768。两次运行都在同一题集上验收。压缩、回退和请求列均为全组总数。
+
+| 版本 | 通过 | 重新加载 | 通过命令 | 压缩 / 回退 | 请求 | 未缓存输入 | 平均秒数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `102b1a4` | 4 | 7 | 6 | 23 / 10 | 114 | 332799 | 245.6 |
+| `7b5ed4e` | 4 | 7 | 7 | 16 / 2 | 116 | 294657 | 267.6 |
+
+第一次有 21 次压缩集中在 Django 10554，该题触及 900 秒时限。针对大批工具结果可能直接撑破压缩请求的情况，后续版本先尝试有界预览，并在小窗口压缩后给新结果留空间。复测无超时，功能通过集合不变。只有 3 题和 2 题分别发生压缩，不能从中估计典型回退率。
+
+## 在独立副本中维护 MiniAgent
 
 在两个临时 Git 仓库中分别运行一次普通模式和目标恢复模式。运行端使用 `8ec6eec`，模型为 Astra high。待修复副本取自修复前的 `102b1a4`，只提供 `miniagent/`、入口、项目元数据、使用与架构文档，以及 `test_goals`、`test_core`、`test_compaction` 和测试辅助文件。模型无权访问运行端源码或实际开发仓库。命令在断网、无额外能力的非 root Linux 容器内运行，Python 3.11.5。上下文窗口 48000，工作轮次上限 50，总时限 1500 秒。
 
@@ -78,6 +100,8 @@
 python experiments/verified_report.py experiments/results/verified.jsonl --pair astra-baseline astra-budget-v2
 python experiments/verified_report.py experiments/results/verified.jsonl --pair holdout-main holdout-budget-v2 --passing-controls-only
 python experiments/verified_report.py experiments/results/verified.jsonl experiments/results/replication.jsonl --pair astra-baseline,holdout-main,extra-main miniswe-astra,holdout-reference,extra-reference
+python experiments/verified_report.py experiments/results/verified.jsonl experiments/results/replication.jsonl experiments/results/current.jsonl --pair astra-baseline,holdout-main,extra-main astra-current
+python experiments/verified_report.py experiments/results/replication.jsonl experiments/results/current.jsonl --pair astra-window32 astra-window32-fit
 ```
 
 同一侧用逗号拼接批次时，提交、执行器、模式和预算等参数必须完全相同且题号不得重复。逐题 `tests` 只保留官方 `FAIL_TO_PASS` 和 `PASS_TO_PASS` 两类测试的成功与失败数量。前者检查要修复的行为，后者检查应保持的行为。报告中缺少明细时省略 `tests`，不能视为测试通过。收集错误也可能导致测试未被执行，因此零回归失败仍需结合执行数量判断。
@@ -96,6 +120,7 @@ python "$REPO/experiments/verified_report.py" ../runs/goal-3 --export ../runs/co
 - 每组使用新目录。保持相同清单重跑可以补齐缺失记录。只传目录和 `--grade` 可重新调用评分器。省略 `--ids` 会选取清单内当前已缓存的全部镜像，精确复现时请按数据中的 `cases` 指定。
 - 固定 Responses，默认每题最多 50 个工作轮次、900 秒、每请求最多 16384 输出 token。计时从尝试解题开始，已在进行的网络或进程清理可能稍后结束。分段实验共享总时限并把轮数分成 3 和 47。请求数按得到响应的调用统计，时间中断的未完成请求可能没有用量。
 - 可用 `--context-tokens 32768` 单独测试小窗口。运行器在会话恢复前后累计完成的上下文压缩次数 `compactions`，其中采用本地回退的次数记为 `fallbacks`。单次压缩可能包含多次模型请求。旧数据缺失计数时不视为零，报告拒绝将显式窗口不同的两组直接配对。该参数不适用于参考适配器。
+- 实验参数 `--review` 仅用于普通模式。首次正常结束且预算尚有余量时，用容器内的临时 Git 索引抓取当前补丁，在同一会话追加一次通用复查请求。复查须读差异、尝试反证和验证必要修改，沿用剩余轮数和同一计时器。模型看不到评分结果。与 `--grade` 合用会依次评测 `initial/` 中的首次补丁和运行目录中的最终补丁。若没有进入复查，两侧保留同一结果并标记 `reviewed=false`。对照时区分是否复查、补丁是否变化以及功能是否通过。
 - 文件工具限制在挂载的测试仓库。命令经套件的离线容器执行，采用信任模式，禁用联网搜索、图片和会话协作。仅在一次性目录内对比起始提交收集新文件、暂存内容与已提交变动。日常 MiniAgent Shell 没有这层容器隔离。
 - `--reference` 使用本地 mini-SWE-agent 3.1.0 适配器，沿用相同的基础题面并添加其提交标记，只有 Bash 工具。数据中该行的提交号对应加载配置的 MiniAgent 存档。其工具、重试及计时实现不同，缺失的错误与截断计数不能解读为零次失败。
 - 参考补丁单独使用官方评分器的 `--predictions_path gold --run_id control --instance_ids ...` 运行。导出时按题集追加 `--gold 参考结果目录`。补丁、原始会话和评分日志不随仓库分发。

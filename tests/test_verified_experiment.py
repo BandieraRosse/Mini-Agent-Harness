@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from experiments import verified, verified_report as report
 
@@ -133,6 +134,25 @@ class VerifiedReportTests(unittest.TestCase):
         runs["two"]["commit"] = "b" * 40
         with self.assertRaisesRegex(ValueError, "identical"):
             report.group(runs, "one,two")
+
+    def test_review_snapshot_never_stages_the_live_index(self):
+        with patch.object(verified, "inside", side_effect=["/tmp/draft", "", "", "preview"]) as run:
+            self.assertEqual(verified.prediction("box", "base", temporary=True), "preview")
+        for command in run.call_args_list[1:]:
+            self.assertEqual(command.args[1:4], ("env", "GIT_INDEX_FILE=/tmp/draft/index", "git"))
+        self.assertEqual(run.call_args_list[1].args[-2:], ("read-tree", "base"))
+        self.assertEqual(run.call_args_list[2].args[-2:], ("add", "-A"))
+
+    def test_reviewed_and_changed_are_separate_from_resolution(self):
+        self.save("manifest", dict(self.manifest, review_sha256="a"*64))
+        for iid in self.ids:
+            self.save(iid, dict(self.row, instance_id=iid, patch_bytes=5 if iid == self.a else 0,
+                                reviewed=True, patch_changed=iid == self.a))
+        stats = report.aggregate(report.collect(self.run))
+        self.assertEqual((stats["reviewed"], stats["patch_changed"], stats["resolved"]), (2, 1, 1))
+        self.save(self.a, dict(self.row, instance_id=self.a, patch_bytes=5, reviewed=False, patch_changed=True))
+        with self.assertRaisesRegex(ValueError, "without a review"):
+            report.collect(self.run)
 
     def test_metrics_count_only_observed_calls_and_do_not_include_command_text(self):
         from tests.test_core import call

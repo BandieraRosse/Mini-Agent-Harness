@@ -35,6 +35,12 @@ def _counts(record):
         if value is not None and (type(value) is not int or value < 0):
             raise ValueError(f"Invalid {field}")
         counts[field] = value
+    counts.update(_execution_counts(record))
+    return counts
+
+
+def _execution_counts(record):
+    counts = {}
     if "compactions" in record or "fallbacks" in record:
         total, failed = record.get("compactions"), record.get("fallbacks")
         if type(total) is not int or type(failed) is not int or not 0 <= failed <= total:
@@ -98,14 +104,7 @@ def _test_counts(path, iid, outcome):
     return {"tests": counts}
 
 
-def collect(path, control=None):
-    """Read only manifests, counters and official verdicts. Never read patches or traces."""
-    manifest = _read(path / "manifest.json")
-    report = _read(path / "miniagent.verified.json")
-    ids = manifest["instances"]
-    if (len(ids) != len(set(ids)) or len(ids) != report["submitted_instances"] or not ids
-            or set(ids) != set(report["submitted_ids"])):
-        raise ValueError("Expected one submission per selected instance")
+def _settings(manifest):
     data = {name: _label(manifest[name]) for name in ("commit", "model", "effort", "api", "prompt_sha256")}
     for name in ("steps", "max_tokens", "timeout"):
         if type(manifest[name]) is not int or manifest[name] <= 0:
@@ -118,40 +117,73 @@ def collect(path, control=None):
         if type(window) is not int or window <= data["max_tokens"] + 4096:
             raise ValueError("Invalid context_tokens")
         data["context_tokens"] = window
+    _check_modes(data, manifest)
+    return data
+
+
+def _check_modes(data, manifest):
+    if "review_sha256" in manifest:
+        digest = manifest["review_sha256"]
+        if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest) or data["goal"]:
+            raise ValueError("Invalid review configuration")
+        data["review_sha256"] = digest
     if "resume_after" in manifest:
         step = manifest["resume_after"]
         if (not data["goal"] or type(step) is not int or not 0 < step < data["steps"]
                 or manifest.get("check") != "git diff --check"):
             raise ValueError("Invalid restart configuration")
         data.update(resume_after=step, check="git diff --check")
+
+
+def _outcome(report, row, iid):
+    outcomes = [key for key in OUTCOMES if iid in report[key + "_ids"]]
+    if len(outcomes) != 1 or row["instance_id"] != iid:
+        raise ValueError(f"Ambiguous or missing verdict for {iid}")
+    if (outcomes[0] == "empty_patch") != (row["patch_bytes"] == 0):
+        raise ValueError(f"Empty patch mismatch for {iid}")
+    return outcomes[0]
+
+
+def _flags(data, row):
+    fields = []
+    if "review_sha256" in data:
+        fields.extend(("reviewed", "patch_changed"))
+    if "resume_after" in data:
+        fields.extend(("restarted", "check_passed"))
+    if any(type(row.get(field)) is not bool for field in fields):
+        raise ValueError("Invalid experiment counters")
+    result = {key: row[key] for key in fields}
+    if result.get("patch_changed") and not result.get("reviewed"):
+        raise ValueError("Changed patch without a review")
+    return result
+
+
+def collect(path, control=None):
+    """Read only manifests, counters and official verdicts. Never read patches or traces."""
+    manifest = _read(path / "manifest.json")
+    report = _read(path / "miniagent.verified.json")
+    ids = manifest["instances"]
+    if (len(ids) != len(set(ids)) or len(ids) != report["submitted_instances"] or not ids
+            or set(ids) != set(report["submitted_ids"])):
+        raise ValueError("Expected one submission per selected instance")
+    data = _settings(manifest)
     data["run"] = _label(path.name)
     cases = data["cases"] = {}
     for iid in ids:
         if not INSTANCE.fullmatch(iid):
             raise ValueError("Invalid instance identifier")
         row = _read(path / f"{iid}.json")
-        outcomes = [key for key in OUTCOMES if iid in report[key + "_ids"]]
-        if len(outcomes) != 1 or row["instance_id"] != iid:
-            raise ValueError(f"Ambiguous or missing verdict for {iid}")
-        if (outcomes[0] == "empty_patch") != (row["patch_bytes"] == 0):
-            raise ValueError(f"Empty patch mismatch for {iid}")
-        cases[iid] = dict(stop=_label(row["stop"]), outcome=outcomes[0], **_counts(row))
-        cases[iid].update(_test_counts(path, iid, outcomes[0]))
+        outcome = _outcome(report, row, iid)
+        cases[iid] = dict(stop=_label(row["stop"]), outcome=outcome, **_counts(row),
+                          **_flags(data, row), **_test_counts(path, iid, outcome))
         if control is not None:
             if iid not in control:
                 raise ValueError(f"Missing reference verdict for {iid}")
             cases[iid]["control_passed"] = control[iid]
-        if "resume_after" in data:
-            for field in ("restarted", "check_passed"):
-                if type(row[field]) is not bool:
-                    raise ValueError("Invalid restart counters")
-                cases[iid][field] = row[field]
     return data
 
 
-def aggregate(data):
-    rows = list(data["cases"].values())
-    outcomes = Counter(r["outcome"] for r in rows)
+def _token_totals(rows):
     totals = {}
     for key in ("prompt", "cached", "completion", "reasoning"):
         values = [r[key] for r in rows]
@@ -159,20 +191,29 @@ def aggregate(data):
     if totals["cached"] is not None and totals["prompt"]:
         totals["cache_rate"] = totals["cached"] / totals["prompt"]
         totals["uncached"] = totals["prompt"] - totals["cached"]
-    if "resume_after" in data:
-        totals.update(restarted=sum(r["restarted"] for r in rows),
-                      check_passed=sum(r["check_passed"] for r in rows))
-    if all("control_passed" in r for r in rows):
-        totals["control_passed"] = sum(r["control_passed"] for r in rows)
-    if all("compactions" in r for r in rows):
-        totals.update(compactions=sum(r["compactions"] for r in rows),
-                      fallbacks=sum(r["fallbacks"] for r in rows),
-                      compacted_cases=sum(r["compactions"] > 0 for r in rows))
+    return totals
+
+
+def _experiment_totals(rows):
+    totals = {}
+    for field in ("control_passed", "restarted", "check_passed", "reviewed", "patch_changed",
+                  "compactions", "fallbacks"):
+        if all(field in row for row in rows):
+            totals[field] = sum(row[field] for row in rows)
+    if "compactions" in totals:
+        totals["compacted_cases"] = sum(row["compactions"] > 0 for row in rows)
     tests = [r["tests"] for r in rows if "tests" in r]
     if tests:
         totals.update(test_reports=len(tests),
                       cases_with_failed_targets=sum(t["fail_to_pass_failure"] > 0 for t in tests),
                       cases_with_failed_regressions=sum(t["pass_to_pass_failure"] > 0 for t in tests))
+    return totals
+
+
+def aggregate(data):
+    rows = list(data["cases"].values())
+    outcomes = Counter(r["outcome"] for r in rows)
+    totals = {**_token_totals(rows), **_experiment_totals(rows)}
     return {**{name: outcomes[name] for name in OUTCOMES}, **totals, "n": len(rows),
             "mean_tools": mean(sum(r["calls"].values()) for r in rows),
             "mean_requests": mean(r["requests"] for r in rows),
@@ -218,7 +259,7 @@ def group(runs, selection):
     return {**config, "run": selection, "cases": cases}
 
 
-def main():
+def options():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", nargs="+", type=Path, help="run directories or exported JSONL files")
     parser.add_argument("--export", type=Path, help="write one sanitized JSON line per run")
@@ -231,6 +272,11 @@ def main():
         parser.error("only run directories can be exported or annotated with new controls")
     if args.export and args.passing_controls_only:
         parser.error("exports must include every selected instance")
+    return parser, args
+
+
+def main():
+    parser, args = options()
     control = controls(args.gold) if args.gold else None
     runs = {}
     for path in args.sources:
