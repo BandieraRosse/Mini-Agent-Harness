@@ -3,6 +3,7 @@ from .capabilities import capability_status
 from .config import API_MODES, DISPLAYS, key_path, user_directory, write_private
 from .input import COMMON, MenuBack
 from .local_shell import open_shell, running_shell, shell_request
+from .model_menu import SWITCH_SOURCE, pick_model
 from .panels import Panel, TITLES, is_panel
 from .settings import edit_key, select_source
 from .ui import HELP
@@ -120,12 +121,12 @@ def settings(app, command, argument):
         return _change_source(app, argument, back=False)
     config = app.config
     options = [
-        ("provider", "切换 API 来源 / 编辑网关地址"),
-        ("model", "切换模型"), ("credentials", "设置 API key（临时使用 / 长期保存）"),
-        ("location", "查看配置和密钥文件位置"),
-        ("exa", "设置 Exa 搜索密钥"), ("terminal", "心跳、断连超时与挂断策略"),
+        ("credentials", "设置 API key（临时使用 / 长期保存）"),
         ("api", f"API 协议 · {config.api_mode}"),
         ("thinking", f"思考内容显示 · {config.thinking_display}"),
+        ("exa", "设置 Exa 搜索密钥"),
+        ("terminal", "终端心跳与断连策略"),
+        ("location", "查看配置和密钥文件位置"),
     ]
     action = None
     while True:
@@ -138,18 +139,33 @@ def settings(app, command, argument):
 
 def _change_source(app, argument, *, back):
     updated = select_source(app.ui, app.preferences, app.config, argument, back=back)
-    if updated:
-        app.preferences.save(updated)
-        app.new_session(provider=updated)
+    if not updated or (back and (updated.provider, updated.base_url) == (app.config.provider, app.config.base_url)):
+        return False
+    app.preferences.save(updated)
+    app.new_session(provider=updated)
+    return True
+
+
+def model_picker(app, *, force=False, allow_source=True):
+    app.refresh_models(force=force)
+    selected = None
+    while True:
+        picked = pick_model(app.ui, app.config, app.known_models, lambda name: app.model_config(name).reasoning_effort,
+                            allow_source=allow_source, selected=selected)
+        if picked is not SWITCH_SOURCE:
+            return picked
+        selected = SWITCH_SOURCE
+        try:
+            if _change_source(app, "", back=True):
+                app.refresh_models()
+                selected = None
+        except MenuBack:
+            continue
 
 
 def _setting(app, action):
     ui, preferences, config = app.ui, app.preferences, app.config
-    if action == "model":
-        app.change_model("", back=True)
-    elif action == "provider":
-        _change_source(app, "", back=True)
-    elif action == "credentials":
+    if action == "credentials":
         app.connect(edit=True)
         preferences.save(config)
         ui.notice("凭据已就绪。")
@@ -207,6 +223,8 @@ def info_panel(app, command, argument):
         panel.status(status_rows(app))
     elif command == "/help":
         panel.print(HELP)
+        if getattr(app, "agent", None) and app.agent.tools.rag_enabled:
+            panel.print("/corpus help 管理语料库；/corpus embedding help 配置向量服务。")
     elif command in ("/usage", "/stats"):
         show_usage(app, argument, panel)
     elif command == "/jobs":

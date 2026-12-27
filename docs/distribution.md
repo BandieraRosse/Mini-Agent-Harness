@@ -56,7 +56,7 @@ export PATH="$HOME/.local/bin:$PATH"
 miniagent -C /path/to/project
 ```
 
-启动后使用 `/settings` 选择 API 来源、填写 GPT 地址或隐藏输入 API key。来源和模型保存于用户配置目录，key 可选择保存或仅本次使用；目录与安装版本分开，升级后仍然有效，详见 [用户配置与密钥](usage.md#用户配置与密钥)。分发包不带用户配置或密钥，安装器不询问或保存密钥。
+启动后使用 `/model` 选择 API 来源、编辑网关地址或切换模型，使用 `/settings` 隐藏输入 API key。来源和模型保存于用户配置目录，key 可选择保存或仅本次使用；目录与安装版本分开，升级后仍然有效，详见 [用户配置与密钥](usage.md#用户配置与密钥)。分发包不带用户配置或密钥，安装器不询问或保存密钥。
 
 可指定路径，或在有多个 Python 时指定解释器：
 
@@ -125,7 +125,7 @@ mkdir -p "$HOME/projects/demo"
 miniagent -C "$HOME/projects/demo"
 ```
 
-默认安装到 `~/.local/share/miniagent`，启动器在 `~/.local/bin/miniagent`，无需修改 Termux 系统目录。首次启动使用 `/settings` 配置 API 来源、模型和密钥；分发下载地址与模型 API 地址是两个独立配置。项目也可通过可选的 `pkg install git` 后克隆到 `~/projects/`。源码用户在仓库根目录安装依赖后，可用 `python -m miniagent` 启动。
+默认安装到 `~/.local/share/miniagent`，启动器在 `~/.local/bin/miniagent`，无需修改 Termux 系统目录。使用 `/model` 选择 API 来源和模型，使用 `/settings` 配置密钥；分发下载地址与模型 API 地址是两个独立配置。项目也可通过可选的 `pkg install git` 后克隆到 `~/projects/`。源码用户在仓库根目录安装依赖后，可用 `python -m miniagent` 启动。
 
 剪贴板可先独立检查：
 
@@ -154,7 +154,7 @@ miniagent -C "C:\path\to\project"
 
 需要已安装 Python 3.10+，无需 sh、Git、pip 或管理员权限。入口依次检测 `py -3`、`python`、`python3`；也可用 `$env:PYTHON` 指定解释器完整路径。下载发布包后与 Linux 共用大小、SHA-256 校验及解包流程。
 
-程序及依赖默认位于 `%LOCALAPPDATA%\MiniAgent\releases\<版本>-<摘要>\`，启动命令为 `%LOCALAPPDATA%\MiniAgent\bin\miniagent.cmd`，保留安装时使用的 Python 解释器。`-AddToPath` 将命令目录加入用户 PATH，保留原有内容且重复执行不重复添加，同时更新当前 PowerShell 的 PATH。已有终端窗口仍需重新打开或手动更新 PATH；部分终端宿主需退出并重新启动。启动后用 `/settings` 配置 API，配置与安装版本分开保存。
+程序及依赖默认位于 `%LOCALAPPDATA%\MiniAgent\releases\<版本>-<摘要>\`，启动命令为 `%LOCALAPPDATA%\MiniAgent\bin\miniagent.cmd`，保留安装时使用的 Python 解释器。`-AddToPath` 将命令目录加入用户 PATH，保留原有内容且重复执行不重复添加，同时更新当前 PowerShell 的 PATH。已有终端窗口仍需重新打开或手动更新 PATH；部分终端宿主需退出并重新启动。启动后用 `/model` 选择 API 来源和模型，用 `/settings` 配置密钥。配置与安装版本分开保存。
 
 自定义安装和启动命令目录：
 

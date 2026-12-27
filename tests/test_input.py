@@ -97,6 +97,26 @@ class EnhancedInputTests(unittest.TestCase):
         self.assertEqual([choice.text for choice in self.choices("/us")], ["/usage"])
         self.assertEqual([choice.text for choice in self.choices("/cont")], ["/continue"])
 
+    def test_optional_and_compatibility_commands_do_not_leak_into_completion(self):
+        from unittest.mock import patch
+        from prompt_toolkit.document import Document
+        from miniagent.input import SlashCompleter
+
+        with patch("miniagent.sudo.supported", return_value=False):
+            completer = SlashCompleter()
+        def candidates(text):
+            return [item.text for item in completer.get_completions(Document(text), None)]
+        for name in ("corpus", "embedding", "agent", "provider", "sessions", "logs", "paste", "sudo"):
+            self.assertNotIn("/" + name, candidates("/" + name[:2]))
+            self.assertEqual(candidates(f"/{name} "), [])
+        completer.set_commands(rag_enabled=True)
+        self.assertIn("/corpus", candidates("/co"))
+        self.assertIn("embedding", candidates("/corpus "))
+        self.assertIn("list", candidates("/embedding "))
+        completer.set_commands(rag_enabled=False)
+        self.assertNotIn("/corpus", candidates("/co"))
+        self.assertEqual(candidates("/embedding "), [])
+
     def test_argument_completion_and_dynamic_models(self):
         self.assertEqual([choice.text for choice in self.choices("/permissions tr")], ["trust"])
         self.assertEqual([choice.text for choice in self.choices("/approval a")], ["ask"])

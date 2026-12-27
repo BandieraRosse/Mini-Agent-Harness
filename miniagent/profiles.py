@@ -55,7 +55,7 @@ def select(app, name, profile):
     return dict(agent=name, model=app.config.model)
 
 
-def profile_data(app, db, fields):
+def profile_data(app, db, fields, previous=None):
     data = {}
     for key, value in zip(("description", "prompt", "model", "tools", "skills", "corpora"), fields):
         if value == "-":
@@ -72,6 +72,9 @@ def profile_data(app, db, fields):
         raise ValueError("工具名不存在")
     for name in data.get("corpora", []):
         db.require(name)
+    if not app.agent.tools.rag_enabled and "corpora" in (previous or {}):
+        # A hidden field must not broaden access on the next opt-in.
+        data["corpora"] = previous["corpora"]
     return data
 
 
@@ -98,7 +101,7 @@ def agents(app, db, op, args):
         raise ValueError("Agent 已存在")
     if target == current:
         raise ValueError("请先 /agent off 再编辑")
-    data = profiles[name] if op == "copy" else profile_data(app, db, args[1:])
+    data = profiles[name] if op == "copy" else profile_data(app, db, args[1:], profiles.get(target))
     db.save("agent", target, data)
     return data
 

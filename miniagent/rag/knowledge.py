@@ -7,7 +7,6 @@ import re
 import sqlite3
 
 from .. import storage
-from . import documents, embedding
 
 DDL = """
 CREATE TABLE IF NOT EXISTS library(name TEXT PRIMARY KEY);
@@ -133,6 +132,7 @@ class Library:
             raise ValueError("文档不存在")
 
     def import_file(self, name, path, tools):
+        from . import documents
         relative = path.relative_to(tools.workspace).as_posix()
         sha, rows = documents.extract(path, tools.redact)
         prev = self.db.execute(
@@ -212,6 +212,7 @@ class Library:
         )
 
     def index(self, name, model, tools):
+        from . import embedding
         config = self.configs("embedding").get(model)
         if not config:
             raise ValueError("请先配置 Embedding")
@@ -230,6 +231,7 @@ class Library:
         return self.status(name)
 
     def semantic(self, name, model, query, tools):
+        from . import embedding
         config = self.configs("embedding")[model]
         vector = embedding.embed(config, [query], tools)[0]
         rows = self.db.execute(

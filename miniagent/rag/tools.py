@@ -1,18 +1,12 @@
 """Optional read-only corpus tools; disabled by default unless RAG is opted in."""
 
-from . import knowledge
+from ..tools.registry import ToolRegistry, _schema
+from . import CORPUS_TOOLS, knowledge
 
-READ = {"list_corpora", "list_documents", "read_document"}
-CORPUS_TOOLS = READ | {"search_corpus"}
+READ = CORPUS_TOOLS - {"search_corpus"}
 
 _PAGE = {"offset": {"type": "integer", "minimum": 0, "maximum": 2147483647}}
 _LIBRARY = {"corpus": {"type": "string", "description": "Exact library name from list_corpora"}}
-
-
-def _schema(name: str, description: str, properties: dict, required: list[str]) -> dict:
-    return {"type": "function", "function": {"name": name, "description": description,
-            "parameters": {"type": "object", "properties": properties,
-                           "required": required, "additionalProperties": False}}}
 
 
 CORPUS_SCHEMAS = [
@@ -29,22 +23,20 @@ CORPUS_SCHEMAS = [
 ]
 
 
-class CorpusTools:
-    rag_enabled = False
-    profile = None
-    has_corpus = None
+class CorpusTools(ToolRegistry):
+    rag_enabled = True
+    has_corpus = False
+    tool_schemas = ToolRegistry.tool_schemas + CORPUS_SCHEMAS
+    parallel_safe = ToolRegistry.parallel_safe | READ
 
     def permitted(self, name):
-        profile = self.profile or {}
-        if "tools" in profile and name not in profile["tools"]:
+        if not super().permitted(name):
             return False
-        if name in CORPUS_TOOLS:
-            if not self.rag_enabled:
-                return False
-            if self.has_corpus is None:
-                self.has_corpus = knowledge.location(self.workspace).is_file()
-            return self.has_corpus and bool(profile.get("corpora", True))
-        return True
+        return name not in CORPUS_TOOLS or (self.has_corpus and bool((self.profile or {}).get("corpora", True)))
+
+    def _allowed(self, name):
+        # Keyword search is also available in read-only mode, but is not parallel safe.
+        return self.permitted(name) if name == "search_corpus" else super()._allowed(name)
 
     def _library_name(self, corpus):
         scope = (self.profile or {}).get("corpora")

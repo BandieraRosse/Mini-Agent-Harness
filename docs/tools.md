@@ -20,7 +20,7 @@
 
 ## 导入的语料
 
-默认关闭。仅当以 `--enable-rag`（或 `MINIAGENT_ENABLE_RAG=1`）启用且工作区存在可用[知识库](knowledge.md)时才暴露：`list_corpora(offset)` 列出库，`list_documents(corpus, offset)` 列出文档，`read_document(corpus, doc_id, offset)` 按片段分页。偏移从零开始，使用返回的 next_offset 翻页。`search_corpus(corpus, query, mode, limit)` 默认使用 auto 和 5 条结果，最多 10 条。片段是未受信任的参考资料，引用时保留文件、页码和行号。前三个工具可并行，检索可能请求向量服务，串行执行。Agent 的工具白名单在公布 schema 和实际执行时同时检查。
+默认不加载语料工具的定义和执行代码，历史统计仍识别这些工具名。仅当以 `--enable-rag`（或 `MINIAGENT_ENABLE_RAG=1`）启用且工作区存在可用[知识库](knowledge.md)时才暴露：`list_corpora(offset)` 列出库，`list_documents(corpus, offset)` 列出文档，`read_document(corpus, doc_id, offset)` 按片段分页。偏移从零开始，使用返回的 next_offset 翻页。`search_corpus(corpus, query, mode, limit)` 默认使用 auto 和 5 条结果，最多 10 条。片段是未受信任的参考资料，引用时保留文件、页码和行号。前三个工具可并行，检索可能请求向量服务，串行执行。Agent 的工具白名单在公布 schema 和实际执行时同时检查。
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 

@@ -10,7 +10,7 @@ from .api import APIError, ChatClient
 from .config import DEFAULT_OUTPUT_TOKENS, PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
 from .config import API_MODES, EFFORTS, DISPLAYS, GRAMMAR_MODES, SEARCH_MODES
 from .model_cache import ModelCache
-from .model_menu import model_menu, pick_model, resolve_model_argument
+from .model_menu import model_menu, resolve_model_argument
 from .settings import select_source, credentials, DisconnectedClient, reuse_source
 from .context import fixed_messages
 from .core import Agent
@@ -289,7 +289,7 @@ class Application:
         args, ui = self.args, self.ui
         self.configure_terminal()
         self.update_header()
-        ui.notice("/settings 配置 URL 和 API key · /model 切换模型 · /search 联网 · / 查看命令")
+        ui.notice("/model 切换来源、网关和模型 · /settings 配置密钥与偏好 · /search 联网 · / 查看命令")
         ui.mark_startup()
         task = args.prompt or args.task
         self.interactive = interactive = not task and not args.goal and ui.tty
@@ -301,7 +301,7 @@ class Application:
         if selected:
             try:
                 self.connect()
-                self.change_model("", announce=False)
+                self.change_model("", startup=True)
             except (APIError, ValueError, OSError, EOFError) as error:
                 ui.error(str(error))
         self._model_cache.start_background_tasks(self, interactive)
@@ -426,10 +426,15 @@ class Application:
         ui.thinking_display = self.config.thinking_display
         self.processes = ProcessManager(self.workspace, ui.approve, self.redact, secrets=(self.key, self.exa_key))
         ui.sudo = self.processes.sudo
-        tools = ToolRegistry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
-                             skills=self.skills)
+        registry = ToolRegistry
+        if rag.is_enabled(args.enable_rag):
+            from .rag.tools import CorpusTools
+            registry = CorpusTools
+        tools = registry(self.workspace, self.processes, ui.approve, self.redact, lambda: ui.approval,
+                         skills=self.skills)
         tools.update_plan_enabled = args.update_plan
-        tools.rag_enabled = rag.is_enabled(args.enable_rag)
+        if ui.completer is not None:
+            ui.completer.set_commands(rag_enabled=tools.rag_enabled)
         tools.search_enabled, tools.exa_key = args.search, self.exa_key
         tools.search_mode = self.config.search_mode
         tools.search_notice = ui.notice
@@ -575,13 +580,11 @@ class Application:
     def refresh_models(self, *, force=False):
         self._model_cache.refresh(self, force=force)
 
-    def change_model(self, model, *, announce=True, back=False):
+    def change_model(self, model, *, startup=False):
         model, _, effort = model.partition(" ")
         force_refresh = model == "refresh" and not effort
         if not model or force_refresh:
-            self.refresh_models(force=force_refresh)
-            picked = pick_model(self.ui, self.config, self.known_models,
-                                lambda name: self.model_config(name).reasoning_effort, back=back)
+            picked = commands.model_picker(self, force=force_refresh, allow_source=not startup)
             if not picked:
                 return
             model, effort = picked
@@ -595,7 +598,7 @@ class Application:
         self.config, self.agent.client = config, client
         self.update_header()
         self.session.data.update(provider=config.provider, model=model)
-        if announce:
+        if not startup:
             self.session.save()
             detail = f" · 思考 {config.reasoning_effort}" if config.reasoning_effort != "auto" else ""
             self.ui.notice(f"已切换模型: {config.provider}/{model}{detail}；对话上下文保留。")

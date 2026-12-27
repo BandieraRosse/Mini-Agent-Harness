@@ -5,15 +5,13 @@ import json
 import shlex
 
 from . import profiles, rag
-from .rag import knowledge, management as rag_management
 
-RAG_COMMANDS = frozenset(rag_management.RAG_ACTIONS)
+RAG_COMMANDS = {"/corpus", "/embedding"}
 ACTIONS = {
-    **rag_management.RAG_ACTIONS,
     "/agent": {
         "list": "",
-        "create": "名称 描述 提示词 [模型] [工具] [技能] [语料库]",
-        "edit": "名称 描述 提示词 [模型] [工具] [技能] [语料库]",
+        "create": "名称 描述 提示词 [模型] [工具] [技能]",
+        "edit": "名称 描述 提示词 [模型] [工具] [技能]",
         "copy": "名称 新名称",
         "use": "名称",
         "delete": "名称",
@@ -27,7 +25,6 @@ ACTIONS = {
         "delete": "名称",
         "enable": "名称",
         "disable": "名称",
-        "link": "名称 语料库",
         "add": "名称 资源路径 来源文件",
         "remove": "名称 资源路径",
         "attach": "名称 资源路径",
@@ -35,15 +32,26 @@ ACTIONS = {
 }
 READ = {"list", "show", "read", "docs", "status", "search", "attach", "off"}
 NO_DB = {"/skills": {"show", "attach", "list", "add", "remove", "create", "edit"}}
-HANDLERS = {
-    "/corpus": rag_management.corpus,
-    "/embedding": rag_management.embeddings,
-    "/agent": profiles.agents,
-    "/skills": profiles.manage_skill,
-}
 
 
-def parse(command, argument):
+def actions(rag_enabled):
+    if not rag_enabled:
+        return ACTIONS
+    from .rag.management import RAG_ACTIONS
+    agent = ACTIONS["/agent"].copy()
+    for op in ("create", "edit"):
+        agent[op] += " [语料库]"
+    return {**RAG_ACTIONS, "/agent": agent, "/skills": {**ACTIONS["/skills"], "link": "名称 语料库"}}
+
+
+def _handler(command):
+    if command in RAG_COMMANDS:
+        from .rag import management
+        return management.corpus if command == "/corpus" else management.embeddings
+    return {"/agent": profiles.agents, "/skills": profiles.manage_skill}[command]
+
+
+def parse(command, argument, specs):
     if argument.startswith("["):
         parts = json.loads(argument)
         if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
@@ -53,7 +61,7 @@ def parse(command, argument):
         lex.whitespace_split, lex.escape, lex.commenters = True, "", ""
         parts = list(lex)
     op, *args = parts or ["list"]
-    spec = ACTIONS[command].get(op)
+    spec = specs.get(op)
     if spec is None or not len(spec.split()) - spec.count("[") <= len(args) <= len(spec.split()):
         raise ValueError(f"用法 {command} {op} {spec or ''}，参见 {command} help")
     if any(not x.strip() or "\0" in x or len(x) > 64000 for x in args):
@@ -64,14 +72,23 @@ def parse(command, argument):
 def _open_db(app, command, op, write):
     if op in NO_DB.get(command, set()):
         return nullcontext(None)
+    from .rag import knowledge
     if not write and not knowledge.location(app.workspace).exists():
         return None
     return knowledge.connect(app.workspace, write)
 
 
+def _requires_rag(command, op, args):
+    if command in RAG_COMMANDS or (command, op) == ("/skills", "link"):
+        return True
+    if command == "/agent" and op in ("create", "edit"):
+        return len(args) > len(ACTIONS[command][op].split())
+    return False
+
+
 def perform(app, command, op, args):
     tools = app.agent.tools
-    if command in RAG_COMMANDS and not getattr(tools, "rag_enabled", False):
+    if not tools.rag_enabled and _requires_rag(command, op, args):
         raise ValueError(rag.DISABLED_MESSAGE)
     write = op not in READ and not (command == "/agent" and op == "use")
     if write:
@@ -87,7 +104,7 @@ def perform(app, command, op, args):
             raise ValueError("当前工作区尚未建立知识库或配置")
         manager = nullcontext(None)
     with manager as db:
-        result = HANDLERS[command](app, db, op, args)
+        result = _handler(command)(app, db, op, args)
     if write and command in ("/skills", "/corpus") and op not in ("publish", "export"):
         profiles.bind(app)
     return result
@@ -96,16 +113,17 @@ def perform(app, command, op, args):
 def browse(app, data):
     if not getattr(app.agent.tools, "rag_enabled", False):
         raise ValueError(rag.DISABLED_MESSAGE)
-    return rag_management.browse(app, data)
+    from .rag.management import browse as browse_documents
+    return browse_documents(app, data)
 
 
 def overview(app):
-    rag_enabled = bool(getattr(app.agent.tools, "rag_enabled", False))
-    actions = ACTIONS if rag_enabled else {k: v for k, v in ACTIONS.items() if k not in RAG_COMMANDS}
+    from .rag import knowledge
+    rag_enabled = app.agent.tools.rag_enabled
     data = dict(
         active=app.session.data.get("agent_profile"),
         rag_enabled=rag_enabled,
-        actions=actions,
+        actions=actions(rag_enabled),
         skills=profiles.manage_skill(app, None, "list", []),
         corpora=[],
         agents={},
@@ -120,23 +138,24 @@ def overview(app):
 
 
 def handle(app, command, argument):
-    if command not in ACTIONS or command == "/skills" and not argument:
+    if (command not in ACTIONS and command not in RAG_COMMANDS) or (command == "/skills" and not argument):
         return False
     dispatch(app, command, argument)
     return True
 
 
 def dispatch(app, command, argument):
+    available = actions(app.agent.tools.rag_enabled)
+    if command not in available:
+        raise ValueError(rag.DISABLED_MESSAGE)
     if command == "/corpus" and argument.split(maxsplit=1)[:1] == ["embedding"]:
         command, argument = "/embedding", argument[len("embedding"):].strip()
     if argument == "help":
-        app.ui.print("\n".join(f"{command} {k} {v}" for k, v in ACTIONS[command].items()))
+        app.ui.print("\n".join(f"{command} {k} {v}" for k, v in available[command].items()))
         if command == "/corpus":
             app.ui.print("/corpus embedding help · 向量模型设置")
-        if command in RAG_COMMANDS and not getattr(app.agent.tools, "rag_enabled", False):
-            app.ui.print(rag.DISABLED_MESSAGE)
         return
-    op, args = parse(command, argument)
+    op, args = parse(command, argument, available[command])
     if app.redact(argument) != argument:
         raise ValueError("请勿在命令参数中包含密钥")
     result = perform(app, command, op, args)

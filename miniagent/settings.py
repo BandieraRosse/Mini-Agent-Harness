@@ -33,8 +33,9 @@ class DisconnectedClient:
 
 def select_source(ui, preferences, current, argument="", *, back=False):
     default = current.provider
+    title = "选择模型来源（更换来源或地址将新建会话）" if back else "选择模型来源"
     while True:
-        provider = argument or ui.choose("选择模型来源", [
+        provider = argument or ui.choose(title, [
             ("deepseek", "DeepSeek API"), ("openai", "OpenAI 兼容 API（GPT、Claude、Gemini 等）"),
         ], default=default, back=back)
         try:
@@ -48,7 +49,8 @@ def _source_config(ui, preferences, current, provider, back):
         return None
     if provider not in PROVIDERS:
         raise ValueError("Unknown provider; use deepseek or openai")
-    saved = replace(preferences.config(provider=provider, timeout=current.timeout), grammar_mode=current.grammar_mode)
+    saved = current if provider == current.provider else replace(
+        preferences.config(provider=provider, timeout=current.timeout), grammar_mode=current.grammar_mode)
     if provider == "openai" and ui.tty:
         default_url = PROVIDERS['openai'][0]
         url = ui.ask(f"OpenAI 兼容 API 地址（留空保留 {saved.base_url}；输入 default 恢复内置默认 {default_url}）", back=back) or saved.base_url

@@ -21,7 +21,7 @@ from .files import MAX_FILE_BYTES, READ_FILE_DEFAULT_LIMIT, READ_FILE_MAX_LIMIT,
 from .search import SearchTools
 from .shell import ShellTools
 from .web import WebTools
-from ..rag.tools import CORPUS_SCHEMAS, CorpusTools, READ
+from ..rag import CORPUS_TOOLS
 from .vision import VisionTools
 from .messaging import MessagingTools
 
@@ -128,7 +128,6 @@ SCHEMAS = [
     _schema("update_plan", "Show current plan (<=1 in_progress). Skip routine tasks.",
             {"plan": {"type": "array", "items": PLAN_ITEM, "minItems": 1, "maxItems": 12},
              "explanation": {**_string("Reason for change"), "maxLength": 400}}, ["plan"]),
-    *CORPUS_SCHEMAS,
     _schema("web_search", "Search public web (short public queries only; no secrets or private code).",
             {"query": _string("Focused query (<=512 chars); prefer domains over site:"),
              "category": {"type": "string", "enum": ["auto", "news"],
@@ -211,9 +210,13 @@ SCHEMAS = [
 ]
 
 
-class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, VisionTools, MessagingTools):
+class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, MessagingTools):
+    tool_schemas = SCHEMAS
+    profile = None
+    rag_enabled = False
     update_plan_enabled = False
-    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "read_tool_result", "read_history", "read_skill"} | READ)
+    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "read_tool_result", "read_history", "read_skill"})
+
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
         self.skills = skills
@@ -225,7 +228,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         self.approve = approve
         self.redact = redact
         self.permission_mode = permission_mode or (lambda: 'ask')
-        self._specs = {schema["function"]["name"]: schema["function"]["parameters"] for schema in SCHEMAS}
+        self._specs = {schema["function"]["name"]: schema["function"]["parameters"] for schema in self.tool_schemas}
         # Accept legacy yield_time_ms without triggering Codex's yield_time_ms=1000 prior.
         spec = self._specs["run_command"]
         self._specs["run_command"] = {**spec, "properties": {
@@ -238,13 +241,15 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
         self.session = None
         self.changes = ChangeTracker()
 
+    def permitted(self, name):
+        profile = self.profile or {}
+        return name in self._specs and ("tools" not in profile or name in profile["tools"])
+
     def _allowed(self, name):
         if not self.permitted(name):
             return False
         if name in ("list_sessions", "send_message"):
             return self.messaging_allowed(name)
-        if name == "search_corpus":
-            return True
         if name == "view_image":
             return self.vision_enabled
         if name in ("web_search", "web_fetch"):
@@ -274,7 +279,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
 
     @property
     def schemas(self):
-        return [item for item in SCHEMAS if self._exposed(item["function"]["name"])]
+        return [item for item in self.tool_schemas if self._exposed(item["function"]["name"])]
 
     def sudo_notice(self) -> str | None:
         grant = getattr(self.process_manager, "sudo", None)
@@ -390,6 +395,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, CorpusTools, Vi
 
     def _require_available(self, name):
         if not isinstance(name, str) or name not in self._specs:
+            if isinstance(name, str) and name in CORPUS_TOOLS:
+                raise ToolError("Tool unavailable for this Agent or workspace.", "PERMISSION_DENIED")
             raise ToolError("Unknown tool name.", "UNKNOWN_TOOL")
         if self._allowed(name):
             return

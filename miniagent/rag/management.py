@@ -30,6 +30,14 @@ RAG_ACTIONS = {
 }
 
 
+def completions():
+    from ..input import Command
+    return (
+        Command("corpus", "语料库与检索", "[操作]", (*RAG_ACTIONS["/corpus"], "embedding", "help")),
+        Command("embedding", "向量服务", "[操作]", (*RAG_ACTIONS["/embedding"], "help")),
+    )
+
+
 def number(value):
     result = int(value)
     if not 0 <= result <= 2147483647:

@@ -3,6 +3,7 @@ from .input import MenuBack
 from .config import (CLIPROXY_OPUS_MODEL, CLIPROXY_SONNET_MODEL,
                      GEMINI_MODELS, GPT_MODELS, LEGACY_GEMINI_MODELS, PROVIDERS)
 
+SWITCH_SOURCE = object()  # Not a model ID, even on a custom gateway.
 NEW = "新增模型"
 EFFORT_SUFFIXES = ("low", "medium", "high", "xhigh", "max")
 EFFORT_ORDER = ("auto", *EFFORT_SUFFIXES)
@@ -160,17 +161,19 @@ def _menu_label(name, group, variants, current_model):
 
 
 def choose_model(ui, config, menu, *, families=None):
-    choice, manual = _model_list(ui, config, menu, families, False, None)
+    choice, manual = _model_list(ui, config, menu, families, None, allow_source=False)
     return ui.ask("模型名称") if choice == manual else choice
 
 
-def _model_list(ui, config, menu, families, back, selected):
+def _model_list(ui, config, menu, families, selected, *, allow_source):
     if families is None:
         families = model_families(config, menu)
     manual = "__miniagent_manual_model__"
     if manual in families or manual == config.model:
         manual = object()
     options, headings = [], {}
+    if allow_source:
+        options.append((SWITCH_SOURCE, "切换 API 来源 / 编辑网关地址…"))
     previous = ""
     default = config.model
     matched_current = False
@@ -190,7 +193,7 @@ def _model_list(ui, config, menu, families, back, selected):
     if headings:
         headings[len(options)] = "手动选择"
     options.append((manual, "输入其他模型名称…"))
-    choice = ui.choose(f"模型 · {config.provider}", options, headings=headings, default=selected or default, back=back)
+    choice = ui.choose(f"模型 · {config.provider}", options, headings=headings, default=selected or default)
     return choice, manual
 
 
@@ -236,12 +239,13 @@ def choose_effort(ui, config, model, current, *, levels=None):
     return ui.choose(title, options, default=default, back=True)
 
 
-def pick_model(ui, config, menu, saved_effort, *, back=False):
-    """Interactive model + effort selection without duplicating gateway suffix tiers."""
+def pick_model(ui, config, menu, saved_effort, *, allow_source=True, selected=None):
+    """Return a model/effort pair, SWITCH_SOURCE, or None on cancellation."""
     families = model_families(config, menu)
-    selected = None
     while True:
-        selected, manual = _model_list(ui, config, menu, families, back, selected)
+        selected, manual = _model_list(ui, config, menu, families, selected, allow_source=allow_source)
+        if selected is SWITCH_SOURCE:
+            return SWITCH_SOURCE
         try:
             if selected == manual:
                 return _manual_model(ui, config, families, saved_effort)

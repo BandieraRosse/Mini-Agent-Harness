@@ -8,11 +8,12 @@ import re
 
 from . import capabilities, chat, responses
 from .budget import ALL_EDIT_TOOLS, LEGACY_EDIT_TOOLS, estimate_tokens, history_tokens, tool_statistics
+from .rag import CORPUS_TOOLS
 from .sessions import read_checkpoint
 from .tool_errors import NEXT_ACTIONS
 from .tools.registry import SCHEMAS
 
-_NAMES = {s['function']['name'] for s in SCHEMAS} | LEGACY_EDIT_TOOLS
+_NAMES = {s['function']['name'] for s in SCHEMAS} | LEGACY_EDIT_TOOLS | CORPUS_TOOLS
 _PYTHON = re.compile(r'(?:^|[;&|\n])\s*(?:[\w./~-]+/)?python(?:3(?:\.\d+)?)?\s+(?:(?:-[IBuES]+)\s+)*(?=-c\s|(?:-\s*)?<<)')
 _PROTOCOL = {'custom_tool_call': 'Grammar', 'function_call': 'JSON'}
 

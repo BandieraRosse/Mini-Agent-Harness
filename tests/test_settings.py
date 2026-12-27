@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from miniagent.api import APIError
 from miniagent.cli import main
-from miniagent.model_menu import (KNOWN, MODEL_GROUPS, NEW, choose_effort, choose_model, effort_levels,
+from miniagent.model_menu import (KNOWN, MODEL_GROUPS, NEW, SWITCH_SOURCE, choose_effort, choose_model, effort_levels,
                                   model_families, model_menu, pick_model, resolve_model_argument)
 from miniagent.config import Config, Preferences, key_path, save_api_key
 from miniagent.security import Redactor
@@ -37,19 +37,62 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(app.ui.choose.call_args.kwargs["default"], "exa")
         self.assertFalse((self.root / "profile/keys/exa.key").exists())
 
-    def test_back_from_url_and_terminal_value_preserves_preferences(self):
+    def test_settings_has_no_duplicate_model_actions_and_terminal_back_preserves_preferences(self):
         from miniagent.commands import settings
         from miniagent.input import MenuBack
 
         app = Mock(config=Config(), preferences=Preferences())
-        app.ui.choose.side_effect = ["provider", "openai", MenuBack(), "terminal",
-                                     "heartbeat", MenuBack(), None]
-        app.ui.ask.side_effect = [MenuBack(), MenuBack()]
+        app.ui.choose.side_effect = ["terminal", "heartbeat", MenuBack(), None]
+        app.ui.ask.side_effect = MenuBack()
         settings(app, "/settings", "")
+        self.assertEqual([k for k, _ in app.ui.choose.call_args.args[1]],
+                         ["credentials", "api", "thinking", "exa", "terminal", "location"])
         self.assertEqual([call.kwargs.get("default") for call in app.ui.choose.call_args_list],
-                         [None, "deepseek", "openai", "provider", None, "heartbeat", "terminal"])
+                         [None, None, "heartbeat", "terminal"])
         app.new_session.assert_not_called()
         self.assertFalse(app.preferences.path.exists())
+
+    def test_source_escape_and_unchanged_url_preserve_session_and_selection(self):
+        from miniagent.commands import model_picker
+        from miniagent.input import MenuBack
+
+        config = Config(provider="openai", base_url="https://custom.example/v1")
+        app = Mock(config=config, preferences=Preferences(), known_models=model_menu(config))
+        app.ui.choose.side_effect = [SWITCH_SOURCE, "openai", MenuBack(), SWITCH_SOURCE, "openai", None]
+        app.ui.ask.side_effect = [MenuBack(), ""]
+        self.assertIsNone(model_picker(app))
+        self.assertEqual([call.kwargs["default"] for call in app.ui.choose.call_args_list],
+                         [config.model, "openai", "openai", SWITCH_SOURCE, "openai", SWITCH_SOURCE])
+        app.refresh_models.assert_called_once_with(force=False)
+        app.new_session.assert_not_called()
+        self.assertFalse(app.preferences.path.exists())
+
+    def test_model_switches_source_and_reopens_new_catalog_without_old_key(self):
+        from miniagent.cli import Application, parse_options
+        from miniagent.skills import SkillLibrary
+
+        ui = Terminal(Redactor(), plain=True)
+        ui.tty = True
+        app = Application(parse_options(["-C", str(self.root), "--no-save"]), ui)
+        self.addCleanup(app.close)
+        app.skills = SkillLibrary(self.root)
+        app.configure()
+        with patch("miniagent.cli.load_saved_api_key", return_value=None), redirect_stdout(io.StringIO()):
+            app.initialize(True)
+            old = app.session
+            app.key = "old-key"
+            with patch.object(ui, "choose", side_effect=[SWITCH_SOURCE, "openai", "gpt-6-sol", "high"]) as choose, \
+                    patch.object(ui, "ask", return_value="https://custom.example/v1"), \
+                    patch("miniagent.cli.credentials") as prompt:
+                app.change_model("")
+            prompt.assert_not_called()
+        self.assertIsNot(app.session, old)
+        self.assertIsNone(app.key)
+        self.assertEqual(choose.call_args_list[2].args[0], "模型 · openai")
+        self.assertIn("gpt-6-sol", dict(choose.call_args_list[2].args[1]))
+        saved = Preferences().config()
+        self.assertEqual((saved.provider, saved.base_url, saved.model, saved.reasoning_effort),
+                         ("openai", "https://custom.example/v1", "gpt-6-sol", "high"))
 
     def test_cancel_source_and_invalid_endpoint_leave_preferences_unchanged(self):
         preferences = Preferences()
@@ -161,7 +204,7 @@ class SettingsTests(unittest.TestCase):
                     continue
                 catalog.assert_called_once_with()
                 self.assertEqual([value for value, _ in choose.call_args_list[-1].args[1]], [
-                    "partner-model", "gpt-6.2-astra", "gpt-6.2-sol", "gemini-4-neon-xhigh",
+                    SWITCH_SOURCE, "partner-model", "gpt-6.2-astra", "gpt-6.2-sol", "gemini-4-neon-xhigh",
                     opus, "gpt-5.6-sol", "gemini-3-flash", config.model,
                     "__miniagent_manual_model__",
                 ])

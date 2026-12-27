@@ -34,9 +34,8 @@ COMMANDS = (
     Command("clear", "清空当前对话并开始新会话"),
     Command("resume", "搜索、恢复和管理会话", "[ID|latest|manage]", ("latest", "manage")),
     Command("status", "查看会话、接口与能力"),
-    Command("model", "选择模型与思考档位", "[名称 [档位]|refresh]"),
+    Command("model", "切换 API 来源、模型与思考档位", "[名称 [档位]|refresh]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
-    Command("sudo", "Linux 管理员授权（30 分钟）", "[once|status|off]", ("once", "status", "off")),
     Command("session", "搜索并切换当前项目会话", "[关键词]"),
     Command("send", "向同项目的会话发送消息", "会话ID 消息"),
     Command("manager", "搜索、查看、归档或清理会话", "[关键词]"),
@@ -47,9 +46,6 @@ COMMANDS = (
     Command("archive", "归档会话", "[ID]"),
     Command("api", "查看或选择协议", "[auto|responses|chat]", ("auto", "responses", "chat")),
     Command("thinking", "设置思考显示", "[auto|full|summary|off]", ("auto", "full", "summary", "off")),
-    Command("corpus", "语料库与检索（可选，需 --enable-rag）", "[操作]", ("list", "create", "add", "docs", "read", "search", "index", "export", "embedding", "help")),
-    Command("embedding", "向量服务（可选，需 --enable-rag）", "[操作]", ("list", "set", "key", "delete", "help")),
-    Command("agent", "工作区配置预设（兼容）", "[操作]", ("list", "create", "edit", "copy", "use", "off", "delete", "help")),
     Command("skills", "刷新或管理 Skill", "[操作]"),
     Command("search", "查看或保存联网搜索和网页读取开关", "[auto|native|bing|exa|off]", ("auto", "native", "bing", "exa", "off", "on")),
     Command("usage", "查看工具统计、诊断与用量", "[工具名|summary|turns|audit|history [天数]|budget|logs]",
@@ -59,21 +55,17 @@ COMMANDS = (
     Command("shell", "打开本地交互终端，输入 exit 返回会话"),
     Command("cancel", "停止指定的后台任务", "JOB_ID"),
     Command("new", "开始新会话，保留旧会话供恢复"),
-    Command("settings", "配置 API 来源、URL、模型和密钥"),
-    Command("provider", "切换 API 来源", "[deepseek|openai]", ("deepseek", "openai")),
+    Command("settings", "配置密钥、协议、思考显示和终端偏好"),
     Command("compact", "压缩较早的对话上下文", "[本次压缩要求]"),
     Command("clarify", "先只读调查，再澄清影响交付的要求", "[任务]"),
     Command("goal", "设置、查看、暂停或恢复目标（实验）", "[目标|status|pause|resume|clear]", ("status", "pause", "resume", "clear")),
     Command("help", "显示命令和快捷键"),
     Command("media", "添加附件或截图", "[路径|paste|screenshot|#编号|clear]",
             ("paste", "screenshot", "clear"), ("image",)),
-    Command("logs", "查看最近 10 条压缩诊断"),
     Command("workspaces", "查看工作目录与会话数量"),
     Command("update", "检查并安装 MiniAgent 更新"),
-    Command("quit", "保存会话并退出", aliases=("exit",)),
-    Command("sessions", "搜索并切换当前项目会话"),
+    Command("quit", "保存会话并退出（也可用 /exit）", aliases=("exit",)),
     Command("save", "保存当前会话"),
-    Command("paste", "普通输入模式下输入多行文本"),
 )
 
 
@@ -88,10 +80,8 @@ def help_text():
                 continue
             usage = f"/{command.name} {command.arguments}".rstrip()
             lines.append(f"{usage:<27} {command.description}")
-    lines.extend(["/resume manage 管理归档与工作区；/settings 设置来源、协议与思考显示。",
-                  "/usage summary 精确用量；/usage logs 压缩诊断；/cancel JOB_ID 停止进程。",
-                  "/skills help 查看 Skill 管理；可选 RAG 需 --enable-rag（/corpus help）。",
-                  "兼容命令：/exit、/approval、/sessions、/save、/image、/agent（配置预设）。"])
+    lines.extend(["/resume manage 管理归档与工作区；/skills help 查看 Skill 管理。",
+                  "/usage summary 精确用量；/usage logs 压缩诊断；/cancel JOB_ID 停止进程。"])
     lines.extend([
         "",
         "增强输入：输入 / 显示菜单；↑/↓ 选择，Tab 补全，Enter 执行。",
@@ -326,6 +316,16 @@ class SlashCompleter:
         self.menu = menu
         self.choices = choices or {}
         self.skill_choices = skill_choices
+        self.set_commands()
+
+    def set_commands(self, *, rag_enabled=False):
+        from .sudo import supported
+        self.commands = COMMANDS
+        if supported():
+            self.commands += (Command("sudo", "Linux 管理员授权（30 分钟）", "[once|status|off]", ("once", "status", "off")),)
+        if rag_enabled:
+            from .rag.management import completions
+            self.commands += completions()
 
     def _complete_skill(self, token):
         if self.skill_choices is None or any(char.isspace() for char in token):
@@ -344,7 +344,7 @@ class SlashCompleter:
     def _commands(self, text):
         prefix = text[1:]
         visible = self.menu() if not prefix and self.menu else COMMON
-        for command in COMMANDS:
+        for command in self.commands:
             names = (command.name, *command.aliases) if prefix else (command.name,)
             for name in names:
                 if not name.startswith(prefix) or not prefix and name not in visible:
@@ -369,7 +369,7 @@ class SlashCompleter:
         name, _, tail = text.partition(" ")
         if " " in tail or not name or not tail and not text.endswith(" "):
             return
-        command = next((item for item in COMMANDS if name[1:] in (item.name, *item.aliases)), None)
+        command = next((item for item in self.commands if name[1:] in (item.name, *item.aliases)), None)
         if command is None:
             return
         choices = self.choices.get(command.name, command.choices)

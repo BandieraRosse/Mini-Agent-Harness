@@ -2,6 +2,9 @@
 
 import os
 
+# Recognise archived calls without importing schemas or retrieval handlers.
+CORPUS_TOOLS = frozenset({"list_corpora", "list_documents", "read_document", "search_corpus"})
+
 DISABLED_MESSAGE = "RAG / 文档库功能默认禁用；如需使用请以 --enable-rag 启动或设置 MINIAGENT_ENABLE_RAG=1。"
 
 

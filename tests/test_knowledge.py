@@ -25,7 +25,8 @@ class KnowledgeTests(StorageCase):
 
     def act(self, command):
         name, _, arg = command.partition(" ")
-        return management.perform(self.app, name, *management.parse(name, arg))
+        specs = management.actions(self.tools.rag_enabled)[name]
+        return management.perform(self.app, name, *management.parse(name, arg, specs))
 
     def seed(self):
         self.act("/corpus create 资料")
@@ -286,6 +287,16 @@ class KnowledgeTests(StorageCase):
         self.act("/agent use demo")
         self.assertEqual(self.tools.profile["prompt"], "system")
 
+    def test_hidden_corpus_fields_do_not_erase_profile_restrictions(self):
+        self.seed()
+        self.act("/agent create review description prompt - - - 资料")
+        with patch.dict(os.environ, MINIAGENT_ENABLE_RAG=""):
+            default_app = self.terminal_app(self.root, "--no-save", "--trust")
+        commands.dispatch(default_app, "/agent edit review changed prompt")
+        profiles = management.perform(default_app, "/agent", "list", [])
+        self.assertEqual(profiles["agents"]["review"]["corpora"], ["资料"])
+        self.assertNotIn("search_corpus", profiles["tools"])
+
     def test_rag_disabled_by_default_and_env_opt_in(self):
         self.seed()
         with patch("miniagent.config.user_directory", return_value=self.root / "config"), patch.dict(
@@ -294,12 +305,15 @@ class KnowledgeTests(StorageCase):
             default_app = self.terminal_app(self.root, "--no-save", "--trust", "--search")
         self.assertFalse(default_app.agent.tools.rag_enabled)
         self.assertFalse(default_app.agent.tools.has_corpus)
-        for tool_name in ("list_corpora", "list_documents", "read_document", "search_corpus"):
+        for tool_name in rag.CORPUS_TOOLS:
+            self.assertNotIn(tool_name, default_app.agent.tools._specs)
+            self.assertFalse(hasattr(default_app.agent.tools, "_" + tool_name))
             self.assertNotIn(tool_name, str(default_app.agent.tools.schemas))
+            self.assertIn(tool_name, self.tools._specs)
         denied = default_app.agent.tools.execute("search_corpus", dict(corpus="资料", query="asyncio"))
         self.assertFalse(denied["ok"])
         self.assertEqual(denied["error_code"], "PERMISSION_DENIED")
-        for cmd in ("/corpus list", "/corpus create extra", "/embedding list", "/corpus embedding list"):
+        for cmd in ("/corpus list", "/corpus help", "/corpus create extra", "/embedding list", "/corpus embedding list"):
             with self.assertRaisesRegex(ValueError, "--enable-rag"):
                 commands.dispatch(default_app, cmd)
         with self.assertRaisesRegex(ValueError, "--enable-rag"):
@@ -308,6 +322,15 @@ class KnowledgeTests(StorageCase):
         self.assertFalse(info["rag_enabled"])
         self.assertEqual(info["corpora"], [])
         self.assertNotIn("/corpus", info["actions"])
+        self.assertNotIn("/embedding", info["actions"])
+        self.assertNotIn("link", info["actions"]["/skills"])
+        self.assertNotIn("语料库", str(info["actions"]))
+        self.assertNotIn("/corpus", commands.info_panel(default_app, "/help", "").text())
+        self.assertIn("/corpus", commands.info_panel(self.app, "/help", "").text())
+        with patch.object(default_app.ui, "print") as output:
+            commands.dispatch(default_app, "/skills help")
+            commands.dispatch(default_app, "/agent help")
+        self.assertNotIn("语料库", str(output.call_args_list))
         # Non-RAG management commands still work when RAG is disabled.
         self.assertIsInstance(management.perform(default_app, "/skills", "list", []), dict)
         self.assertTrue(rag.is_enabled(True))

@@ -4,7 +4,7 @@
 
 官方 DeepSeek、OpenAI 和内置 CLIProxy 默认使用 Responses。其他兼容网关默认使用 Chat Completions。可通过 `/api chat` 切换协议，`/api auto` 恢复自动选择。两种协议共用工具执行和审批逻辑。
 
-使用 `/corpus` 导入项目资料、检索原文和导出来源。终端与本地 Web 均可使用，详见[知识库、配置预设和 Skill](docs/knowledge.md)。
+[工作区管理](docs/knowledge.md)支持 Skill、配置预设和可选的本地知识库。知识库默认关闭。
 
 支持[本地图片和截图](docs/usage.md#图片输入)。可用 `miniagent --provider deepseek --model deepseek-flash -i error.png "解释这张截图"`，也可在交互模式输入 `/image paste` 后提交问题。图片原件会发送到所选模型接口。
 
@@ -42,7 +42,7 @@ python -m miniagent
 python agent.py
 ```
 
-交互启动时，若上次保存的来源和地址有对应密钥，直接沿用上次的 API 和模型；否则显示选择菜单（显式指定连接参数时跳过）；启动后输入 `/settings` 配置来源、URL、模型和密钥，或用 `/provider`、`/model` 快速切换。选择自动保存到用户目录，更新程序无需重新配置。API key 隐藏输入，可选择保存到用户目录或仅本次使用；密钥不会写入会话或传入子进程环境。具体路径与旧密钥文件迁移见 [使用指南](docs/usage.md#用户配置与密钥)。
+交互启动时，若上次保存的来源和地址有对应密钥，直接沿用上次的 API 和模型；否则显示选择菜单（显式指定连接参数时跳过）；启动后用 `/model` 选择模型，列表顶部可切换 API 来源和编辑网关地址；用 `/settings` 管理密钥与偏好。选择自动保存到用户目录，更新程序无需重新配置。API key 隐藏输入，可选择保存到用户目录或仅本次使用；密钥不会写入会话或传入子进程环境。具体路径与旧密钥文件迁移见 [使用指南](docs/usage.md#用户配置与密钥)。
 
 ```bash
 # 在目标项目中运行
@@ -121,7 +121,7 @@ curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install
 - [SSH 增强终端](docs/terminal.md#ssh-保活和空闲退出)默认每 15 秒检测终端往返，本机和 SSH 保持连接时均不会因空闲退出，默认断连等待 30 分钟后保存退出。
 - 工具默认显示带颜色的摘要；Ctrl+T 切换完整参数、输出和 diff，执行中也可切换。
 - 统一终端界面保留底部输入框；PgUp/PgDn 直接翻阅记录，输入光标和草稿保持不变，Ctrl+End 跟随最新输出。
-- 输入 `/` 查看常用命令及当前可用的任务操作；`/resume` 管理会话，`/settings` 配置服务，`/shell` 临时打开本地终端，输入 `exit` 返回。`miniagent --help` 列出常用参数，`miniagent --help-all` 查看全部参数。
+- 输入 `/` 查看常用命令及当前可用的任务操作；`/resume` 管理会话，`/model` 切换来源和模型，`/settings` 管理密钥与偏好，`/shell` 临时打开本地终端，输入 `exit` 返回。`miniagent --help` 列出常用参数，`miniagent --help-all` 查看全部参数。
 - 中英混合输入按字符边界移动和删除，支持多行及粘贴；`--plain` 保留普通终端模式。
 
 默认使用 `trust` 模式，文件修改和命令执行无需逐次批准，仍显示修改或命令预览；`--trust` 可显式指定相同模式。需要每次确认时使用 `--ask`，仅分析时使用 `--read-only`；权限选择只作用于当前运行。`create_file` 可在工作区外新建文件，保留审批和防覆盖检查。Shell 使用当前用户权限。本阶段不提供交互式子进程 stdin/PTY 或安全沙箱；多个会话可以在同一目录并行工作，内置文件工具加锁提交，Shell 和外部编辑器独立写入。

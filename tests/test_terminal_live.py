@@ -1335,20 +1335,18 @@ class LiveTerminalTests(unittest.TestCase):
                 self.assertEqual(env.ui.read(), 'next')
                 self.assertFalse(env.ui._busy)
 
-    def test_settings_escape_returns_to_model_then_settings_with_selection(self):
+    def test_model_escape_preserves_source_and_effort_selection(self):
         from miniagent import commands
         from miniagent.config import Config
-        from miniagent.model_menu import model_menu, pick_model
+        from miniagent.model_menu import model_menu
 
         with self.terminal() as env:
             config = Config()
             menu = model_menu(config, [config.model, "other-model"])
-            def switch(name, *, back):
-                self.assertIsNone(pick_model(env.ui, config, menu, lambda _: "auto", back=back))
-
-            app = SimpleNamespace(ui=env.ui, config=config, preferences=None, change_model=switch)
-            steps = iter([("设置", 0, "\x1b[B\r"), ("模型", 0, "\x1b[B\r"),
-                          ("思考档位", 0, "\x1b"), ("模型", 1, "\x1b"), ("设置", 1, "\x1b")])
+            app = SimpleNamespace(ui=env.ui, config=config, preferences=None, known_models=menu,
+                                  refresh_models=lambda **kwargs: None, model_config=lambda name: config)
+            steps = iter([("模型", 1, "\x1b[A\r"), ("选择模型来源", 0, "\x1b"),
+                          ("模型", 0, "\x1b[B\x1b[B\r"), ("思考档位", 0, "\x1b"), ("模型", 2, "\x1b")])
             seen = []
             def rendered(sender, text):
                 request = env.ui._request
@@ -1362,7 +1360,7 @@ class LiveTerminalTests(unittest.TestCase):
                 env.pipe.send_text(keys)
 
             self.observe(env.ui, rendered)
-            commands.settings(app, "/settings", "")
+            self.assertIsNone(commands.model_picker(app))
             self.assertEqual(len(seen), 5)
 
     def test_full_input_frame_gray_and_escape_from_secret_returns(self):

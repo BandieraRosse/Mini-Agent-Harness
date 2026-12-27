@@ -83,8 +83,9 @@ class CLIInteractionTests(StorageCase):
         self.assertEqual(status, 0)
         self.assertEqual(discovered, ["deepseek"])
         self.assertEqual(requests[0]["model"], "model-after")
-        self.assertEqual([item[0] for item in choose.call_args_list[0].args[1]],
-                         ["model-before", "model-after", "__miniagent_manual_model__"])
+        options = choose.call_args_list[0].args[1]
+        self.assertIn("切换 API 来源", options[0][1])
+        self.assertEqual([item[0] for item in options[1:]], ["model-before", "model-after", "__miniagent_manual_model__"])
 
     def test_effort_picker_cancel_preserves_existing_model(self):
         with patch("miniagent.cli.Terminal.choose", side_effect=["model-after", None]) as choose:

@@ -314,8 +314,9 @@ async function browse(corpus,doc,offset=0){
   }catch(e){panel.textContent=e.message}
 }
 function switchGroup(key){
+  if(!inventory.actions[key])key="/skills";
   group=key;
-  $("#tabs").replaceChildren(...Object.entries(tabs).map(([k,v])=>{
+  $("#tabs").replaceChildren(...Object.entries(tabs).filter(([k])=>inventory.actions[k]).map(([k,v])=>{
     const b=button(v,()=>switchGroup(k));b.classList.toggle("chosen",k===key);return b;
   }));
   const rows=({"/corpus":inventory.corpora.map(c=>[c.name,c.documents+" 份文档 · "+c.chars+" 字符"]),

@@ -92,7 +92,9 @@ miniagent --update-plan
 
 用 `/api` 查看生效协议，`/api chat` 或 `/api responses` 强制选择，`/api auto` 恢复自动。启动参数 `--api-mode auto|responses|chat` 可覆盖协议偏好。仅在自动模式且接口明确拒绝 Responses 时回退 Chat。收到内容后断流、认证失败、限流或超时都不会触发跨协议重发。
 
-`/model` 先选模型，再按模型能力决定是否选择思考档位。增强终端在档位选择时按 Esc 返回模型列表，手动指定模型时返回名称输入框。确认前保留原模型。在默认 CLIProxy 网关下，同一模型带 `-low/-medium/-high/-xhigh/-max` 后缀的多个变体会折叠为同一基础模型条目，第二步只列出网关实际返回的档位并直接映射到对应后缀 ID（不再重复发送 `reasoning.effort`）；单变体后缀模型、专用模型、已下线模型及 `claude-haiku-*` / `*-flash-lite` / `*-thinking` 等固定模式模型会跳过第二步。其余通过请求参数控档的模型（如 GPT、DeepSeek 或自定义网关模型）按来源和模型记忆档位：`auto` 沿用上游默认（对已知模型族会在菜单中标注上游默认档位），DeepSeek 可选 `none/low/high/max`，OpenAI 兼容来源按已知模型族裁剪交互菜单（如 `gpt-6.3-astra`、`gpt-6.2-*`、`gpt-6.1-sol`、`gpt-6-astra` 在 Responses 下提供 `low/medium/high/xhigh/max`、`gpt-6-luna`/`gpt-6-sol` 另含 `none`，Chat 协议隐藏 `max`，未知/自定义模型回退展示完整 `none/low/medium/high/xhigh/max`）。直接使用 `/model claude-opus-5-5 high`、`/model gpt-6.3-astra max` 或 `--reasoning-effort max` 也可指定任意合法档位，不受交互菜单裁剪限制。旧配置中已选的 Responses Luna 首次迁移保留 high。
+`/model` 默认选中当前模型。列表顶部的「切换 API 来源 / 编辑网关地址」可选择 DeepSeek API 或 OpenAI 兼容 API，后者可修改地址。确认更换来源或地址后立即新建会话并打开新来源的模型列表；此时退出列表会沿用新来源的默认或上次所选模型。原样确认不重置会话。
+
+同一来源下先选模型，再按模型能力决定是否选择思考档位。增强终端在档位选择时按 Esc 返回模型列表，手动指定模型时返回名称输入框。确认前保留原模型。在默认 CLIProxy 网关下，同一模型带 `-low/-medium/-high/-xhigh/-max` 后缀的多个变体会折叠为同一基础模型条目，第二步只列出网关实际返回的档位并直接映射到对应后缀 ID（不再重复发送 `reasoning.effort`）；单变体后缀模型、专用模型、已下线模型及 `claude-haiku-*` / `*-flash-lite` / `*-thinking` 等固定模式模型会跳过第二步。其余通过请求参数控档的模型（如 GPT、DeepSeek 或自定义网关模型）按来源和模型记忆档位：`auto` 沿用上游默认（对已知模型族会在菜单中标注上游默认档位），DeepSeek 可选 `none/low/high/max`，OpenAI 兼容来源按已知模型族裁剪交互菜单（如 `gpt-6.3-astra`、`gpt-6.2-*`、`gpt-6.1-sol`、`gpt-6-astra` 在 Responses 下提供 `low/medium/high/xhigh/max`、`gpt-6-luna`/`gpt-6-sol` 另含 `none`，Chat 协议隐藏 `max`，未知/自定义模型回退展示完整 `none/low/medium/high/xhigh/max`）。直接使用 `/model claude-opus-5-5 high`、`/model gpt-6.3-astra max` 或 `--reasoning-effort max` 也可指定任意合法档位，不受交互菜单裁剪限制。旧配置中已选的 Responses Luna 首次迁移保留 high。
 
 `/thinking auto` 优先展示返回的思考文本，其次显示公开摘要。`full` 默认展开，`summary` 仅看公开摘要，`off` 隐藏文本。这是显示偏好，推理用量与会话回放独立处理。启动时可用 `--thinking-display`。
 
@@ -102,9 +104,9 @@ Chat Completions 流解析失败时，会话 `last_failure.stream` 记录事件�
 
 提供 `deepseek` 和 `openai` 两种来源，后者使用 OpenAI 兼容接口及服务 API key。默认模型分别为 `deepseek-flash` 和 `gpt-6.3-astra`。显式指定的模型优先于已保存的选择，两者都未指定时使用默认模型。`login`、`logout`、`login-status` 和 `--account` 已移除。
 
-OpenAI 兼容 API 的内置默认地址是本项目服务器的 CLIProxy `https://124.221.221.10:8443/v1`，8444 端口是用量面板。已有保存的地址仍优先使用，可在 `/settings` 修改。旧 `.openai_api_key` 仅迁移到 OpenAI 官方地址。
+OpenAI 兼容 API 的内置默认地址是本项目服务器的 CLIProxy `https://124.221.221.10:8443/v1`，8444 端口是用量面板。已有保存的地址仍优先使用，可在 `/model` 顶部修改。旧 `.openai_api_key` 仅迁移到 OpenAI 官方地址。
 
-Windows、Linux 和 Termux 使用同一发布包和同一内置默认地址。升级保留各系统用户目录中的配置，因此旧地址可能覆盖默认值；在 `/provider openai` 的地址输入框输入 `default` 即可恢复上述云服务器地址并保存，留空则保留已有地址。更换地址后需配置对应服务的 API key。
+Windows、Linux 和 Termux 使用同一发布包和同一内置默认地址。升级保留各系统用户目录中的配置，因此旧地址可能覆盖默认值；在 `/model` 顶部选择 OpenAI 兼容 API，地址输入框中输入 `default` 即可恢复上述云服务器地址并保存，留空则保留已有地址。更换地址后需配置对应服务的 API key。
 
 启动模型菜单和无参数 `/model` 在有凭据时优先复用内存/磁盘缓存的模型列表并在后台刷新（`/model refresh` 强制重新查询 `/models`，不含密钥）。打开 `/model` 时若没有可用凭据，直接显示本地候选，不要求先输入密钥。查询成功后只显示服务返回的 ID。当前模型在列表中时显示「当前」，切换模型不改变顺序。查询失败时保留已有候选，首次查询前使用本地候选。手动输入、`--model 名称` 和 `/model 名称` 可直接指定 ID。
 
@@ -114,7 +116,7 @@ Windows、Linux 和 Termux 使用同一发布包和同一内置默认地址。�
 
 ### Google AI Pro 模型
 
-在 `/provider openai` 选择 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Antigravity 提供的 Claude 5.5（`claude-opus-5-5-{high,medium,low}`、`claude-sonnet-5-5-{high,medium,low}`）。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。离线候选包含 Gemini 4 的 `neon`、`helium`、`hydrogen`、`carbon`，以及 3.8 Flash Tiered、3.5 Flash Lite、旧版 3.1/3 系列和 `claude-opus-5-5-high`、`claude-sonnet-5-5-high`。`gemini-4-argon-high` 和 `gemini-3.8-flash-high` 仅在网关返回或已选中时显示，也可手动输入。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。如果连接了配置有独立 Anthropic 订阅的其他网关，固定名单仍保留对应直连 Claude 型号的分组排序。具体可用性以网关和账号为准。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
+从 `/model` 顶部选择 OpenAI 兼容 API 并确认 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Antigravity 提供的 Claude 5.5（`claude-opus-5-5-{high,medium,low}`、`claude-sonnet-5-5-{high,medium,low}`）。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。离线候选包含 Gemini 4 的 `neon`、`helium`、`hydrogen`、`carbon`，以及 3.8 Flash Tiered、3.5 Flash Lite、旧版 3.1/3 系列和 `claude-opus-5-5-high`、`claude-sonnet-5-5-high`。`gemini-4-argon-high` 和 `gemini-3.8-flash-high` 仅在网关返回或已选中时显示，也可手动输入。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。如果连接了配置有独立 Anthropic 订阅的其他网关，固定名单仍保留对应直连 Claude 型号的分组排序。具体可用性以网关和账号为准。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
 
 ## 本地浏览器
 
@@ -153,7 +155,7 @@ workspaces/<目录名-路径摘要>/
 
 ## 用户配置与密钥
 
-交互启动时，若上次保存的 API 来源和地址有匹配密钥，直接沿用协议、模型及思考档位，不请求模型列表。否则依次选择来源、确认 OpenAI 兼容 API 地址、配置 API key 和选择模型。启动时指定 `--resume`、`--provider`、`--model` 或 `--base-url` 会跳过启动菜单。来源和模型菜单默认选中当前配置，首次启动沿用内置默认值。即使远端列表缺少已保存的模型，也可直接选中。非交互输入不弹菜单。`/settings` 可以修改来源、URL、模型、API key 及查看存储位置。增强终端用方向键和 Enter 选择，在 `/settings` 和 `/model` 中按 Esc 返回上一级，在顶层按 Esc 取消；普通交互终端输入编号，有默认项时留空确认、输入 0 取消，其他菜单留空取消。
+交互启动时，若上次保存的 API 来源和地址有匹配密钥，直接沿用协议、模型及思考档位，不请求模型列表。否则依次选择来源、确认 OpenAI 兼容 API 地址、配置 API key 和选择模型。启动时指定 `--resume`、`--provider`、`--model` 或 `--base-url` 会跳过启动菜单。来源和模型菜单默认选中当前配置，首次启动沿用内置默认值。即使远端列表缺少已保存的模型，也可直接选中。非交互输入不弹菜单。`/settings` 管理当前来源的 API key、协议、思考内容显示、Exa 搜索密钥、终端偏好和文件位置。增强终端用方向键和 Enter 选择，在 `/settings` 和 `/model` 中按 Esc 返回上一级，在顶层按 Esc 取消；普通交互终端输入编号，有默认项时留空确认、输入 0 取消，其他菜单留空取消。
 
 用户目录为 Windows `%LOCALAPPDATA%\MiniAgent`，Linux/macOS `${XDG_CONFIG_HOME:-~/.config}/miniagent`。`config.json` 保存联网开关、搜索模式、思考显示、各模型档位、协议偏好、当前来源、各来源模型与地址；`keys/<来源>-<地址摘要>.key` 独立保存 API key。配置不跟随安装版本或项目目录，正常升级不会覆盖。项目指令 `AGENTS.md` 仍从项目读取，会话使用集中存储。
 
@@ -272,7 +274,7 @@ miniagent --resume SESSION_ID --goal
 
 ## 交互命令
 
-增强终端输入 `/` 默认列出 `/clear`、`/resume`、`/status`、`/model`、`/permissions`、`/skills`、`/search`、`/settings`、`/shell`、`/compact`、`/clarify`、`/goal`、`/help`、`/quit`。有待续任务时增加 `/continue`，有进程记录时增加 `/jobs`。只读查看会话时仅推荐允许的操作，并提供 `/takeover`。可输入命令前缀查找高级和兼容操作。启动参数分为 `miniagent --help`（常用）和 `miniagent --help-all`（全部）。
+增强终端输入 `/` 默认列出 `/clear`、`/resume`、`/status`、`/model`、`/permissions`、`/skills`、`/search`、`/settings`、`/shell`、`/compact`、`/clarify`、`/goal`、`/help`、`/quit`。有待续任务时增加 `/continue`，有进程记录时增加 `/jobs`。只读查看会话时仅推荐允许的操作，并提供 `/takeover`。输入命令前缀可查找高级操作。`/sudo` 只在安装了可执行 `/usr/bin/sudo` 的 Linux 上提供补全。`/provider`、`/agent`、`/sessions`、`/logs` 和普通输入用的 `/paste` 保留直接输入，不再参与补全。语料库命令仅在[显式启用](knowledge.md)后出现。启动参数分为 `miniagent --help`（常用）和 `miniagent --help-all`（全部）。
 
 在本机前台终端单独输入 `/shell`，从工作区启动交互 Shell，输入 `exit` 返回原会话。Linux、macOS 和 Termux 优先使用 `$SHELL`，再找 Bash、sh；Windows 依次尝试 PowerShell 7、Windows PowerShell、cmd。`ask` 模式确认启动一次，`read-only` 禁用。内部命令以当前用户权限直接执行，不逐条审批，不受 `/jobs` 管理。MiniAgent 不采集 Shell 输入输出，也不发送给模型；Shell 自身可能保存历史。`cd` 和环境变量变动不会带回会话，文件修改会保留。
 
@@ -295,12 +297,12 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 | `/cancel JOB_ID` | 停止指定的后台任务及其子进程 |
 | `/save` | 保存；`--no-save` 下提示当前不保存 |
 | `/compact [本次压缩要求]` | 立即压缩较早上下文，例如 `/compact 保留设计决策和未通过的测试`。要求只指导本次摘要和保留策略，不会自动启动任务。 |
-| `/model` | 先选模型再选思考档位，直接切换用 `/model 名称 [档位]`，强制刷新远端列表用 `/model refresh` |
+| `/model` | 顶部切换来源或编辑网关，列表中选择模型和思考档位。直接切换用 `/model 名称 [档位]`，强制刷新远端列表用 `/model refresh` |
 | `/update` | 手动检查并安装 MiniAgent 更新（交互启动默认在后台检查并有 6 小时冷却） |
 | `/api` | 查看或切换 auto、responses、chat |
 | `/thinking` | 查看或切换 auto、full、summary、off |
-| `/settings` | API 来源、URL、协议、模型、思考内容显示、密钥保存和存储位置 |
-| `/provider` | 选择来源；也支持 `/provider deepseek|openai`，保存选择并开始新会话 |
+| `/settings` | API key、协议、思考内容显示、Exa 搜索密钥、终端偏好和配置位置 |
+| `/provider` | 兼容入口，支持 `/provider deepseek` 或 `/provider openai`，保存选择并开始新会话 |
 | `/permissions` | 选择 ask/trust/read-only；`rules` 查看本会话记住的命令，`reset` 清除 |
 | `/search` | 查看或选择 auto、native、bing、exa、off |
 | `/status` | 查看完整目录、会话 ID 与消息数、接口、能力和输入输出限制。增强终端和 Web 省去底栏已有信息，不写入对话区；普通模式保留模型、权限、保存状态和统计。 |

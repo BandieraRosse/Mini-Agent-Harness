@@ -118,6 +118,16 @@ class StartupOptimizationTests(unittest.TestCase):
         self.assertLess(order.index("start_worker"), order.index(("console_init", "/tmp/ws")))
         self.assertLess(order.index(("console_init", "/tmp/ws")), order.index("accept_worker"))
 
+    def test_default_cli_and_management_leave_rag_handlers_unloaded(self):
+        code = (
+            "import sys; from miniagent import cli, management, usage; "
+            "management.actions(False); "
+            "loaded = [name for name in sys.modules if name.startswith('miniagent.rag.')]; "
+            "assert not loaded, loaded"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_ui_import_does_not_eagerly_import_updates(self):
         code = "import sys, miniagent.ui; assert 'miniagent.updates' not in sys.modules"
         proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)

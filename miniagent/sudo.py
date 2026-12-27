@@ -174,6 +174,10 @@ class SudoGrant:
                 _timestamp("-k")
 
 
+def supported():
+    return sys.platform.startswith("linux") and os.access(SUDO, os.X_OK)
+
+
 def sudo_command(app, argument):
     ui, grant = app.ui, app.processes.sudo
     if argument == "off":
@@ -185,7 +189,7 @@ def sudo_command(app, argument):
         return
     if argument not in ("", "once"):
         raise ValueError("用法：/sudo [once|status|off]，不要在聊天框中输入密码。")
-    if not sys.platform.startswith("linux") or not os.access(SUDO, os.X_OK):
+    if not supported():
         raise ValueError("需要 Linux 和 /usr/bin/sudo。")
     if ui.approval == "read-only" or not ui.tty or ui.detached:
         raise ValueError("sudo 需要可写的交互终端。")

@@ -95,7 +95,7 @@ def attachments(data):
 
 
 LOCAL = {"/view", "/takeover", "/detach", "/rename", "/archive", "/api", "/thinking", "/search", "/new", "/logs", "/status", "/usage", "/stats", "/sessions", "/save", "/resume", "/cancel", "/jobs"} | set(commands.management.ACTIONS)
-LOCAL.update(commands.TITLES)
+LOCAL.update(commands.TITLES, commands.management.RAG_COMMANDS)
 TASKS = {"/continue", "/compact"}
 
 
