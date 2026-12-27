@@ -140,7 +140,9 @@ curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install
 
 ```bash
 python scripts/dev.py test-changed  # 按未提交改动选择测试
+python scripts/dev.py test-changed --base main --list  # 在功能分支上预览受影响的测试
 python scripts/dev.py test-fast     # 核心循环、Goal 等快速回归
+python scripts/dev.py test-profile  # 运行默认回归并统计慢项
 python scripts/dev.py check         # 复杂度、Ruff 和完整默认回归
 ```
 

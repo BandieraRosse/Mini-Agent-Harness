@@ -1604,22 +1604,35 @@ class LiveTerminalTests(unittest.TestCase):
             ui.policy = TerminalPolicy(None, 0, 0, 'save')
             ui.notice('line\n' * 200)
             ready = threading.Event()
-            self.observe(ui, lambda app, text: ready.set())
+            moved = threading.Event()
+            bottom = threading.Event()
+            previous = None
+
+            def rendered(app, text):
+                ready.set()
+                if ui._scroll_line != previous:
+                    moved.set()
+                if ui._scroll_line is None:
+                    bottom.set()
+            self.observe(ui, rendered)
 
             def action():
+                nonlocal previous
                 self.wait(ready)
                 env.pipe.send_text('draft\x1b[')
-                time.sleep(.6)
+                time.sleep(.6)  # Simulate an SSH packet split inside the escape sequence.
                 env.pipe.send_text('5;1~')
+                self.wait(moved)
                 for key in ['\x1b[5;5~', '\x1b[5;1:1~\x1b[5;1:3~', '\x07u']:
-                    time.sleep(.15)
                     previous = ui._scroll_line
                     self.assertIsNotNone(previous)
+                    moved.clear()
                     env.pipe.send_text(key)
-                    time.sleep(.15)
+                    self.wait(moved)
                     self.assertLess(ui._scroll_line, previous)
+                bottom.clear()
                 env.pipe.send_text('\x07d\x1b[6;2~\x1b[6;1~\x1b[6~')
-                time.sleep(.2)
+                self.wait(bottom)
                 self.assertIsNone(ui._scroll_line)
                 self.assertEqual(ui._input_buffer.text, 'draft')
             ui.run_action(action, allow_input=True)

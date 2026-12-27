@@ -66,11 +66,27 @@ python -m miniagent --help
 
 ## 验证
 
-日常修改先运行 `python scripts/dev.py test-changed`。它合并相对 `HEAD` 的工作树改动和未忽略的新文件，按 [scripts/dev.py](../scripts/dev.py) 中的 `RELATED` 选择测试，直接加入改动的 `tests/test_*.py`，去重后打印实际选择。改动已提交后，命令不会回看上次提交。
+日常修改先运行 `python scripts/dev.py test-changed`。它合并相对 `HEAD` 的工作树改动和未忽略的新文件，按 [scripts/dev.py](../scripts/dev.py) 中的 `RELATED` 选择测试，直接加入改动的 `tests/test_*.py`，去重后打印实际选择。
+
+用 `--base` 把已提交的改动也算进来。命令从指定版本与 `HEAD` 的共同祖先比较到当前工作树，包含暂存、未暂存和未忽略的新文件。基准分支独有的后续提交不会影响选择。无共同祖先或版本无效时回退到全量。加 `--list` 只预览选择，全量显示为 `full suite`。
+
+```bash
+python scripts/dev.py test-changed --base HEAD~1 --list
+python scripts/dev.py test-changed --base main
+```
 
 - 没有改动或只改了说明文档时，运行 `test-fast`。它固定覆盖核心循环、Goal、CLI、配置、工具协议、读取快照和部分显示逻辑。
 - 遇到未映射的源码、共享测试辅助文件、删除的测试或 Git 不可用时，回退到完整默认回归。增加常用映射时，同步检查相关模块及 `tests/test_dev.py`。
 - 快速选择只用于迭代。目标模式需要完整验收时，可指定 `--goal-check "python scripts/dev.py check"`。
+
+用 `python scripts/dev.py test-profile` 跑一次完整默认回归，列出最慢的 20 项、各模块累计用时和当前测试解释器观察到的 `subprocess.Popen` 调用数。总耗时包含发现测试，模块耗时仅累加各用例（含单项准备与清理）。进程计数从测试运行开始，不追踪孙进程或记录命令参数。仅在整轮通过时，将总秒数写入已忽略的 `tmp/test-profile-*.json`，按平台和 Python 主次版本保留最近 5 次，显示中位数和总体标准差。比较时注意测试数量、跳过项及系统负载。
+
+排查偶发失败时可复制慢项列表中的完整名称，或指定一个或多个模块。每轮启动新解释器，默认 5 轮，首个失败轮次结束后保留退出码并停止。常规回归不会自动重试。
+
+```bash
+python scripts/dev.py test-repeat --count 5 tests.test_terminal_live.LiveTerminalTests.test_ssh_split_and_modified_page_keys
+make test-repeat ARGS="--count 3 tests.test_goals"
+```
 
 已知受影响的模块时也可以直接运行单个文件，例如修改会话逻辑时可用以下命令。
 
@@ -123,7 +139,9 @@ Windows 直接运行 `python scripts/dev.py dev` 安装开发依赖，再运行 
 | `python scripts/dev.py dev` | `make dev` | 准备终端依赖并以可编辑模式安装项目及开发依赖 |
 | `python scripts/dev.py check` | `make check` | 依次执行复杂度检查、Ruff 和默认单测 |
 | `python scripts/dev.py complexity` | `make complexity` | 检查复杂度基线 |
-| `python scripts/dev.py test-changed` | `make test-changed` | 按未提交改动选择相关测试 |
+| `python scripts/dev.py test-changed` | `make test-changed` | 按改动选择测试，可加 `--base` 和 `--list`，Make 用 `ARGS="--base main --list"` |
+| `python scripts/dev.py test-profile` | `make test-profile` | 分析默认回归耗时和子进程启动次数 |
+| `python scripts/dev.py test-repeat tests.test_goals` | `make test-repeat ARGS=tests.test_goals` | 重复指定测试，失败即停 |
 | `python scripts/dev.py test-fast` | `make test-fast` | 运行固定的核心回归子集 |
 | `python scripts/dev.py test` | `make test` | 执行默认单测 |
 | `python scripts/dev.py test-browser` | `make test-browser` | 单独执行本地浏览器测试 |

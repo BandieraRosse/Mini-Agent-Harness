@@ -14,6 +14,7 @@ FAST_MODULES = ("dev", "config", "core", "goals", "cli", "read_snapshots", "tool
 # Small, explicit groups for common edits. Unmapped changes use full discovery.
 RELATED = {
     "scripts/dev.py": ("dev",),
+    "scripts/profile_tests.py": ("profile_tests",),
     "Makefile": ("dev",),
     "miniagent/core.py": ("core", "goals", "turn_lifecycle"),
     "miniagent/goals.py": ("goals", "cli", "turn_lifecycle"),
@@ -56,10 +57,14 @@ def select_tests(paths):
     return module_tests(sorted(modules) or FAST_MODULES)
 
 
-def changed_tests():
+def changed_tests(base=None):
     paths = set()
     try:
-        for args in (("diff", "--no-renames", "--name-only", "-z", "HEAD", "--"),
+        revision = "HEAD"
+        if base is not None:
+            revision = subprocess.check_output(
+                ["git", "merge-base", "--", "HEAD", base], cwd=ROOT).strip().decode("ascii")
+        for args in (("diff", "--no-renames", "--name-only", "-z", revision, "--"),
                      ("ls-files", "-z", "--others", "--exclude-standard")):
             output = subprocess.check_output(["git", *args], cwd=ROOT)
             paths.update(os.fsdecode(path) for path in output.split(b"\0") if path)
@@ -68,10 +73,32 @@ def changed_tests():
     return select_tests(paths)
 
 
+def run_selected(python, task, args):
+    parser = argparse.ArgumentParser(prog=f"dev.py {task}", allow_abbrev=False)
+    if task == "test-changed":
+        parser.add_argument("--base", help="compare from the common ancestor of HEAD and this revision")
+        parser.add_argument("--list", action="store_true", help="preview selection without running tests")
+        options = parser.parse_args(args)
+        suite = changed_tests(options.base)
+        print(task, "full suite" if suite == TESTS else " ".join(suite[2:]), flush=True)
+        if not options.list:
+            execute(python, "-m", *suite)
+        return
+    parser.add_argument("--count", type=int, default=5)
+    parser.add_argument("tests", nargs="+", help="unittest names, e.g. tests.test_goals")
+    options = parser.parse_args(args)
+    if options.count < 1 or any(name.startswith("-") for name in options.tests):
+        parser.error("provide a positive count and explicit test names")
+    for index in range(options.count):
+        print(f"{task} {index + 1}/{options.count}", flush=True)
+        execute(python, "-m", "unittest", "-q", *options.tests)
+
+
 COMPLEXITY = ("scripts/check_complexity.py",)
 TASKS = {
     "complexity": [COMPLEXITY],
     "test": [("-m", *TESTS)],
+    "test-profile": [("-m", "scripts.profile_tests")],
     "test-fast": [("-m", *module_tests(FAST_MODULES))],
     "test-browser": [("-m", "unittest", "tests.browser_checks", "-q")],
     "check": [COMPLEXITY, ("-m", "ruff", "check", "miniagent", "scripts", "tests", "agent.py"),
@@ -101,12 +128,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--venv", default=os.environ.get("VENV") or ".venv",
                         help="virtual environment directory relative to the checkout (default: .venv)")
-    parser.add_argument("task", choices=["run", "install", "dev", "test-changed", *TASKS])
-    parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments passed to miniagent for run")
+    selected = ("test-changed", "test-repeat")
+    parser.add_argument("task", choices=["run", "install", "dev", *selected, *TASKS])
+    parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments for run, test-changed or test-repeat")
     options = parser.parse_args(argv)
     task = options.task
-    if options.args and task != "run":
-        parser.error("only run accepts additional arguments")
+    if options.args and task not in ("run", *selected):
+        parser.error(f"{task} does not accept additional arguments")
     venv = ROOT / Path(options.venv).expanduser()
     python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     try:
@@ -118,10 +146,8 @@ def main(argv=None):
             execute(python, "-m", "miniagent", *options.args)
         elif task == "dev":
             execute(python, "-m", "pip", "install", "-e", ".[dev]")
-        elif task == "test-changed":
-            suite = changed_tests()
-            print("test-changed", "full suite" if suite == TESTS else " ".join(suite[2:]), flush=True)
-            execute(python, "-m", *suite)
+        elif task in selected:
+            run_selected(python, task, options.args)
         else:
             for command in TASKS.get(task, ()):
                 execute(python, *command)

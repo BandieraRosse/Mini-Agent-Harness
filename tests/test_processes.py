@@ -61,6 +61,22 @@ class ProcessManagerTests(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"Job did not reach expected state: {self.manager.display_status(job_id)}")
 
+    def poll_and_release(self, job_id, marker, **kwargs):
+        condition = self.manager._jobs[job_id].changed
+        wait = condition.wait
+
+        def release_and_wait(timeout):
+            # Hold the condition until wait releases it, so notification cannot be lost.
+            (self.workspace / marker).touch()
+            notified = wait(min(timeout, 3))
+            self.assertTrue(notified, "poll did not receive a notification")
+            return notified
+
+        with mock.patch.object(condition, "wait", side_effect=release_and_wait) as waiting:
+            result = self.manager.poll(job_id, **kwargs)
+        waiting.assert_called()
+        return result
+
     def test_foreground_output_exit_code_and_cwd(self):
         (self.workspace / "nested").mkdir()
         result = self.manager.run(shell_python_command(
@@ -130,12 +146,7 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertEqual(len(live["output"].encode()), 2 * 1024)
         self.assertTrue(live["truncated"])
         self.assertTrue(self.manager.poll(job_id, offset=0)["output"].startswith("HEADER"))
-        timer = threading.Timer(.1, lambda: (self.workspace / "finish").touch())
-        timer.start()
-        try:
-            final = self.manager.poll(job_id)
-        finally:
-            timer.join()
+        final = self.poll_and_release(job_id, "finish")
         self.assertTrue(final["complete"])
         self.assertEqual(final["exit_code"], 0)
         self.assertEqual(final["offset"], live["next_offset"])
@@ -237,20 +248,12 @@ class ProcessManagerTests(unittest.TestCase):
                   "\nwhile not Path('finish').exists(): time.sleep(.01)")
         started = self.manager.run(self.python_command(source), yield_time_ms=0)
         ready = self.wait_for(started["job_id"], lambda r: "ready" in r["output"])
-        timer = threading.Timer(.15, lambda: (self.workspace / "release").touch())
-        timer.start()
-        try:
-            before = time.monotonic()
-            result = self.manager.poll(started["job_id"], ready["next_offset"], wait="output")
-            self.assertGreaterEqual(time.monotonic() - before, .1)
-            self.assertLess(time.monotonic() - before, 3)
-            self.assertIn("next", result["output"])
-            self.assertFalse(result["complete"])
-            (self.workspace / "finish").touch()
-            final = self.manager.poll(started["job_id"], result["next_offset"], wait_ms=300_000)
-            self.assertTrue(final["complete"])
-        finally:
-            timer.join()
+        result = self.poll_and_release(started["job_id"], "release", offset=ready["next_offset"], wait="output")
+        self.assertIn("next", result["output"])
+        self.assertFalse(result["complete"])
+        (self.workspace / "finish").touch()
+        final = self.manager.poll(started["job_id"], result["next_offset"], wait_ms=300_000)
+        self.assertTrue(final["complete"])
 
     def test_immediate_service_and_capped_legacy_poll(self):
         with mock.patch.object(self.manager, "_wait_until") as waiting:
@@ -263,15 +266,15 @@ class ProcessManagerTests(unittest.TestCase):
             self.manager.poll(job.job_id, output_mode="tail")
             self.manager.poll(job.job_id, offset=0)
             waiting.assert_not_called()
-            self.manager.poll(job.job_id, wait="output")
-            self.assertAlmostEqual(waiting.call_args.args[1] - time.monotonic(), 30, delta=1)
-            self.manager.poll(job.job_id, offset=0, wait_ms=7000)
-            self.assertAlmostEqual(waiting.call_args.args[1] - time.monotonic(), 7, delta=1)
-            self.assertEqual(waiting.call_args.args[2], 0)
-            self.manager.poll(job.job_id)
-            self.assertAlmostEqual(waiting.call_args.args[1] - time.monotonic(), 5, delta=1)
-            self.manager.poll(job.job_id, wait_ms=900_000)
-            self.assertAlmostEqual(waiting.call_args.args[1] - time.monotonic(), 300, delta=1)
+            with mock.patch.object(processes, "time") as clock:
+                clock.monotonic.return_value = job.started + 1
+                for options, seconds in [({"wait": "output"}, 30), ({"offset": 0, "wait_ms": 7000}, 7),
+                                         ({}, 5), ({"wait_ms": 900_000}, 300)]:
+                    waiting.reset_mock()
+                    self.manager.poll(job.job_id, **options)
+                    self.assertEqual(waiting.call_args.args[1], job.started + 1 + seconds)
+                    if "offset" in options:
+                        self.assertEqual(waiting.call_args.args[2], 0)
 
     def test_quiet_poll_waits_for_notification_without_periodic_checks(self):
         started = self.manager.run(self.python_command("import time;time.sleep(10)"), yield_time_ms=0)

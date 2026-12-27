@@ -121,6 +121,34 @@ class DevTasks(unittest.TestCase):
         with patch.object(subprocess, "check_output", side_effect=FileNotFoundError):
             self.assertEqual(dev.changed_tests(), dev.TESTS)
 
+    def test_changed_previews_branch_and_worktree_without_running(self):
+        self.existing_env()
+        paths = [b"abc123\n", b"miniagent/events.py\0", b"tests/test_api.py\0"]
+        with patch.object(subprocess, "check_output", side_effect=paths) as git, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(dev.main([*self.args, "test-changed", "--base", "main", "--list"]), 0)
+        self.assertEqual(git.call_args_list[0].args[0], ["git", "merge-base", "--", "HEAD", "main"])
+        self.assertIn("abc123", git.call_args_list[1].args[0])
+        self.assertEqual(output.getvalue().split(), ["test-changed", "tests.test_api",
+                                                     "tests.test_cli", "tests.test_goals"])
+        self.run.assert_not_called()
+        with patch.object(subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "git")):
+            self.assertEqual(dev.changed_tests("missing"), dev.TESTS)
+
+    def test_repeat_stops_on_first_failed_interpreter(self):
+        self.existing_env()
+        self.run.side_effect = [None, subprocess.CalledProcessError(1, "unittest")]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dev.main([*self.args, "test-repeat", "--count", "3", "tests.test_goals"]), 1)
+        self.assertEqual(self.commands(), [[str(self.python), "-m", "unittest", "-q", "tests.test_goals"]] * 2)
+
+    def test_repeat_requires_tests_and_positive_count(self):
+        self.existing_env()
+        for args in ([], ["--count", "0", "tests.test_goals"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                dev.main([*self.args, "test-repeat", *args])
+        self.run.assert_not_called()
+
     def test_missing_env_and_invalid_args_do_not_install(self):
         for args in (["check"], ["install", "--ask"], ["release"]):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

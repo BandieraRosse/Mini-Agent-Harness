@@ -8,11 +8,11 @@ endif
 VENV ?= .venv
 ARGS ?=
 
-.PHONY: run install dev check complexity test test-fast test-changed test-browser coverage
-run:
-	@$(PYTHON) scripts/dev.py --venv "$(VENV)" run $(ARGS)
+.PHONY: run install dev check complexity test test-fast test-changed test-repeat test-profile test-browser coverage
+run test-changed test-repeat:
+	@$(PYTHON) scripts/dev.py --venv "$(VENV)" $@ $(ARGS)
 
-install dev check complexity test test-fast test-changed test-browser coverage:
+install dev check complexity test test-fast test-profile test-browser coverage:
 	@$(PYTHON) scripts/dev.py --venv "$(VENV)" $@
 
 .PHONY: deploy release rollback

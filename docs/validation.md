@@ -2,6 +2,12 @@
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
+## 2026-12-27 测试耗时、重复验证和分支选测
+
+Windows 原生 Python 3.13.15 下，`python scripts/dev.py check` 通过复杂度、Ruff 和默认回归。测试阶段耗时 151.9 秒，926 项中跳过 32 项。`python scripts/dev.py test-profile` 同样通过 894 项、跳过 32 项，含发现测试共 119.7 秒，观察到 145 次 Popen 调用。终端交互累计 29.9 秒，进程管理累计 14.8 秒。两轮负载可能不同，耗时差异不能直接归因于代码改动。
+
+用 `test-repeat --count 5` 在独立解释器中重复验证两项进程轮询、服务等待上限和 SSH 分包翻页，5 轮均通过。另用临时 Git 仓库验证 `--base main` 和 `--base HEAD~1` 在分支分叉后包含本分支与工作树改动，并排除基准分支独有的文件。本轮未验证其他平台和 Make 入口。
+
 ## 2026-12-27 合并目标模式后的本地测试
 
 本地 `main` 快进到 `experiment/goal-harness` 的 `cefd527` 后，在 Windows 原生 Python 3.13.15 验证测试改动。
