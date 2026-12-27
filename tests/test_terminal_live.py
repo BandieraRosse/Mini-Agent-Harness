@@ -498,6 +498,7 @@ class LiveTerminalTests(unittest.TestCase):
                     patch('miniagent.config.user_directory', return_value=workspace / 'profile'):
                 self.assertEqual(main(['-C', directory, '--provider', 'deepseek', '--model', 'model-before',
                                        '--no-save', '--no-update-check']), 0)
+            self.assertEqual(env.output.getvalue(), '')
 
     def test_shift_left_withdraws_only_newest_and_preserves_draft(self):
         with self.terminal() as env:
@@ -1825,7 +1826,7 @@ class LiveTerminalTests(unittest.TestCase):
             self.assertFalse(app.is_running)
             self.assertIsNone(env.ui._ui_thread)
 
-    def test_failed_tool_and_model_usage_appear_once_in_live_and_saved_output(self):
+    def test_failed_tool_and_model_usage_appear_once_live_and_not_after_exit(self):
         with self.terminal() as env:
             rendered = threading.Event()
             failure = 'Search needle in . · 失败'
@@ -1851,10 +1852,39 @@ class LiveTerminalTests(unittest.TestCase):
             self.assertEqual(env.output.getvalue(), '')
             env.ui.close()
             env.ui.close()
-            output = env.output.getvalue()
-            self.assertEqual(output.count(failure), 1)
-            self.assertEqual(output.count(usage), 1)
-            self.assertLess(output.index(failure), output.index(usage))
+            self.assertEqual(env.output.getvalue(), '')
+
+    def test_exit_does_not_replay_restored_or_new_messages_to_attachment(self):
+        with self.terminal() as env:
+            writes = []
+            env.ui.attachment = SimpleNamespace(write=writes.append)
+            env.ui.restore([{'role': 'user', 'content': 'private history'}])
+            env.ui.user('new message')
+            env.ui.close()
+            self.assertEqual(writes, [])
+            self.assertEqual(env.output.getvalue(), '')
+
+    def test_enhanced_cli_preserves_command_results_and_fatal_errors_without_history(self):
+        from miniagent.cli import main
+
+        def start(app):
+            app.ui.restore([{'role': 'assistant', 'content': 'private history'}])
+            if app.args.prompt:
+                app.ui.print('task result')
+            elif app.args.list_sessions:
+                app.ui.print('session list')
+            else:
+                raise ValueError('startup failed')
+            return 0
+
+        for args, code, expected in ((['-p', 'query'], 0, 'task result'),
+                                     (['--list-sessions'], 0, 'session list'), ([], 1, 'startup failed')):
+            with self.subTest(args=args), self.terminal() as env, \
+                    patch('miniagent.cli.Terminal', return_value=env.ui), \
+                    patch('miniagent.cli.Application.start', start):
+                self.assertEqual(main(args), code)
+                self.assertIn(expected, env.output.getvalue())
+                self.assertNotIn('private history', env.output.getvalue())
 
     def test_idle_resize_reflows_records_and_keeps_input_focused(self):
         from prompt_toolkit.data_structures import Size

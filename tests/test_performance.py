@@ -168,7 +168,7 @@ class StartupOptimizationTests(unittest.TestCase):
                 lib.apply_filters()
                 self.assertEqual(len(list(lib.list("workspace"))), 1)
 
-    def test_background_update_check_cooldown_and_slash_update(self):
+    def test_background_update_check_on_every_launch_and_slash_update(self):
         self.assertTrue(any(cmd.name == "update" for cmd in input_mod.COMMANDS))
         ui = _FakeUI()
         with tempfile.TemporaryDirectory() as tmp:
@@ -181,22 +181,35 @@ class StartupOptimizationTests(unittest.TestCase):
             fake_found = (None, {"version": "0.9.9", "size": 1024}, "0.9.9", "def", root / "bin", root / "skipped")
             with patch.object(updates, "user_directory", return_value=root), \
                     patch.object(updates, "_release_markers", return_value=(marker.parent, marker, launcher_rec)), \
-                    patch.object(updates, "_probe_update", return_value=fake_found) as probe:
-                thread = updates.start_background_update_check(ui)
-                self.assertIsNotNone(thread)
-                thread.join(timeout=2)
-                self.assertEqual(probe.call_count, 1)
-                self.assertTrue(any("/update" in msg and "0.9.9" in msg for msg in ui.notices))
-                # Within cooldown window: no second background thread is started.
-                second = updates.start_background_update_check(ui)
-                self.assertIsNone(second)
-                self.assertEqual(probe.call_count, 1)
+                    patch.object(updates, "_probe_update", side_effect=[OSError(), None, fake_found]) as probe:
+                for attempt in range(1, 4):
+                    thread = updates.start_background_update_check(ui)
+                    self.assertIsNotNone(thread)
+                    thread.join(timeout=2)
+                    self.assertFalse(thread.is_alive())
+                    self.assertEqual(probe.call_count, attempt)
+                self.assertEqual(len(ui.notices), 1)
+                self.assertIn("/update", ui.notices[0])
+                self.assertIn("0.9.9", ui.notices[0])
+                self.assertFalse((root / "last-update-check").exists())
 
         # /update dispatches to updates.check_for_update(..., announce_current=True)
         app = SimpleNamespace(ui=ui, session=SimpleNamespace(flush=Mock()))
         with patch.object(updates, "check_for_update", return_value=False) as check:
             self.assertFalse(commands.dispatch(app, "/update"))
         check.assert_called_once_with(ui, announce_current=True)
+
+    def test_startup_update_check_respects_interactive_mode_and_opt_out(self):
+        app = SimpleNamespace(ui=_FakeUI(), args=SimpleNamespace(no_update_check=False), connected=False)
+        cache = model_cache.ModelCache()
+        with patch.object(updates, "start_background_update_check") as start:
+            cache.start_background_tasks(app, interactive=False)
+            app.args.no_update_check = True
+            cache.start_background_tasks(app, interactive=True)
+            start.assert_not_called()
+            app.args.no_update_check = False
+            cache.start_background_tasks(app, interactive=True)
+            start.assert_called_once_with(app.ui)
 
 
 class ModelCacheTests(unittest.TestCase):

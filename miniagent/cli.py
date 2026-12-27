@@ -155,6 +155,8 @@ def run_application(args, link):
     mode = "read-only" if args.read_only else "ask" if args.ask else "trust"
     ui = Terminal(Redactor(), approval=mode, plain=args.plain, attachment=link)
     ui.detailed = args.verbose
+    if any((args.task, args.prompt, args.goal, args.list_workspaces, args.list_sessions, args.list_skills)):
+        ui.command_output_start = 0
     app, status = Application(args, ui), 1
     if link:
         ui.release = lambda: background.release_task(app)
@@ -166,10 +168,10 @@ def run_application(args, link):
         status = 0 if app.idle_exit(error.draft) else 1
     except KeyboardInterrupt:
         ui.end_stream()
-        ui.notice("已中断。")
+        ui.notice("已中断。", on_exit=True)
         status = 130
     except (APIError, ValueError, OSError, EOFError) as error:
-        ui.error(str(error))
+        ui.error(str(error), on_exit=True)
     finally:
         app.close()
         if ui.attachment:

@@ -13,7 +13,6 @@ from .tables import get_cwidth
 
 
 UPDATE_SOURCE = 'http://124.221.221.10:8765'
-UPDATE_CHECK_COOLDOWN = 6 * 3600
 
 UPDATE_STYLES = {
     'update.box': 'bg:#34373d #e5e7eb',
@@ -481,24 +480,6 @@ def _release_markers():
     return release, marker, launcher_record
 
 
-def _cooldown_active(stamp_path, cooldown):
-    if cooldown <= 0:
-        return False
-    try:
-        last = float(stamp_path.read_text(encoding='ascii').strip())
-    except (OSError, ValueError):
-        return False
-    return 0 <= time.time() - last < cooldown
-
-
-def _touch_check_stamp(stamp_path):
-    try:
-        stamp_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        stamp_path.write_text(f'{int(time.time())}\n', encoding='ascii')
-    except OSError:
-        pass
-
-
 def _probe_update(marker, launcher_record, *, ignore_skipped=False):
     from . import _installer as installer  # Included by the portable release builder.
 
@@ -515,18 +496,14 @@ def _probe_update(marker, launcher_record, *, ignore_skipped=False):
     return installer, manifest, version, digest, bin_dir, skipped
 
 
-def start_background_update_check(ui, *, cooldown=UPDATE_CHECK_COOLDOWN):
-    """Check for portable release updates without blocking interactive startup."""
+def start_background_update_check(ui):
+    """Probe once per interactive portable launch without blocking startup."""
     markers = _release_markers()
     if markers is None:
         return None
     _, marker, launcher_record = markers
-    stamp = user_directory() / 'last-update-check'
-    if _cooldown_active(stamp, cooldown):
-        return None
 
     def worker():
-        _touch_check_stamp(stamp)
         try:
             found = _probe_update(marker, launcher_record)
         except (OSError, ValueError, KeyboardInterrupt):
@@ -549,7 +526,6 @@ def check_for_update(ui, *, announce_current=False):
             ui.notice('当前为源码或开发安装，不支持在线更新。')
         return False
     release, marker, launcher_record = markers
-    _touch_check_stamp(user_directory() / 'last-update-check')
     try:
         found = _probe_update(marker, launcher_record, ignore_skipped=announce_current)
     except (OSError, ValueError, KeyboardInterrupt) as error:
@@ -611,9 +587,10 @@ def _run_install(ui, installer, prefix, bin_dir, manifest, version):
 
     ui.run_action(perform)
     if card.reused:
-        ui.notice(f'MiniAgent {version} 已就绪（复用已校验版本）。请重新运行 miniagent。')
+        result = '已就绪（复用已校验版本）'
     elif card.downloaded:
         elapsed = _format_duration(card.total_elapsed())
-        ui.notice(f'MiniAgent {version} 已安装（{_format_size(card.downloaded)}，用时 {elapsed}，SHA-256 已校验）。请重新运行 miniagent。')
+        result = f'已安装（{_format_size(card.downloaded)}，用时 {elapsed}，SHA-256 已校验）'
     else:
-        ui.notice(f'MiniAgent {version} 已安装。请重新运行 miniagent。')
+        result = '已安装'
+    ui.notice(f'MiniAgent {version} {result}。请重新运行 miniagent。', on_exit=True)

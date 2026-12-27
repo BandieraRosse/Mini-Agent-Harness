@@ -44,6 +44,23 @@ def ensure_app(terminal, styles):
         raise terminal._ui_error
 
 
+def stop_app(terminal):
+    """Leave the alternate screen before the caller writes any command output."""
+    app, thread = terminal._app, terminal._ui_thread
+    if app is not None and thread.is_alive():
+        def exit_app():
+            if app.is_running and not app.is_done:
+                app.exit()
+        try:
+            loop = app.loop
+            if loop is not None:
+                loop.call_soon_threadsafe(exit_app)
+        except RuntimeError:
+            pass  # The UI loop already closed.
+        thread.join()
+    terminal._app, terminal._ui_thread = None, None
+
+
 def restore_draft(terminal, kind):
     if kind == "read" and terminal.draft and not terminal._input_buffer.text:
         terminal._input_buffer.insert_text(terminal.draft)

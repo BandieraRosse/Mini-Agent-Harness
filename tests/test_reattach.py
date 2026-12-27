@@ -29,6 +29,7 @@ def simulate(self):
     if not self.ui.detached:
         assert self.ui.read() == "finish"
         self.ui.notice("FINISHED")
+        assert self.ui.read() == "/exit"
     return 0
 
 Application.start_terminal = simulate
@@ -82,6 +83,7 @@ class ReattachTests(StorageCase):
         self.until(fd, "RECEIVED")
         os.write(fd, b"finish\r")
         self.until(fd, "FINISHED")
+        os.write(fd, b"/exit\r")
 
     def test_same_action_across_two_detaches(self):
         launcher, first = self.simulated()

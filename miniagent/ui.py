@@ -122,6 +122,7 @@ class Terminal(Transcript):
         self._paste_store = None
         self._cancel = None
         self._closed = False
+        self.command_output_start = self._exit_status = None
         self._processes = None
         self._job_records = {}
         if self.tty and not plain:
@@ -231,18 +232,20 @@ class Terminal(Transcript):
                 text = f'\033[{color}m{text}\033[0m'
             yield text
 
-    def print(self, text='', color=None):
+    def print(self, text='', color=None, *, on_exit=False):
         style = {'2': 'notice', '31': 'error', '36': 'user', '33': 'tool.running'}.get(color, '')
         record = TextRecord(self._safe(text).strip('\n') + '\n\n', style)
         self._append(record)
         if self.editor is None:
             self._write([(f'class:{style}', record.text)])
+        elif on_exit:
+            self._exit_status = (f'class:{style}', record.text)
 
-    def notice(self, text):
-        self.print(f'· {text}', '2')
+    def notice(self, text, *, on_exit=False):
+        self.print(f'· {text}', '2', on_exit=on_exit)
 
-    def error(self, text):
-        self.print(f'! {text}', '31')
+    def error(self, text, *, on_exit=False):
+        self.print(f'! {text}', '31', on_exit=on_exit)
 
     def user(self, text):
         self._plain_group = None
@@ -735,21 +738,17 @@ class Terminal(Transcript):
         """Restore the terminal once, after all work has stopped."""
         if self._closed and self._ui_thread is None:
             return
-        if self._app is not None and self._ui_thread is not None and self._ui_thread.is_alive():
-            def exit_app():
-                if self._app.is_running and not self._app.is_done:
-                    self._app.exit()
-            try:
-                loop = self._app.loop
-                if loop is not None:
-                    loop.call_soon_threadsafe(exit_app)
-            except RuntimeError:
-                pass
-            self._ui_thread.join()
-        self._app, self._ui_thread = None, None
+        if self._ui_thread is not None:
+            from .terminal_runtime import stop_app
+            stop_app(self)
         self._closed = True
-        if self.editor is not None and not self.detached and not (self.policy and self.policy.hangup):
-            self._write(self.fragments())
+        if self.editor is None or self.detached or (self.policy and self.policy.hangup):
+            return
+        # Only explicit command output or a final status belongs on the main screen.
+        if self.command_output_start is not None:
+            self._write(self.fragments(self.command_output_start))
+        elif self._exit_status is not None:
+            self._write([self._exit_status])
 
     def clear_history(self, *, clear_screen=False):
         with self._lock:
@@ -804,6 +803,8 @@ class Terminal(Transcript):
             elif role == 'tool' and message.get('tool_call_id') in records:
                 self._restore_result(records[message['tool_call_id']], message)
         self.events.extend(reports.get(len(messages), ()))
+        if self.command_output_start is not None:
+            self.command_output_start = len(self.events)
         self._changed()
         if self.tty and self.editor is None:
             self._write(self.fragments())

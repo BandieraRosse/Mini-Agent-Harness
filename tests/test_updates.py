@@ -99,6 +99,7 @@ class StartupUpdateTests(unittest.TestCase):
             self.assertIn('50.0%', seen_cards[0])
             self.assertIn('1.0 KiB / 2.0 KiB', seen_cards[0])
             self.assertIn('512 B/s', seen_cards[0])
+            self.assertTrue(ui.notice.call_args.kwargs['on_exit'])
             notice = ui.notice.call_args[0][0]
             self.assertIn('MiniAgent 999.0.0 已安装', notice)
             self.assertIn('2.0 KiB', notice)

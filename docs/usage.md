@@ -298,7 +298,7 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 | `/save` | 保存；`--no-save` 下提示当前不保存 |
 | `/compact [本次压缩要求]` | 立即压缩较早上下文，例如 `/compact 保留设计决策和未通过的测试`。要求只指导本次摘要和保留策略，不会自动启动任务。 |
 | `/model` | 顶部切换来源或编辑网关，列表中选择模型和思考档位。直接切换用 `/model 名称 [档位]`，强制刷新远端列表用 `/model refresh` |
-| `/update` | 手动检查并安装 MiniAgent 更新（交互启动默认在后台检查并有 6 小时冷却） |
+| `/update` | 手动检查并安装 MiniAgent 更新（便携版默认每次交互启动都在后台检查，可用 `--no-update-check` 跳过） |
 | `/api` | 查看或切换 auto、responses、chat |
 | `/thinking` | 查看或切换 auto、full、summary、off |
 | `/settings` | API key、协议、思考内容显示、Exa 搜索密钥、终端偏好和配置位置 |
