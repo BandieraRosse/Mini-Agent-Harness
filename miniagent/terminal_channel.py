@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import socket
 import struct
@@ -51,6 +52,15 @@ class Channel:
 
 def _proof(key, purpose, challenge):
     return hmac.digest(key, b"miniagent-terminal-v1:" + purpose + challenge, hashlib.sha256)
+
+
+def private_address(path):
+    info = path.stat()
+    if info.st_size > 256 or info.st_nlink != 1:
+        raise ValueError("无效终端记录")
+    if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("终端记录权限不安全")
+    return json.loads(path.read_text(encoding="ascii"))
 
 
 def connect(address):

@@ -355,9 +355,18 @@ VIEW_COMMANDS = {"/exit", "/quit", "/view", "/takeover", "/resume", "/session", 
                  "/status", "/logs", "/usage", "/stats", "/help", "/new", "/clear", "/manager"}
 
 
+def bind_completer(app, completer):
+    from . import goal_commands
+    from .session_picker import SessionChoices
+    completer.menu = lambda: menu_names(app)
+    completer.skill_choices = app.skills.list
+    completer.choices.update(model=lambda: app.known_models, goal=lambda: goal_commands.choices(app),
+                             resume=SessionChoices(app), send=SessionChoices(app, sending=True))
+
+
 def menu_names(app):
     if app.ui._busy:
-        return {name[1:] for name in TITLES} | {"shell", "sudo", "goal"}
+        return {name[1:] for name in TITLES} | {"shell", "sudo", "goal", "resume"}
     if app.session.viewer:
         return {name for name in COMMON | {"takeover"} if "/" + name in VIEW_COMMANDS}
     names = set(COMMON)
@@ -405,15 +414,17 @@ def running(app, text):
     if command == "/goal":
         from .goal_commands import running as running_goal
         return running_goal(app, argument.strip())
-    if command == "/sudo" and argument in {"off", "status"}:
+    if command == '/resume':
+        from .session_picker import running_preview
+        return running_preview(app, argument)
+    if command == '/sudo':
         from .sudo import sudo_command
-        sudo_command(app, argument)
-        return None
+        return sudo_command(app, argument, running=True)
     if is_panel(command, argument):
         panel = info_panel(app, command, argument)
         return dict(kind="panel", label=panel.title, panel=panel, lines=[0])
     if command != "/shell":
-        raise ValueError("运行中仅支持查看信息、/shell 和 /sudo status|off，其他命令请在任务停止后执行。")
+        raise ValueError("运行中可查看信息、/resume 预览会话、使用 /shell 和 /sudo，其他命令请在任务停止后执行。")
     argv, details = shell_request(app, argument)
     def launch():
         app.ui._app.create_background_task(running_shell(app, argv))

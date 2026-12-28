@@ -113,7 +113,14 @@ class ReattachTests(StorageCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux terminal handoff")
     def test_sudo_terminal_handoff(self):
-        worker = WORKER.replace("    self.configure_terminal()", """
+        self.sudo_handoff(False)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux terminal handoff")
+    def test_running_sudo_terminal_handoff(self):
+        self.sudo_handoff(True)
+
+    def sudo_handoff(self, running):
+        worker = WORKER.replace("    self.configure_terminal()", f"""
     from miniagent import sudo
     def fake(path):
         with open(path, "r+b", buffering=0) as tty:
@@ -124,9 +131,19 @@ class ReattachTests(StorageCase):
     sudo.SUDO = "/bin/true"
     self.configure_terminal()
     self.initialize(True)
-    self.ui.notice("READY")
-    assert self.ui.read() == "/sudo"
-    self.handle_input("/sudo")
+    def action():
+        self.ui.notice("READY")
+        deadline = time.monotonic() + 10
+        while not self.processes.sudo.label and time.monotonic() < deadline:
+            self.ui.check_cancelled()
+            time.sleep(.02)
+        assert not self.ui.has_pending_inputs()
+    if {running}:
+        self.ui.run_action(action, allow_input=True)
+    else:
+        self.ui.notice("READY")
+        assert self.ui.read() == "/sudo"
+        self.handle_input("/sudo")
     assert self.processes.sudo.label
     self.ui.notice("AUTHORIZED")
     assert self.ui.read() == "/sudo off"

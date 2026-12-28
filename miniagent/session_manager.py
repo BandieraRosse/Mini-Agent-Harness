@@ -61,6 +61,21 @@ class SessionManager:
             self._claim()
         session.require_control()
 
+    def forward_if_busy(self, prompt):
+        from .shared_input import forward
+        session = self.session
+        if session.shared or (session.follow_busy and self._available()):
+            self._claim()
+        if not session.follow_busy:
+            session.require_control()
+            return False
+        try:
+            forward(self.app, prompt)
+        except ValueError:
+            self.app.ui.draft = prompt
+            raise
+        return True
+
     def _claim(self):
         session = self.session
         previous = session.data

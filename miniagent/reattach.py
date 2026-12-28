@@ -1,10 +1,9 @@
 """Switch the foreground console directly to the original worker."""
 import asyncio
-import json
-import os
 import uuid
 
 from .storage import checked
+from .terminal_channel import private_address
 
 
 class Resumed(Exception):
@@ -62,13 +61,7 @@ def _address(session):
     from .background import _marker
     marker = _marker(session)
     ticket = uuid.UUID(marker.read_text(encoding="ascii")).hex
-    path = endpoint(marker, ticket)
-    info = path.stat()
-    if info.st_size > 256 or info.st_nlink != 1:
-        raise ValueError("无效终端记录")
-    if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
-        raise ValueError("终端记录权限不安全")
-    return json.loads(path.read_text(encoding="ascii"))
+    return private_address(endpoint(marker, ticket))
 
 
 async def _suspend(link, request):

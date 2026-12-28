@@ -493,7 +493,7 @@ def build_app(terminal, styles):
             terminal._changed()
             request['event'].set()
 
-    register_picker_keys(bindings, terminal, finish)
+    register_picker_keys(bindings, task_menu, finish)
     def scroll(direction):
         info = (menu_window if choosing() else body).render_info
         page = max(1, info.window_height - 1) if info else 12

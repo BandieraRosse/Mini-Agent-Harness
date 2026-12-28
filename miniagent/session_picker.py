@@ -1,5 +1,7 @@
 """Workspace session search. Keep conversation text out of rendered menu rows."""
+import asyncio
 from datetime import datetime
+from time import monotonic
 
 from .input import MenuBack
 from .presentation import _clip, terminal_text
@@ -30,7 +32,7 @@ def session_label(row, now, width, state=""):
     return group, prefix + _clip(title, max(6, width - get_cwidth(prefix + suffix))) + suffix
 
 
-def resume_choices(session, *, sending=False):
+def resume_choices(session, *, sending=False, preview=False):
     rows = session.list_saved()[:30]
     now = datetime.now().astimezone()
     for row in rows:
@@ -38,20 +40,53 @@ def resume_choices(session, *, sending=False):
             yield row["id"], session_label(row, now, 72)[1]
     if sending:
         return
-    yield "latest", "恢复最近的会话"
-    yield "manage", "会话管理"
+    yield "latest", "预览最近的会话" if preview else "恢复最近的会话"
+    if not preview:
+        yield "manage", "会话管理"
+
+
+class SessionChoices:
+    """Key bindings only consult memory. Let the async completer populate it."""
+
+    def __init__(self, app, *, sending=False):
+        self.app = app
+        self.sending = sending
+        self.key = None
+        self.expires = 0
+        self.rows = ()
+
+    def _key(self):
+        return self.app.session.data['id'], self.app.ui._busy
+
+    def _fresh(self):
+        return self.key == self._key() and monotonic() < self.expires
+
+    def __call__(self):
+        return self.rows if self._fresh() else ()
+
+    async def refresh_async(self):
+        if self._fresh():
+            return
+        key = self._key()
+        choices = resume_choices(self.app.session, sending=self.sending, preview=key[1])
+        try:
+            rows = await asyncio.to_thread(tuple, choices)
+        except (OSError, ValueError):
+            return
+        self.key, self.rows, self.expires = key, rows, monotonic() + 5
 
 
 class SessionPicker:
-    def __init__(self, manager, query):
+    def __init__(self, manager, query, *, preview_width=None):
         self.manager = manager
         self.ui = manager.app.ui
         self.query = query
         self.rows = {}
-        width = self.ui.editor.app.output.get_size().columns if self.ui.editor else 100
+        self.preview = preview_width is not None
+        width = preview_width or (self.ui.editor.app.output.get_size().columns if self.ui.editor else 100)
         now = datetime.now().astimezone()
         for row in manager.session.list_saved(searchable=True):
-            state = manager.state(row)
+            state = row['id'][-8:] if self.preview else manager.state(row)
             if row["id"] == manager.session.data["id"] and manager.session.viewer:
                 state = "当前只读"
             row["group"], row["label"] = session_label(row, now, width - 4, state)
@@ -68,13 +103,13 @@ class SessionPicker:
                 group = row["group"]
                 headings[len(options)] = group
             options.append((identifier, row["label"]))
-        if not query:
+        if not query and not self.preview:
             headings[len(options)] = "管理"
             options.append(("manage", "会话操作、归档、工作区和存储"))
         return options, headings
 
     def title(self):
-        return "会话 · 搜索  " + self.ui._safe(self.query)
+        return ("只读预览 · 搜索  " if self.preview else "会话 · 搜索  ") + self.ui._safe(self.query)
 
     def filter(self, request, text):
         self.query = text
@@ -109,16 +144,56 @@ class SessionPicker:
             return
 
 
-def register_picker_keys(bindings, terminal, finish):
+def _preview_panel(manager, identifier):
+    from .panels import Panel
+    session = manager.session
+    identifier = session._resolve_id(identifier)
+    data = session._read_session(identifier, live=True)
+    panel = Panel(f"只读预览 · {identifier}", manager.app.ui._safe)
+    remaining = 24000
+    lines = []
+    for message in reversed(data['messages']):
+        text = message.get('content')
+        if message['role'] not in ('user', 'assistant') or not text:
+            continue
+        label = '用户' if message['role'] == 'user' else '助手'
+        lines.append(f"{label} › {text[-remaining:]}")
+        remaining -= len(text) + 6
+        if remaining <= 0:
+            panel.print('… 仅显示最近的对话')
+            break
+    panel.print('\n\n'.join(reversed(lines)) or '暂无对话正文')
+    return dict(kind='panel', label=panel.title, panel=panel, lines=[0])
+
+
+def running_preview(app, argument):
+    if argument == 'manage':
+        raise ValueError('运行中仅可预览会话，请在任务结束后管理。')
+    manager = app.manager
+    def preview(identifier):
+        return lambda: _preview_panel(manager, identifier)
+    if argument:
+        return preview(argument)
+    width = app.ui.editor.app.output.get_size().columns
+    def listing():
+        picker = SessionPicker(manager, '', preview_width=width)
+        request = dict(kind='choose', picker=picker, preview=preview)
+        picker.filter(request, '')
+        return request
+    return listing
+
+
+def register_picker_keys(bindings, menu, finish):
     from prompt_toolkit.filters import Condition
     from prompt_toolkit.keys import Keys
     from .input import grapheme_boundaries
 
-    active = Condition(lambda: bool((terminal._request or {}).get("picker")))
+    active = Condition(lambda: bool((menu.request() or {}).get('picker')))
+    details_allowed = active & Condition(lambda: not (menu.request() or {}).get('preview'))
 
-    @bindings.add("right", filter=active, eager=True)
+    @bindings.add("right", filter=details_allowed, eager=True)
     def details(event):
-        request = terminal._request
+        request = menu.request()
         selected = request["options"][request["index"]][0]
         if selected:
             finish(("details", selected))
@@ -128,7 +203,9 @@ def register_picker_keys(bindings, terminal, finish):
     @bindings.add("backspace", filter=active, eager=True)
     @bindings.add("c-u", filter=active, eager=True)
     def search(event):
-        request = terminal._request
+        request = menu.request()
+        if not request or not request.get('picker'):
+            return
         picker = request["picker"]
         query = picker.query
         key = event.key_sequence[-1].key

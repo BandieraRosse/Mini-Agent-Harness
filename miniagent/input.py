@@ -5,6 +5,7 @@ cluster rules cover mixed CJK/Latin input, combining marks and common emoji; thi
 is deliberately not a full implementation of Unicode text segmentation.
 """
 
+import asyncio
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 import threading
@@ -32,7 +33,7 @@ COMMON = frozenset("clear resume status model permissions skills search settings
 
 COMMANDS = (
     Command("clear", "清空当前对话并开始新会话"),
-    Command("resume", "搜索、恢复和管理会话", "[ID|latest|manage]", ("latest", "manage")),
+    Command("resume", "搜索、恢复和管理会话，任务中只读预览", "[ID|latest|manage]", ("latest", "manage")),
     Command("status", "查看会话、接口与能力"),
     Command("model", "切换 API 来源、模型与思考档位", "[名称 [档位]|refresh]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
@@ -184,8 +185,32 @@ class TaskMenu:
                 ui.error(str(error))
                 return False
             if request:
-                self.pending = dict(request, action=ui._cancel_event, index=0, local=True)
+                self._open_local(request)
             return True
+
+    def _open_local(self, request):
+        ui = self.terminal
+        if callable(request):
+            from .panels import Panel
+            panel = Panel('正在读取会话…', ui._safe)
+            self.pending = dict(kind='panel', panel=panel, label=panel.title, lines=[0],
+                                action=ui._cancel_event, index=0, local=True)
+            ui._app.create_background_task(self._load_local(self.pending, request))
+        else:
+            self.pending = dict(request, action=ui._cancel_event, index=0, local=True)
+
+    async def _load_local(self, pending, load):
+        try:
+            request = await asyncio.to_thread(load)
+        except (ValueError, OSError, RuntimeError) as error:
+            if self.active() and self.pending is pending:
+                self.pending = None
+                self.terminal.error(str(error))
+            return
+        with self.terminal._lock:
+            if self.active() and self.pending is pending:
+                self._open_local(request)
+                self.terminal._changed()
 
     def request(self):
         request = self.pending if self.active() else self.terminal._request
@@ -274,7 +299,9 @@ class TaskMenu:
                 return
             self.pending = None
             if request.get("local"):
-                if value == "launch":
+                if request.get('preview') and value:
+                    self._open_local(request['preview'](value))
+                elif value == "launch":
                     request["launch"]()
             elif value == "background":
                 if self.can_detach():
@@ -291,6 +318,8 @@ def menu_hint(request, choosing, live_card=None):
         return live_card.footer()
     if request and 'panel' in request:
         return ' ↑↓ 滚动 · PgUp/PgDn 翻页 · Home/End 首尾 · Enter / Esc 关闭'
+    if request and request.get('preview'):
+        return ' 输入搜索 · ↑↓ 选择 · Enter 只读预览 · Esc 关闭'
     if request and request.get("picker"):
         return ' 输入搜索 · ↑↓ 选择 · Enter 打开 · → 更多操作 · Ctrl+U 清空 · Esc 取消'
     back = (request or {}).get('back')
@@ -383,6 +412,11 @@ class SlashCompleter:
                                        display_meta="" if display else labels.get(value, command.description))
 
     async def get_completions_async(self, document, complete_event):
+        name, space, tail = document.text_before_cursor.partition(' ')
+        if space and name.startswith('/') and ' ' not in tail and '\n' not in document.text and not document.text_after_cursor:
+            refresh = getattr(self.choices.get(name[1:]), 'refresh_async', None)
+            if refresh:
+                await refresh()
         for item in self.get_completions(document, complete_event):
             yield item
 

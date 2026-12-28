@@ -19,7 +19,7 @@ from .processes import ProcessManager
 from .security import Redactor
 from .sessions import Session, now
 from .session_manager import SessionManager
-from .session_picker import resume_choices
+from .shared_input import receiving
 from .lifecycle import IdleTimeout, TerminalPolicy, log_event
 from .skills import SkillLibrary
 from .tools import ToolRegistry
@@ -380,7 +380,8 @@ class Application:
         if self.config.reasoning_effort != "auto":
             model += " · " + self.config.reasoning_effort
         if self.session.viewer:
-            model = str(self.session.data.get("model")) + " · 只读查看 /takeover"
+            role = '共享输入' if self.session.follow_busy else '只读查看 /takeover'
+            model = f"{self.session.data.get('model')} · {role}"
         self.ui.set_header(self.workspace, self.config.provider, model, save=not self.args.no_save,
                            session_title=self.session.data.get("title"))
 
@@ -406,12 +407,7 @@ class Application:
         self.redact.add(self.key)
         self.known_models = model_menu(self.config)
         if ui.completer is not None:
-            ui.completer.menu = lambda: commands.menu_names(self)
-            ui.completer.skill_choices = self.skills.list
-            ui.completer.choices["model"] = lambda: self.known_models
-            ui.completer.choices["goal"] = lambda: goal_commands.choices(self)
-            ui.completer.choices["resume"] = lambda: resume_choices(self.session)
-            ui.completer.choices["send"] = lambda: resume_choices(self.session, sending=True)
+            commands.bind_completer(self, ui.completer)
         self.bind_agent()
         if args.resume:
             self._show_restored(initial=True)
@@ -529,8 +525,8 @@ class Application:
     def _show_restored(self, *, initial):
         self.ui.restore(self.session.messages, self.session.data)
         if self.session.viewer:
-            note = "任务结束后自动可写，/takeover 停止后台任务并接管" if self.session.follow_busy else "/takeover 尝试接管"
-            self.ui.notice(f"只读查看 {self.session.data['id']} · {note}")
+            note = '共享跟进 · 可向同权限的前台任务追加文本，审批留在执行窗口' if self.session.follow_busy else '只读查看 · /takeover 尝试接管'
+            self.ui.notice(f"{self.session.data['id']} · {note}")
             return
         note = "后台任务不跨进程恢复。" if initial else "等待新指令，不自动执行历史操作。"
         self.ui.notice(f"已恢复 {self.session.data['id']}；{note}")
@@ -635,8 +631,8 @@ class Application:
             stream.start(self.session, goal)
         def action():
             options = dict(interactive=interactive and self.ui.tty, attachments=attachments)
-            return (pursue(self.agent, prompt, **options) if goal else
-                    self.agent.run(prompt, **options))
+            with receiving(self):
+                return pursue(self.agent, prompt, **options) if goal else self.agent.run(prompt, **options)
         result = self.ui.run_action(action,
                                     client=self.agent.client, processes=self.processes, allow_input=True)
         self.skills.refresh()
@@ -646,13 +642,11 @@ class Application:
         self.manager.apply_title()
         if not prompt:
             return False
-        if prompt.strip() == "继续":
-            self.manager.prepare_write()
-        if prompt.strip() == "继续" and self.agent.can_continue:
-            prompt = "/continue"
         if prompt.startswith("/"):
             return commands.dispatch(self, prompt)
-        self.run_task(prompt)
+        if self.manager.forward_if_busy(prompt):
+            return False
+        self.run_task(None if prompt.strip() == '继续' and self.agent.can_continue else prompt)
         return False
 
     def interrupted(self):

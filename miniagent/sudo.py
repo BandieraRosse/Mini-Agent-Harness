@@ -106,6 +106,7 @@ class SudoGrant:
         self.deadline = 0
         self.once = False
         self.timer = None
+        self.generation = 0
 
     @property
     def label(self):
@@ -116,6 +117,7 @@ class SudoGrant:
 
     def revoke(self):
         with self.lock:
+            self.generation += 1
             if self.timer:
                 self.timer.cancel()
                 self.timer = None
@@ -178,7 +180,35 @@ def supported():
     return sys.platform.startswith("linux") and os.access(SUDO, os.X_OK)
 
 
-def sudo_command(app, argument):
+def _authorize(ui, grant, once, verified):
+    if not verified:
+        raise ValueError("sudo 验证失败、超时或已取消。")
+    if not _timestamp("-v"):
+        _timestamp("-k")
+        raise ValueError("sudo 验证已通过，但复用检查和非交互 root 身份检查均失败。请检查 sudo 策略。")
+    grant.enable(once)
+    ui.notice(f"{grant.label} · 当前会话已授权 root 命令，/sudo off 撤销。")
+
+
+async def _running_authorize(ui, grant, once, action, generation):
+    # Already on the UI loop: waiting on _verify's thread-safe future would deadlock.
+    try:
+        if (ui._cancel_event is not action or ui._stopping or ui.detached or ui._approval is not None
+                or grant.generation != generation):
+            return
+        verified = await _handoff(ui.attachment)
+        with ui._lock:
+            if (ui._cancel_event is not action or ui._stopping or ui.detached
+                    or ui.sudo is not grant or grant.generation != generation or ui.approval == 'read-only'):
+                if verified:
+                    _timestamp('-k')
+                raise ValueError('任务或权限已变化，本次 sudo 授权未生效。')
+            _authorize(ui, grant, once, verified)
+    except (OSError, ValueError, RuntimeError, EOFError) as error:
+        ui.error(str(error))
+
+
+def sudo_command(app, argument, *, running=False):
     ui, grant = app.ui, app.processes.sudo
     if argument == "off":
         grant.revoke()
@@ -194,10 +224,8 @@ def sudo_command(app, argument):
     if ui.approval == "read-only" or not ui.tty or ui.detached:
         raise ValueError("sudo 需要可写的交互终端。")
     grant.revoke()
-    if not _verify(ui):
-        raise ValueError("sudo 验证失败、超时或已取消。")
-    if not _timestamp("-v"):
-        _timestamp("-k")
-        raise ValueError("sudo 验证已通过，但复用检查和非交互 root 身份检查均失败。请检查 sudo 策略。")
-    grant.enable(argument == "once")
-    ui.notice(f"{grant.label} · 当前会话已授权 root 命令，/sudo off 撤销。")
+    if running:
+        request = _running_authorize(ui, grant, argument == 'once', ui._cancel_event, grant.generation)
+        ui._app.create_background_task(request)
+    else:
+        _authorize(ui, grant, argument == 'once', _verify(ui))
