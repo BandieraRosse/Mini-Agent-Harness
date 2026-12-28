@@ -97,6 +97,19 @@ def _timing_suffix(step, task):
     return (' · ' + ' · '.join(parts)) if parts else ''
 
 
+def _menu_window(task_menu, frame, get_rows):
+    def menu_cursor():
+        request = frame.menu_request()
+        return Point(0, request['lines'][request['index']]) if request else Point(0, 0)
+
+    def menu_height():
+        rows = get_rows()
+        return Dimension(max=max(1, rows - 11 if 'panel' in (frame.menu_request() or {}) else rows // 2))
+
+    return Window(FormattedTextControl(task_menu.fragments, get_cursor_position=menu_cursor, show_cursor=False),
+                  height=menu_height, dont_extend_height=True, wrap_lines=False, right_margins=[ScrollbarMargin()])
+
+
 def _menu_pane(terminal, menu_window, frame):
     title = Window(FormattedTextControl(lambda: '  ' + terminal._safe((frame.menu_request() or {}).get('label', ''))),
                    height=1, style='class:heading')
@@ -145,6 +158,13 @@ def _queue_hint(terminal, withdrawable, following):
         queued += ' · Shift+← 撤回'
     follow_hint = ' · Enter 立即发送' if withdrawable() else (' · Enter 追加指令' if following() else '')
     return queued + follow_hint
+
+
+def _bind_heartbeat(bindings, policy):
+    if policy and policy.heartbeat.interval:
+        @bindings.add(Keys.CPRResponse, eager=True, save_before=lambda _: False)
+        def heartbeat_reply(event):
+            policy.heartbeat.acknowledge(monotonic())
 
 
 def build_app(terminal, styles):
@@ -591,26 +611,11 @@ def build_app(terminal, styles):
 
     frame = FrameState(terminal, task_menu, activity_label)
 
-    def menu_cursor():
-        request = frame.menu_request()
-        return Point(0, request['lines'][request['index']]) if request else Point(0, 0)
-
-    def menu_height():
-        rows = app.output.get_size().rows
-        return Dimension(max=max(1, rows - 11 if 'panel' in (frame.menu_request() or {}) else rows // 2))
-
-    menu_window = Window(FormattedTextControl(task_menu.fragments, get_cursor_position=menu_cursor, show_cursor=False),
-                         height=menu_height,
-                         dont_extend_height=True, wrap_lines=False, right_margins=[ScrollbarMargin()])
+    menu_window = _menu_window(task_menu, frame, lambda: app.output.get_size().rows)
+    policy = terminal.policy
+    _bind_heartbeat(bindings, policy)
 
     rendered_seconds = rendered_task_seconds = None
-
-    policy = terminal.policy
-    if policy and policy.heartbeat.interval:
-        @bindings.add(Keys.CPRResponse, eager=True, save_before=lambda _: False)
-        def heartbeat_reply(event):
-            policy.heartbeat.acknowledge(monotonic())
-
     countdown_active = False
     last_label = ''
 
