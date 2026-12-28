@@ -27,19 +27,24 @@ class PerformanceTests(CompactionCase):
 
     def test_mixed_media_reuses_measured_prefix_once_then_expires(self):
         first = dict(completion(None, [call('a')]), usage={'input_tokens': 7000, 'output_tokens': 32})
-        self.client.complete.side_effect = [first, completion(), completion()]
+        second = dict(completion(None, [call('b')]), usage={'input_tokens': 7000, 'output_tokens': 32})
+        self.client.complete.side_effect = [first, second, completion(), completion()]
         self.assertTrue(self.agent.run('inspect', attachments=[png(), png(), wav()]))
         self.assertTrue(self.agent.run('next'))
         groups = self.session.data['request_metrics']
-        start, replay, next_turn = [r for rows in groups.values() for r in rows]
-        self.assertEqual([r['media_tokens'] for r in [start, replay, next_turn]], [522, 522, 0])
-        self.assertEqual([r['calibrated'] for r in [start, replay, next_turn]], [0, 1, 0])
+        samples = [r for rows in groups.values() for r in rows]
+        replay = samples[2]
+        self.assertEqual([r['media_tokens'] for r in samples], [522, 512, 512, 0])
+        self.assertEqual([r['calibrated'] for r in samples], [0, 0, 1, 0])
+        urls = [c.args[0][0].get('input_images', []) for c in self.client.complete.call_args_list]
+        self.assertEqual([len(batch) for batch in urls], [3, 2, 2, 0])
+        self.assertFalse(any('data:audio/' in url for batch in urls[1:] for url in batch))
         self.assertTrue(7032 <= replay['estimate'] < 7554)
         self.assertIn('prepare_ms', replay)
         self.assertIn('tool_wall_ms', self.session.data['usage'])
         self.assertIn('work_ms', self.session.data['usage'])
         self.assertNotIn('base64', json.dumps(self.session.data))
-        self.assertIn('复用实测前缀 1/2', '\n'.join(performance.report(self.session.data)))
+        self.assertIn('复用实测前缀 1/3', '\n'.join(performance.report(self.session.data)))
 
     def test_equal_size_image_change_protocol_and_projection_invalidate(self):
         config = self.client.config

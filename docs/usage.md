@@ -380,7 +380,7 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 
 用 `/usage performance` 区分模型耗时、工具执行和后台等待。一次模型调用包括内部重试和兼容回退。首事件从调用开始计至首个有效流式事件，首输出计至首段正文、推理或工具输出；非流式请求不推算首输出。分位数只取有记录的样本。准备、序列化、建连、生成和重试等时间有重叠，不可相加。工作用时不含任务外手动压缩。旧会话只统计已记录部分；缺少缓存用量时不把未知当作零。
 
-压缩默认保留工作请求的工具声明和活跃媒体，要求模型只返回 JSON 摘要及保留选择，不执行工具。这样能减少前缀差异，实际缓存命中取决于服务端。压缩记录显示每次返回的用量；可用 `/usage performance` 查看压缩在全部未缓存输入中的占比（按 token，不是费用）。
+压缩默认保留工作请求的工具声明和活跃媒体（不含音频），要求模型只返回 JSON 摘要及保留选择，不执行工具。这样能减少前缀差异，实际缓存命中取决于服务端。压缩记录显示每次返回的用量；可用 `/usage performance` 查看压缩在全部未缓存输入中的占比（按 token，不是费用）。
 
 默认 token 模式的手动和自动压缩会在集中存储的当前工作目录分区 `logs/compact.log` 留下诊断。文件工具提供只读虚拟路径 `.miniagent/logs/compact.log`。每行一个 JSON 对象，最新在前，所有会话共用最近 200 条。可直接让 MiniAgent “读取 .miniagent/logs/compact.log 前 5 行，分析最近的压缩回退和估算偏差”。读取结果会作为工具输出发送给模型。使用 `--no-save` 时不写日志，旧字符模式不记录。日志写入失败或锁被占用时跳过该次记录。
 
@@ -466,6 +466,8 @@ Windows（支持 VT 的控制台）、Linux 和 macOS 的增强终端可用 `--r
 
 内置 OpenAI 兼容网关的 `gpt-6.3-astra` 使用 Responses 时，默认可以直接提交 PCM WAV 或 MP3，不需要转写。用 `/media` 查看当前音频通道。单次请求音频合计最多约 20 分钟。
 
+**每次提交，音频只随下一次工作请求发送。** 收到有效回复后，后续工具调用和追问只沿用已有的文字记录，不会自动重传音频。压缩和目标复核不带音频。如果需要重听，可用 `/media #编号` 重新附加，或让模型再次调用 `listen_audio`。网络重试或未收到有效回复后续跑，可能再次上传。
+
 ```bash
 miniagent --provider openai --model gpt-6.3-astra --image-detail original -i ui.png --media demo.wav "结合截图和录音检查提示音"
 miniagent --provider openai --model gpt-6.3-astra "用 listen_audio 听取 long.wav 从第 120 秒开始的 10 秒，检查是否有爆音"
@@ -495,11 +497,11 @@ miniagent --provider openai --model my-vision-model --vision on --no-save -i err
 | `/image clear` | 清空待发送列表 |
 | `/image #1` | 再次附加当前会话中标记为「附件 #1」的整组媒体 |
 
-空闲时的待发送列表供下一条新任务使用，`/continue` 沿用原任务的附件。增强终端运行中可使用 `/media 路径`、`/media paste`、`/media screenshot` 或 `/media #编号`，随下一条本窗口追加消息发送。同一轮的初始消息和追加消息合计最多 4 个附件。新建、清空、切换来源或恢复会话会清空待发送列表。任务结束后再次提问如需原附件，请按编号重新附加。
+空闲时的待发送列表供下一条新任务使用，`/continue` 沿用原任务的图片、视频和尚未获得有效回复的音频。增强终端运行中可使用 `/media 路径`、`/media paste`、`/media screenshot` 或 `/media #编号`，随下一条本窗口追加消息发送。同一轮的初始消息和追加消息合计最多 4 个附件。新建、清空、切换来源或恢复会话会清空待发送列表。任务结束后再次提问如需原附件，请按编号重新附加。
 
 `--vision auto` 按模型名称选择图片能力。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini 候选、`gemini-4-*`、`gemini-helium*`、`claude-opus-5-5*`、`claude-sonnet-5-5*` 及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
 
-**注意隐私。** 用户附件原件及元数据会发送到所选模型接口，同一任务中的后续工作请求也会携带附件。工具加载的图片和音频片段在活跃历史中可能跨轮再次发送。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在当前存储分区的 `sessions/<会话编号>.media/`，不加密。手动清理会话时请一并删除对应附件目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。
+**注意隐私。** 用户附件原件及元数据会发送到所选模型接口。同一任务中的后续工作请求仍会携带图片和视频，工具加载的图片在活跃历史中可能跨轮再次发送。音频按上述规则单次附带。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在当前存储分区的 `sessions/<会话编号>.media/`，不加密。手动清理会话时请一并删除对应附件目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。
 
 ## 可选补丁语法约束
 

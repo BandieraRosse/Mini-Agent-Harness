@@ -483,7 +483,7 @@ def _dedup_read_file(projected, seen_reads, truncated):
 _PRIVATE_MESSAGE_KEYS = frozenset({
     "reasoning_summary", "summary_seconds", "reply_seconds", "deepseek_thinking",
     "images", "input_images", "runtime_notice", "peer_id", "search_notes", "search_lead",
-    "native_search", "requested_skills",
+    "native_search", "requested_skills", "audio_receipt",
 })
 
 

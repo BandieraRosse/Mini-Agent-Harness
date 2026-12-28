@@ -680,6 +680,10 @@ def validate_attachments(messages):
     for message in messages:
         if {"input_images", "tool_image_url", "tool_audio_url"}.intersection(message):
             raise ValueError("Wire-format media cannot be restored from history")
+        if 'audio_receipt' in message:
+            keys = message['audio_receipt']
+            if message['role'] != 'assistant' or not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+                raise ValueError('Invalid audio receipt')
         if "tool_audio" in message:
             if message["role"] != "tool" or "tool_image" in message:
                 raise ValueError("Audio requires a separate tool message")

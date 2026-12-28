@@ -79,7 +79,9 @@
 
 ### 媒体读取与本次附带
 
-`ok: true` 表示工具成功读取并保存了快照。每次组装模型请求时另加 `media_status`：`attached` 仅表示这次请求携带了媒体，不代表模型已理解；`omitted` 表示只有文字结果，查看 `reason` 和 `next_action`。重复观察可按 `attached_to` 找到本次实际携带媒体的工具调用 ID。状态不写入历史，`read_tool_result` 只回读文字。选取规则见[图片与请求预算](architecture.md#图片与请求预算)。
+`ok: true` 表示工具成功读取并保存了快照。每次组装模型请求时另加 `media_status`：`attached` 仅表示这次请求携带了媒体，不代表模型已理解；`omitted` 表示只有文字结果，查看 `reason` 和 `next_action`。重复观察可按 `attached_to` 找到本次实际携带媒体的工具调用 ID。`media_status` 不写入历史，`read_tool_result` 只回读文字。选取规则见[图片与请求预算](architecture.md#图片与请求预算)。
+
+`listen_audio` 的片段只在下一次工作请求中参与选择。工作回复在本地记录本次附带的音频调用 ID。后续请求中，`previously_sent` 表示此前已附带，`history_only` 表示仅保留历史文字、没有发送记录，`auxiliary_request` 表示压缩或目标复核不带音频。确需重听时重新调用 `listen_audio`。
 
 PCM WAV 返回 `bit_depth`、`source_duration_seconds` 和单段上限 `max_clip_seconds`。以实际 `start_seconds`、`duration_seconds` 为准；`end_of_file` 为假时用 `next_start_seconds` 继续，读完后它为 `null`。超过单段限制返回 `MEDIA_TOO_LARGE`，可按提示设置 `duration_seconds`。MP3 只读整段。图片超限会给出字节和像素上限。需要剪辑、转码或缩图时用项目脚本或经审批的命令，媒体工具不会执行外部程序。
 

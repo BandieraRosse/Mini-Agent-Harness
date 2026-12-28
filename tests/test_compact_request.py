@@ -9,6 +9,7 @@ from miniagent.compact_request import text_strategy
 from miniagent.config import Config
 from miniagent.core import Agent
 from tests.compaction_case import CompactionCase
+from tests.test_audio import wav
 from tests.test_core import call, completion
 from tests.test_images import png
 from tests.test_protocol_modes import SEARCH, rejected, response, stream
@@ -71,6 +72,23 @@ class CompactRequests(CompactionCase):
 
     def test_responses_prefix(self):
         self.wire('responses')
+
+    def test_compaction_skips_pending_audio_before_first_work_request(self):
+        for mode in ('chat', 'responses'):
+            with self.subTest(mode=mode):
+                config = Config(provider='openai', model='gpt-6.3-astra', api_mode=mode, max_retries=0)
+                client = ChatClient(config, 'synthetic')
+                self.raw[0]['images'] = images.snapshot(self.session, config, [wav(), png()])
+                self.session.data.update(status='running', active_turn={'start': 0, 'image_id': 1})
+                agent = Agent(client, self.session, self.agent.tools, [], Mock())
+                agent.vision = 'on'
+                with patch.object(client._opener, 'open', side_effect=[compact_stream(mode), compact_stream(mode)]) as send:
+                    self.assertTrue(agent.compact(force=True))
+                    client.complete(agent._work_request(agent.request_messages()), SEARCH)
+                compact, work = [json.loads(c.args[0].data) for c in send.call_args_list]
+                self.assertIn('data:image/png', str(compact))
+                self.assertNotIn('input_audio', str(compact))
+                self.assertIn('input_audio', str(work))
 
     def test_no_tool_execution_and_both_responses_counted(self):
         self.reply()

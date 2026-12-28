@@ -71,7 +71,7 @@ def _review_request(agent, messages, tail):
     config = agent.client.config
 
     def fits(prefix):
-        preview, media = images.preview(prefix, agent.session, config, agent.vision)
+        preview, media = images.preview(prefix, agent.session, config, agent.vision, include_audio=False)
         size = request_size([*preview, *tail], [], config, chars=agent.context_chars is not None)
         return size + media[0] <= agent.input_budget
 
@@ -79,8 +79,7 @@ def _review_request(agent, messages, tail):
         messages = agent.request_messages(budget=agent.input_budget - agent._size(tail))
         if not fits(messages):
             raise goals.GoalPause("目标复核上下文过长，已暂停。请压缩上下文后恢复。")
-    request = images.attach(messages, agent.session, config, agent.vision)
-    request = images.attach_tools(request, agent.session, config, agent.vision)
+    request = images.auxiliary(messages, agent.session, config, agent.vision)
     return [*request, *tail]
 
 

@@ -419,8 +419,7 @@ class Agent:
     def _record_reply(self, message, response, display, number):
         turn = self.session.data["active_turn"]
         round_no = int(turn.get("rounds") or 0) + 1
-        turn["rounds"] = round_no
-        self.ui.current_round = round_no
+        turn["rounds"] = self.ui.current_round = round_no
         self.session.append(message, counts={**usage_counts(response.get("usage")), "round": round_no})
         deferred = bool(message.get("completion_deferred"))
         display.reconcile(message, admitted=not deferred)
@@ -499,8 +498,8 @@ class Agent:
         inject_sudo_notice(messages, self.tools, lambda batch: self._request_size(batch) <= self.input_budget)
         if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
-        request = images.attach(messages, self.session, self.client.config, self.vision)
         window = window or images.window(self.session, self.vision, self.client.config, messages)
+        request = images.attach(messages, self.session, self.client.config, self.vision, batches=window.users)
         return window.attach(request, self.session, self.client.config)
 
     def _send_work(self, messages, schemas, callbacks):
@@ -515,7 +514,7 @@ class Agent:
         matched = images.matches_budget(messages, request, media)
         metrics.update(prepare_ms=performance.ms(self._prepare_started), media_tokens=media[0], media_match=int(matched))
         response = performance.complete(self.session, self.client, 'work', request, schemas, metrics=metrics, **callbacks)
-        return response, matched, media[1], window.project(messages)
+        return response, matched, media[1], window
 
     def _request_reply(self, pending_jobs, number, messages):
         goal = goals.active(self.session)
@@ -524,17 +523,18 @@ class Agent:
         if self.phase_diagnostics:
             callbacks["phase_diagnostics"] = True
         schemas = self.tools.schemas
-        response, matched, media_key, measured = self._send_work(messages, schemas, callbacks)
+        response, matched, media_key, window = self._send_work(messages, schemas, callbacks)
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
         message, calls, final, ids = validate_reply(response["choices"][0], self.session.messages)
+        window.record_audio(message)
         self.session.data.pop("last_failure", None)
         display.finish_summary(message, ids)
         blockers = self._completion_blockers() if not calls else []
         self.session.data["status"] = "running"
         reply = next(model_history([message]))
         if matched:
-            self.calibration.observe(measured, schemas, self.client.config, response.get("usage"), reply, media_key=media_key)
+            self.calibration.observe(window.project(messages), schemas, self.client.config, response.get("usage"), reply, media_key=media_key)
             self.session.data["context_measurement"] = self.calibration.measurement
         decision = None
         if final and (blockers or goal):

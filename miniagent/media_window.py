@@ -22,6 +22,9 @@ _ACTIONS = {
     'token_limit': 'Use a shorter clip or smaller image, or reduce active media.',
     'transfer_limit': 'Use a smaller file or shorter clip, or reduce active media.',
     'duplicate': 'Use the attached observation identified by attached_to.',
+    'previously_sent': 'Use prior findings. Listen again only if necessary.',
+    'history_only': 'No audio attached. Listen again if needed.',
+    'auxiliary_request': 'Use the text only for this request.',
 }
 
 
@@ -60,15 +63,32 @@ def _enabled(session, mode, config):
             'audio': not images.active_video(session) and (not config or images.audio_route(config, mode) == 'Responses')}
 
 
-def plan(session, mode='auto', config=None, messages=None, *, images_only=False):
-    images.active_count(session)
-    users = [(i, session.messages[i - 1]['images']) for i in images.active_ids(session)]
+def _audio_omissions(session, candidates, include_audio):
+    clips = {key for key, kind, _ in candidates if kind == 'audio'}
+    if not clips:
+        return {}
+    if not include_audio:
+        return dict.fromkeys(clips, 'auxiliary_request')
+    # Only the new batch is eligible. A previous omission must not turn into
+    # an automatic upload when the route changes or capacity becomes available.
+    boundary = max(images.last_work_reply(session), (session.data.get('active_turn') or {}).get('start', 0))
+    pending = {m['tool_call_id'] for m in session.messages[boundary:] if 'tool_audio' in m}
+    old = clips - pending
+    if not old:
+        return {}
+    sent = {key for m in session.messages if 'audio_receipt' in m for key in m['audio_receipt']}
+    return {key: 'previously_sent' if key in sent else 'history_only' for key in old}
+
+
+def plan(session, mode='auto', config=None, messages=None, *, images_only=False, include_audio=True):
+    users = images.active_batches(session, config, include_audio=include_audio)
     window = Window(users, mode)
     candidates = list(_candidates(session, messages, images_only))
     if not candidates:
         return window
     destinations = images._destinations(config) if config else None
     enabled = _enabled(session, mode, config)
+    excluded = _audio_omissions(session, candidates, include_audio)
     size_of = partial(_snapshot_size, session)
     for _, refs in users:
         window.bytes_left -= sum(encoded_size(size_of(digest)) for digest in refs['hashes'])
@@ -78,6 +98,8 @@ def plan(session, mode='auto', config=None, messages=None, *, images_only=False)
             validate(ref)
             if destinations and ref['destination'] not in destinations:
                 window.omitted[key] = 'destination_changed'
+            elif key in excluded:
+                window.omitted[key] = excluded[key]
             elif not enabled[kind]:
                 window.omitted[key] = 'unsupported_route'
             else:
@@ -163,6 +185,13 @@ class Window:
                 del self.selected[key]
                 self.omitted[key] = 'snapshot_unavailable'
         return self.project(messages, attachments)
+
+    def record_audio(self, reply):
+        # Commit only with the validated work reply, never during sizing or on failure.
+        reply.pop('audio_receipt', None)
+        clips = [key for key, entry in self.selected.items() if entry[0] == 'audio']
+        if clips:
+            reply['audio_receipt'] = clips + [key for key, target in self.duplicates.items() if target in clips]
 
     def project(self, messages, attachments=None):
         """Use the same status text for estimation and the wire, never for persistence."""

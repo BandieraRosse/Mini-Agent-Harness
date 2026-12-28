@@ -99,8 +99,8 @@ def _switch(app, argument):
         if images.audio_route(app.config, app.args.vision) != images.audio_route(config, app.args.vision):
             if pending := app.ui._pending_queue.pending_media():
                 images.require_media(config, app.args.vision, pending)
-            for index in images.active_ids(app.session):
-                images.require_media(config, app.args.vision, images.archived(app.session, index, config))
+            for _, refs in images.active_batches(app.session, config):
+                images.require_media(config, app.args.vision, images.load_batch(app.session, refs, config))
         _configure(app, lambda: app.change_model(argument))
     finally:
         action.switching_model = False

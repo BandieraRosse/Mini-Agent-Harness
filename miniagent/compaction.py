@@ -128,7 +128,8 @@ def compact_payload(agent, report, prefix, directive, *, text=False):
     config = agent.client.config
 
     def measure(messages):
-        preview, media = images.preview(messages, agent.session, config, agent.vision) if text else (messages, (0, None, 0))
+        preview, media = (images.preview(messages, agent.session, config, agent.vision, include_audio=False)
+                          if text else (messages, (0, None, 0)))
         tail = {"role": "user", "content": directive}
         estimate = request_size([*preview, tail], tools, config)
         guard = agent.calibration.adjust(estimate, preview, config, agent.tools.schemas, compact=not text, media=media)
@@ -148,8 +149,7 @@ def compact_payload(agent, report, prefix, directive, *, text=False):
             raise GuidanceTooLong("压缩请求超过窗口，请缩短要求；原上下文未变。")
         raise CompactionError("压缩请求超过窗口")
     if text:
-        history = images.attach(request[:-1], agent.session, config, agent.vision)
-        request = [*images.attach_tools(history, agent.session, config, agent.vision), request[-1]]
+        request = [*images.auxiliary(request[:-1], agent.session, config, agent.vision), request[-1]]
     return request, tools
 
 
