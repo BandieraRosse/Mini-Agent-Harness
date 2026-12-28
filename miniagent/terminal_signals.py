@@ -9,9 +9,10 @@ from .activity import activity_label
 from .lifecycle import ssh_terminal
 
 
-_WAVE = '▁▂▄▆▇▆▄▃▂▁'
-_LOW = '▁▁▂▃▄▃▂▁▁▁'
-_ASCII = str.maketrans('▁▂▃▄▅▆▇✓×', '._-=+*#vx')
+# VS Code tabs use proportional fonts: ▄ and █ can be wider than the other bars.
+_WAVE = '▁▂▃▅▆▇▆▅▃▂'
+_LOW = '▁▂▃▅▃▂'
+_ASCII = str.maketrans('▁▂▃▅▆▇✓×', '._-+*#vx')
 
 
 def _ascii_only(output):
@@ -30,10 +31,9 @@ class ActivityLine(NamedTuple):
     style: str = 'class:wave'
     badge: str = ''
 
-    def fragments(self, columns):
-        wave = self.wave if columns >= 60 else self.wave[:3]
+    def fragments(self):
         style = 'class:reconnect' if self.style == 'class:reconnect' else 'class:compact'
-        return [(self.style, f' {wave} '), (style, self.text)]
+        return [(self.style, f' {self.wave} '), (style, self.text)]
 
 
 def _idle_marker(ui, now):
@@ -55,8 +55,6 @@ def _title(ui, marker):
     # interpolate untrusted controls, bidi overrides or line breaks into OSC.
     text = ' '.join(ui._safe(raw).split())
     name = ''.join(c for c in text if c.isprintable())[:90].strip()
-    if not name and not marker:
-        return 'MiniAgent'
     return f'M{marker} {name or "MiniAgent"}'
 
 
@@ -73,12 +71,10 @@ class TerminalSignals:
         self.now = monotonic()
 
     def _wave(self, slow):
-        if not self.animate:
-            return '...'
         pattern = _LOW if slow else _WAVE
         step = 3 if slow else (2 if self.ssh else 1)
         index = int(self.now * 10) // step % len(pattern)
-        wave = (pattern + pattern)[index:index + 5]
+        wave = pattern[index] if self.animate else '▅'
         return wave.translate(_ASCII) if self.ascii else wave
 
     def activity(self, ui):
@@ -102,7 +98,7 @@ class TerminalSignals:
         self.now = monotonic()
         line = self.activity(ui)
         if self.output is not None:
-            marker = line.badge or line.wave[:3]
+            marker = line.badge or line.wave or _WAVE[0]
             if self.ascii or self.screen:
                 marker = marker.translate(_ASCII)
             title = _title(ui, marker)

@@ -130,7 +130,7 @@ def _menu_pane(terminal, menu_window, frame):
 
 def _composer_pane(terminal, composer, activity, show_follow_control, last, get_columns, frame):
     not_choosing = ~Condition(frame.choosing)
-    progress = Window(FormattedTextControl(lambda: frame.activity().fragments(get_columns())),
+    progress = Window(FormattedTextControl(lambda: frame.activity().fragments()),
                       height=1, wrap_lines=False)
     pending = Window(FormattedTextControl(lambda: pending_preview_fragments(terminal, get_columns())),
                      height=Dimension(max=6), dont_extend_height=True, wrap_lines=False)
