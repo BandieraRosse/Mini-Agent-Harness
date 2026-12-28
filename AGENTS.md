@@ -4,7 +4,7 @@ MiniAgent 是轻量终端编程助手，重视可靠执行、工具效率和日�
 
 ## 开始工作
 
-先按任务读相关实现与测试，无需通读文档。[项目用法](README.md) · [文档索引](docs/README.md) · [开发指南](docs/development.md) · [工程规范](docs/standards.md)。跨项目参考：[轻量架构](docs/project-architecture.md) · [大型架构](docs/large-project-architecture.md)。
+先按任务读相关实现与测试，无需通读文档。[项目用法](README.md) · [文档索引](docs/README.md) · [开发指南](docs/development.md) · [工程规范](docs/standards.md)。跨项目参考：[轻量架构与复杂度预算](docs/project-architecture.md) · [大型架构与依赖治理](docs/large-project-architecture.md)。示例数据不替代本仓库工程规范。
 
 ## 按任务导航
 

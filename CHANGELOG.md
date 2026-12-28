@@ -1,5 +1,9 @@
 # 版本记录
 
+## 0.6.33
+
+- 完善[轻量](docs/project-architecture.md)与[大型](docs/large-project-architecture.md)项目架构准则，用 Python 和 C 项目案例说明复杂度、依赖影响、资源预算和验收方法。数据仅供参考，不限定文档目录层级。
+
 ## 0.6.32
 
 - 新增 `/diff`，本地查看 Git 工作区的已暂存、未暂存和未跟踪文件，不把差异发给模型。
