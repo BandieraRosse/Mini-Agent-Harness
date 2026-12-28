@@ -19,7 +19,7 @@ MiniAgent 是轻量终端编程助手，重视可靠执行、工具效率和日�
 | 浏览器与附件 | [浏览器](docs/usage.md#本地浏览器)、[图片](docs/usage.md#图片输入) | `web.py`、`web_assets/`、`storage.py`、`images.py`、`capture.py` |
 | Skill、Agent、可选 RAG | [Skills](docs/usage.md#agent-skills)、[知识库](docs/knowledge.md) | `skills.py`、`skill_admin.py`、`system_skills/`、`profiles.py`、`rag/`（默认关闭） |
 | 澄清与审批 | [澄清](docs/clarification.md)、[审批提案](docs/approval-review-plan.md) | `clarification.py`、`prompts/clarify.md`；智能审批暂缓，不改变权限 |
-| 目标与评测 | [Harness 实验](docs/goal-harness-experiment.md)、[验收记录](docs/validation.md) | `goals.py`、`events.py`、仓库 `experiments/` |
+| 目标与评测 | [Harness 实验](docs/goal-harness-experiment.md)、[任务效果](docs/task-effectiveness.md)、[验收记录](docs/validation.md) | `goals.py`、`events.py`、仓库 `experiments/` |
 | 安装与发布 | [分发指南](docs/distribution.md) | 仓库 `scripts/`、`pyproject.toml` |
 
 ## 开发约定

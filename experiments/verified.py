@@ -178,6 +178,8 @@ def run_agent(box, prompt, config, key, args, *, snapshot=None, probe=None):
                 probe.request(args[0])
             result = super().complete(*args, **kwargs)
             usage.append(usage_counts(result.get("usage")))
+            if meter := getattr(probe, 'on_usage', None):
+                meter(usage[-1])
             return result
 
     redact = Redactor(key)

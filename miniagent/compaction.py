@@ -1,5 +1,6 @@
 """Selection over append-only archive positions. Ranges use original line numbers."""
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -582,6 +583,22 @@ def check_view(raw, refs, boundary, *, legacy=False):
         raise ValueError("Missing selected tool results")
 
 
+def _receipt_status(name, content):
+    try:
+        payload = json.loads(content)
+    except ValueError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    status = {k: payload[k] for k in ("ok", "exit_code", "error_code", "complete")
+              if isinstance(payload.get(k), (bool, int, str))}
+    if name in ('run_command', 'poll_command') and status.get('complete') is False:
+        job_id = payload.get('job_id')
+        if isinstance(job_id, str) and re.fullmatch('[a-f0-9]{12}', job_id):
+            status['job_id'] = job_id
+    return status
+
+
 def tool_receipt(raw, start):
     """Carry the last large batch's execution status across the compression boundary."""
     calls = {call["id"]: call["function"] for call in raw[start].get("tool_calls", ())}
@@ -589,12 +606,7 @@ def tool_receipt(raw, start):
     for pos in range(start + 1, len(raw)):
         result = raw[pos]
         function = calls[result["tool_call_id"]]
-        try:
-            payload = json.loads(result["content"])
-        except ValueError:
-            payload = None
-        status = {k: payload[k] for k in ("ok", "exit_code", "error_code", "complete")
-                  if isinstance(payload, dict) and k in payload and isinstance(payload[k], (bool, int, str))}
+        status = _receipt_status(function['name'], result['content'])
         rows.append(f"archive ID {pos + 1}: {function['name']} {preview(function['arguments'], 64)} "
                     f"returned {preview(json.dumps(status), 64)}")
     return ("MiniAgent runtime: these tool calls already ran. Continue from their results. "

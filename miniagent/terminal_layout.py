@@ -1,6 +1,7 @@
 """Map transcript fragments to selectable rows and clickable headings."""
 from bisect import bisect_right
 from heapq import merge
+from itertools import accumulate
 from typing import NamedTuple
 
 from prompt_toolkit.application import get_app
@@ -341,6 +342,45 @@ def wrap_transcript_incremental(text, width, prefix, previous=None):
                 used = cont
             used += cells
     return rows, row_starts, (width, lines, rows, row_starts, prefixes)
+
+
+class TranscriptSelection:
+    """Bind pointer coordinates and copy offsets to the same frozen transcript."""
+
+    def __init__(self):
+        self.state = dict(text='', tabs=[], decorations=[])
+        self._wrap = None
+        self.lines = ['']
+        self._offsets = None
+        self.clear()
+
+    def clear(self):
+        self.state.update(start=None, end=None, dragging=False, edge=0, target=None)
+        self.state.pop('bar', None)
+
+    def held(self):
+        return self.state['dragging'] or self.state['start'] != self.state['end']
+
+    def copy(self):
+        state = self.state
+        if state['start'] is None or state['end'] is None:
+            return ''
+        start, end = sorted((state['start'], state['end']))
+        return _copy_transcript_range(state['text'], state['tabs'], start, end, state['decorations'])
+
+    def wrap(self, text, width, prefix):
+        rows, starts, self._wrap = wrap_transcript_incremental(text, width, prefix, self._wrap)
+        self.state['text'] = text
+        self.lines = self._wrap[1]
+        self._offsets = None
+        return rows, starts
+
+    def offset(self, point):
+        # Most frames have no selection. Index once on first use; y accounts for newlines.
+        if self._offsets is None:
+            self._offsets = list(accumulate(map(len, self.lines), initial=0))
+        y = min(max(0, point.y), len(self.lines) - 1)
+        return self._offsets[y] + y + min(max(0, point.x), len(self.lines[y]))
 
 
 def highlight_range(fragments, start, end):

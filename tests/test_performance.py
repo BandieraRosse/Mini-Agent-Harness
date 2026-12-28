@@ -319,6 +319,27 @@ class HotPathAndKeepAliveTests(unittest.TestCase):
             ui.fragments(width=80)
             self.assertEqual(spy.call_count, 6)
 
+    def test_selection_indexes_frozen_lines_once_and_invalidates_on_edit(self):
+        from prompt_toolkit.data_structures import Point
+        from miniagent.terminal_layout import TranscriptSelection
+        selection = TranscriptSelection()
+
+        def prefix(row, wrap):
+            return ''
+
+        text = '中\n' * 1000 + 'e\u0301🙂\n'
+        selection.wrap(text, 10, prefix)
+        self.assertEqual(selection.offset(Point(10, 1000)), len(text) - 1)
+        self.assertEqual(selection.offset(Point(-1, 1000)), 2000)
+        self.assertEqual(selection.offset(Point(0, 3000)), len(text))
+        self.assertEqual(selection.offset(Point(-2, -1)), 0)
+        selection.state.update(start=len(text), end=2000)
+        self.assertEqual(selection.copy(), 'e\u0301🙂\n')
+        selection.clear()
+        self.assertFalse(selection.held())
+        selection.wrap('new\nline', 10, prefix)
+        self.assertEqual(selection.offset(Point(2, 1)), 6)
+
     def test_wrap_transcript_incremental_matches_full_wrap(self):
         def prefix(y, wrap):
             return "  " if (y % 3 == 0 or wrap) else ""

@@ -600,6 +600,24 @@ class CompressionTests(CompactionCase):
         self.assertTrue(self.session.data["context_failure"])
         self.assertEqual(self.session.active_messages()[-1], self.raw[0])
 
+    def test_oversized_pending_job_receipt_has_a_usable_handle_even_on_fallback(self):
+        self.raw.append(dict(role='user', content='run checks once'))
+        self.command('noise' * 9000, complete=False, exit_code=None, purpose='task')
+        self.reply(summary='')
+        self.agent.compact(True)
+        self.assertTrue(self.session.data['context_failure'])
+        receipt = self.agent.request_messages()[-1]['content']
+        self.assertIn('"job_id": "abcd12345678"', receipt)
+        self.assertIn('"complete": false', receipt)
+        self.assertNotIn('noise', receipt)
+
+    def test_receipt_does_not_echo_arbitrary_job_fields_or_finished_handles(self):
+        from miniagent.compaction import tool_receipt
+        for job_id, done in [('x' * 100, False), ('abcd12345678', True), (['abcd12345678'], False)]:
+            self.raw.clear()
+            self.command('text', complete=done, job_id=job_id)
+            self.assertNotIn('job_id', tool_receipt(self.raw, 0))
+
     def test_large_latest_tool_receipt_precedes_new_work_after_reload(self):
         self.raw.extend([{"role": "user", "content": "run diagnose once"},
                          {"role": "assistant", "content": None, "tool_calls": [

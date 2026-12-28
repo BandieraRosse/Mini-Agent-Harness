@@ -30,9 +30,8 @@ from .composer import (PasteStore, handle_composer_selection_key, paste_highligh
                        pending_preview_fragments, register_composer_bindings, selection_footer)
 from .input import (MenuBack, menu_hint, register_approval, TaskMenu, cancel_hint, highlight_command,
                     register_completion_bindings, register_editing_bindings, register_paging)
-from .terminal_layout import (FrameState, InputTabs, TranscriptActivity, _copy_transcript_range, _transcript_layout,
-                              draw_transcript_bar, fold_rows, follow_frame, highlight_range, pinned_user, root_layout,
-                              wrap_transcript_incremental)
+from .terminal_layout import (FrameState, InputTabs, TranscriptActivity, TranscriptSelection, _transcript_layout,
+                              draw_transcript_bar, fold_rows, follow_frame, highlight_range, pinned_user, root_layout)
 from .session_picker import register_picker_keys
 from .terminal_mouse import mouse_position, wheel_direction, within_window
 from .transcript import format_duration
@@ -228,7 +227,8 @@ def build_app(terminal, styles):
     def withdraw(event):
         terminal.withdraw_pending_input(buffer)
 
-    control, composer = _composer(terminal, buffer, editing, available, secret, pastes, lambda: clear_selection())
+    drag = TranscriptSelection()
+    control, composer = _composer(terminal, buffer, editing, available, secret, pastes, drag.clear)
     register_composer_bindings(editing, pastes,
         get_width=lambda: composer.render_info.window_width if composer.render_info else max(1, app.output.get_size().columns),
         get_prefix_width=lambda: get_cwidth(terminal._safe((terminal._request or {}).get('label', '') + ' › ')),
@@ -236,31 +236,13 @@ def build_app(terminal, styles):
     user_rows, indented = set(), set()
     user_headings = []
     snapshot, rows, row_starts = [], [Point(0, 0)], [0]
-    cached, fold_map, viewport_width, wrap_state = None, {}, 1, None
-    selection = {'start': None, 'end': None, 'dragging': False, 'edge': 0, 'text': '', 'tabs': [], 'decorations': []}
+    cached, fold_map, viewport_width = None, {}, 1
+    selection = drag.state
     drag_task, activity = None, TranscriptActivity()
     history_generation, shown_approval = terminal._history_generation, None
 
-    def clear_selection():
-        selection.update(start=None, end=None, dragging=False, edge=0, target=None)
-        selection.pop('bar', None)
-
-    def holding_selection():
-        return selection['dragging'] or selection['start'] != selection['end']
-
     def show_follow_control():
-        return terminal._scroll_line is not None or (holding_selection() and activity.unseen)
-
-    def selected_text():
-        if selection['start'] is None or selection['end'] is None:
-            return ''
-        start, end = sorted((selection['start'], selection['end']))
-        return _copy_transcript_range(selection['text'], selection['tabs'], start, end, selection['decorations'])
-
-    def offset(point):
-        lines = selection['text'].split('\n')
-        y = min(max(0, point.y), len(lines) - 1)
-        return sum(len(line) + 1 for line in lines[:y]) + min(max(0, point.x), len(lines[y]))
+        return terminal._scroll_line is not None or (drag.held() and activity.unseen)
 
     def line_prefix(row, wrap):
         if viewport_width >= 5 and (row in indented or (wrap and (row in user_rows or row in fold_map))):
@@ -268,17 +250,17 @@ def build_app(terminal, styles):
         return ''
 
     def content():
-        nonlocal snapshot, rows, row_starts, cached, wrap_state
+        nonlocal snapshot, rows, row_starts, cached
         nonlocal user_rows, indented, history_generation, shown_approval
         width = viewport_width
         with terminal._lock:
             if history_generation != terminal._history_generation:
                 history_generation = terminal._history_generation
-                clear_selection()
+                drag.clear()
                 activity.observed = None
             fragments = terminal.fragments(width=width)
             targets, approval = terminal._fold_targets, terminal._approval
-        held = holding_selection()
+        held = drag.held()
         if not held and approval is not shown_approval:
             shown_approval = approval
             if approval is not None:
@@ -293,8 +275,7 @@ def build_app(terminal, styles):
             fold_map.update(fold_rows(fragments, targets, user_headings))
             (snapshot, selection['tabs'], selection['decorations'],
              user_rows, indented) = _transcript_layout(fragments)
-            selection['text'] = fragment_list_to_text(snapshot)
-            rows, row_starts, wrap_state = wrap_transcript_incremental(selection['text'], width, line_prefix, wrap_state)
+            rows, row_starts = drag.wrap(fragment_list_to_text(snapshot), width, line_prefix)
             cached = (fragments, width, targets)
         if not held:
             return snapshot
@@ -340,7 +321,7 @@ def build_app(terminal, styles):
             release = selection['dragging'] and mouse_event.event_type == MouseEventType.MOUSE_UP
             if mouse_event.button != MouseButton.LEFT and not release:
                 return NotImplemented
-            index = offset(mouse_event.position)
+            index = drag.offset(mouse_event.position)
             if mouse_event.event_type == MouseEventType.MOUSE_DOWN:
                 buffer.exit_selection()
                 start = selection['start'] if MouseModifier.SHIFT in mouse_event.modifiers else None
@@ -369,7 +350,7 @@ def build_app(terminal, styles):
             target = entry.event if entry else user
             if event.event_type == MouseEventType.MOUSE_DOWN:
                 buffer.exit_selection()
-                clear_selection()
+                drag.clear()
                 selection['bar'] = (target, event.position)
             elif event.event_type == MouseEventType.MOUSE_UP:
                 pressed, point = selection.pop('bar', (None, None))
@@ -426,7 +407,7 @@ def build_app(terminal, styles):
             y = min(mouse_event.position.y - write_position.ypos,
                     max(info.visible_line_to_row_col))
             row, start_col = info.visible_line_to_row_col[y]
-            line = selection['text'].split('\n')[row]
+            line = drag.lines[row]
             points = [(col, x) for (r, col), (sy, x) in info._rowcol_to_yx.items()
                       if r == row and sy == y + write_position.ypos]
             col, x = max(points, default=(start_col, write_position.xpos))
@@ -470,7 +451,7 @@ def build_app(terminal, styles):
         bottom = max(0, len(rows) - height)
         top = bottom if terminal._scroll_line is None else terminal._scroll_line
         point = rows[min(len(rows) - 1, top if direction < 0 else top + height)]
-        selection['end'] = offset(point)
+        selection['end'] = drag.offset(point)
 
     async def drag_scroll():
         while selection['dragging'] and selection['edge']:
@@ -554,12 +535,12 @@ def build_app(terminal, styles):
 
     @bindings.add('c-end', eager=True)
     def last(event=None):
-        clear_selection()
+        drag.clear()
         terminal._scroll_line = None
 
     @bindings.add('c-t', eager=True)
     def details(event):
-        clear_selection()
+        drag.clear()
         terminal.toggle_details()
         activity.observed = None
 
@@ -576,17 +557,17 @@ def build_app(terminal, styles):
     @bindings.add('escape', filter=~Condition(lambda: bool(buffer.complete_state and available())))
     def cancel(event):
         key = event.key_sequence[-1].key
-        if holding_selection():
-            text = selected_text()
+        if drag.held():
+            text = drag.copy()
             if text and key == 'c-c':
                 from .clipboard import copy_text
                 event.app.clipboard.set_text(text)
                 copy_text(text, event.app.output)
-            clear_selection()
+            drag.clear()
             return
         if handle_composer_selection_key(event, buffer, secret=secret(), pastes=pastes):
             return
-        clear_selection()
+        drag.clear()
         _cancel_request(terminal, buffer, key, pastes, task_menu, finish)
 
     @bindings.add('c-d', eager=True)
@@ -643,7 +624,7 @@ def build_app(terminal, styles):
         rendered_task_seconds = None
         if policy and policy.warning:
             return policy.warning
-        hint = selection_footer(selected_text(), buffer, secret=secret(), pastes=pastes)
+        hint = selection_footer(drag.copy(), buffer, secret=secret(), pastes=pastes)
         if hint:
             return hint
         if hint := menu_hint(frame.menu_request() or terminal._request, frame.choosing(), frame.live_card()):

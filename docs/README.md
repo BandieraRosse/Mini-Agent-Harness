@@ -32,6 +32,7 @@ MiniAgent 是面向日常编程的轻量终端工具，重点是可靠的核心�
 | --- | --- | --- |
 | [智能审批提案](approval-review-plan.md) | 授权证据、缓存成本和影子评估（暂缓） | 评估未来审批方案，不是已发布功能 |
 | [通用编码工具效率改进计划](harness-efficiency-plan.md) | 历史 P0–P5 实施记录，当前参数见[工具参考](tools.md) | 回顾工具效率改进 |
+| [任务效果评测](task-effectiveness.md) | 同题失败诊断、仓库组织对照、压缩与恢复 | 区分评分环境、任务质量及工具成本 |
 | [Harness 实验](goal-harness-experiment.md) | 可恢复目标、长会话耗时、SWE-bench 逐题数据和对照方法 | 评估完成质量和成本 |
 | [终端改进清单](terminal-plan.md) | 0.3.17 终端改进、流式响应和 Skill 验收 | 回顾当时的实机验证范围 |
 | [验收记录](validation.md) | 已执行的验证、历史结果及未验证范围 | 评估验证证据 |

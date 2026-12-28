@@ -1,0 +1,24 @@
+{"arm": "before", "id": "unicode", "search": [702, 1103], "read": [789, 870, 865], "docs": [953], "covered": 0, "targets": 1, "engine": "rg"}
+{"arm": "before", "id": "gap", "search": [162, 168], "read": [773, 847, 1130], "docs": [1076], "covered": 0, "targets": 2, "engine": "rg"}
+{"arm": "before", "id": "tail", "search": [44, 180], "read": [1089], "docs": [1076], "covered": 1, "targets": 2, "engine": "rg"}
+{"arm": "before", "id": "timeout", "search": [173, 52], "read": [1063, 766, 736], "docs": [1236], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "before", "id": "steps", "search": [74, 1393], "read": [1079], "docs": [1054], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "before", "id": "image", "search": [103, 8], "read": [857, 852], "docs": [], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "before", "id": "match", "search": [137, 8], "read": [793, 1019, 728], "docs": [], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "before", "id": "poll", "search": [94, 8], "read": [667], "docs": [], "covered": 0, "targets": 1, "engine": "rg"}
+{"arm": "before", "id": "timer", "search": [35, 426], "read": [915], "docs": [1272], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "before", "id": "defaults", "search": [375, 8], "read": [149, 643, 640], "docs": [], "covered": 1, "targets": 2, "engine": "rg"}
+{"arm": "before", "id": "copy", "search": [261, 8], "read": [900, 738], "docs": [], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "before", "id": "receipt", "search": [322, 8], "read": [713, 718, 1128], "docs": [], "covered": 0, "targets": 1, "engine": "rg"}
+{"arm": "after", "id": "unicode", "search": [703, 1161], "read": [789, 822, 909], "docs": [980], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "after", "id": "gap", "search": [161, 168], "read": [773, 604, 873], "docs": [1004], "covered": 0, "targets": 2, "engine": "rg"}
+{"arm": "after", "id": "tail", "search": [42, 180], "read": [541], "docs": [1004], "covered": 1, "targets": 2, "engine": "rg"}
+{"arm": "after", "id": "timeout", "search": [172, 52], "read": [1010, 766, 736], "docs": [1263], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "after", "id": "steps", "search": [73, 1505], "read": [923], "docs": [1051], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "after", "id": "image", "search": [102, 8], "read": [841, 852], "docs": [], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "after", "id": "match", "search": [133, 8], "read": [793, 884, 728], "docs": [], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "after", "id": "poll", "search": [94, 8], "read": [667], "docs": [], "covered": 0, "targets": 1, "engine": "rg"}
+{"arm": "after", "id": "timer", "search": [35, 426], "read": [939], "docs": [1260], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "after", "id": "defaults", "search": [375, 8], "read": [149, 643, 640], "docs": [], "covered": 1, "targets": 2, "engine": "rg"}
+{"arm": "after", "id": "copy", "search": [261, 8], "read": [900, 738], "docs": [], "covered": 1, "targets": 1, "engine": "rg"}
+{"arm": "after", "id": "receipt", "search": [322, 8], "read": [713, 718, 1128], "docs": [], "covered": 0, "targets": 1, "engine": "rg"}
