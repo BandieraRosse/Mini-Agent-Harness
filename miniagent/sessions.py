@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import write_private
-from .images import validate_refs, validate_tool_audio, validate_tool_image
+from .images import validate_receipts, validate_refs, validate_tool_audio, validate_tool_image
 from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .lifecycle import log_event
@@ -680,10 +680,7 @@ def validate_attachments(messages):
     for message in messages:
         if {"input_images", "tool_image_url", "tool_audio_url"}.intersection(message):
             raise ValueError("Wire-format media cannot be restored from history")
-        if 'audio_receipt' in message:
-            keys = message['audio_receipt']
-            if message['role'] != 'assistant' or not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
-                raise ValueError('Invalid audio receipt')
+        validate_receipts(message)
         if "tool_audio" in message:
             if message["role"] != "tool" or "tool_image" in message:
                 raise ValueError("Audio requires a separate tool message")

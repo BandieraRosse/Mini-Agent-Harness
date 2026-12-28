@@ -71,7 +71,7 @@ def _review_request(agent, messages, tail):
     config = agent.client.config
 
     def fits(prefix):
-        preview, media = images.preview(prefix, agent.session, config, agent.vision, include_audio=False)
+        preview, media = images.preview(prefix, agent.session, config, agent.vision, include_pending=False)
         size = request_size([*preview, *tail], [], config, chars=agent.context_chars is not None)
         return size + media[0] <= agent.input_budget
 

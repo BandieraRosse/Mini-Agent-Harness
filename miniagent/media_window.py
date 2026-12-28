@@ -10,7 +10,7 @@ from . import audio, images
 # maximum-size tool image or five full WAV clips, and more small observations.
 MAX_BASE64_BYTES = 32 * 1024 * 1024
 MAX_MEDIA_TOKENS = 24_000
-MAX_TOOL_IMAGES = 6
+MAX_TOOL_IMAGES = 12
 MAX_TOOL_CLIPS = 8
 
 _ACTIONS = {
@@ -18,12 +18,12 @@ _ACTIONS = {
     'unsupported_route': 'Use a compatible model and route.',
     'snapshot_unavailable': 'Snapshot unavailable. Read the current file only if appropriate.',
     'clip_limit': 'Listen again if needed.',
-    'image_limit': 'View again if needed.',
+    'image_limit': 'Inspect this batch first. Request only missing images in a smaller batch.',
     'token_limit': 'Use a shorter clip or smaller image, or reduce active media.',
     'transfer_limit': 'Use a smaller file or shorter clip, or reduce active media.',
     'duplicate': 'Use the attached observation identified by attached_to.',
-    'previously_sent': 'Use prior findings. Listen again only if necessary.',
-    'history_only': 'No audio attached. Listen again if needed.',
+    'previously_sent': 'Use prior findings; re-read only for missing details.',
+    'history_only': 'No recorded delivery. Re-read only if needed.',
     'auxiliary_request': 'Use the text only for this request.',
 }
 
@@ -63,32 +63,32 @@ def _enabled(session, mode, config):
             'audio': not images.active_video(session) and (not config or images.audio_route(config, mode) == 'Responses')}
 
 
-def _audio_omissions(session, candidates, include_audio):
-    clips = {key for key, kind, _ in candidates if kind == 'audio'}
-    if not clips:
+def _media_omissions(session, candidates, include_pending):
+    keys = {key for key, _, _ in candidates}
+    if not keys:
         return {}
-    if not include_audio:
-        return dict.fromkeys(clips, 'auxiliary_request')
+    if not include_pending:
+        return dict.fromkeys(keys, 'auxiliary_request')
     # Only the new batch is eligible. A previous omission must not turn into
     # an automatic upload when the route changes or capacity becomes available.
     boundary = max(images.last_work_reply(session), (session.data.get('active_turn') or {}).get('start', 0))
-    pending = {m['tool_call_id'] for m in session.messages[boundary:] if 'tool_audio' in m}
-    old = clips - pending
+    pending = {m['tool_call_id'] for m in session.messages[boundary:] if 'tool_audio' in m or 'tool_image' in m}
+    old = keys - pending
     if not old:
         return {}
-    sent = {key for m in session.messages if 'audio_receipt' in m for key in m['audio_receipt']}
+    sent = {key for m in session.messages for field in ('audio_receipt', 'image_receipt') for key in m.get(field, ())}
     return {key: 'previously_sent' if key in sent else 'history_only' for key in old}
 
 
-def plan(session, mode='auto', config=None, messages=None, *, images_only=False, include_audio=True):
-    users = images.active_batches(session, config, include_audio=include_audio)
+def plan(session, mode='auto', config=None, messages=None, *, images_only=False, include_pending=True):
+    users = images.active_batches(session, config, include_pending=include_pending)
     window = Window(users, mode)
     candidates = list(_candidates(session, messages, images_only))
     if not candidates:
         return window
     destinations = images._destinations(config) if config else None
     enabled = _enabled(session, mode, config)
-    excluded = _audio_omissions(session, candidates, include_audio)
+    excluded = _media_omissions(session, candidates, include_pending)
     size_of = partial(_snapshot_size, session)
     for _, refs in users:
         window.bytes_left -= sum(encoded_size(size_of(digest)) for digest in refs['hashes'])
@@ -186,12 +186,14 @@ class Window:
                 self.omitted[key] = 'snapshot_unavailable'
         return self.project(messages, attachments)
 
-    def record_audio(self, reply):
+    def record_media(self, reply):
         # Commit only with the validated work reply, never during sizing or on failure.
-        reply.pop('audio_receipt', None)
-        clips = [key for key, entry in self.selected.items() if entry[0] == 'audio']
-        if clips:
-            reply['audio_receipt'] = clips + [key for key, target in self.duplicates.items() if target in clips]
+        for kind in ('audio', 'image'):
+            field = kind + '_receipt'
+            reply.pop(field, None)
+            keys = [key for key, entry in self.selected.items() if entry[0] == kind]
+            if keys:
+                reply[field] = keys + [key for key, target in self.duplicates.items() if target in keys]
 
     def project(self, messages, attachments=None):
         """Use the same status text for estimation and the wire, never for persistence."""

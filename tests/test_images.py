@@ -64,20 +64,20 @@ class ImageTests(StorageCase):
         self.assertTrue(agent.run("inspect", attachments=[png(), png()]))
         self.assertTrue(agent.run("next"))
         first, second, third = [c.args[0] for c in self.client.complete.call_args_list]
-        for request in (first, second):
-            self.assertEqual(len(request[0]["input_images"]), 2)
-            self.assertNotIn("images", request[0])
-            for config in [Config(), Config(provider="openai", model="gpt-4o")]:
-                payload = ChatClient(config, "secret")._payload(request, [], True)
-                parts = payload["input" if config.uses_responses else "messages"][0]["content"]
-                self.assertEqual(len(parts), 3)
-                if config.uses_responses:
-                    self.assertEqual(parts[1]["type"], "input_image")
-                    url = parts[1]["image_url"]
-                else:
-                    self.assertEqual(parts[1]["type"], "image_url")
-                    url = parts[1]["image_url"]["url"]
-                self.assertEqual(base64.b64decode(url.split(",")[1]), png())
+        self.assertEqual(len(first[0]["input_images"]), 2)
+        self.assertNotIn("images", first[0])
+        for config in [Config(), Config(provider="openai", model="gpt-4o")]:
+            payload = ChatClient(config, "secret")._payload(first, [], True)
+            parts = payload["input" if config.uses_responses else "messages"][0]["content"]
+            self.assertEqual(len(parts), 3)
+            if config.uses_responses:
+                self.assertEqual(parts[1]["type"], "input_image")
+                url = parts[1]["image_url"]
+            else:
+                self.assertEqual(parts[1]["type"], "image_url")
+                url = parts[1]["image_url"]["url"]
+            self.assertEqual(base64.b64decode(url.split(",")[1]), png())
+        self.assertNotIn("base64", json.dumps(second))
         self.assertNotIn("base64", json.dumps(third))
         self.assertNotIn("base64", self.session.path.read_text())
         self.assertNotIn("base64", str(self.ui.mock_calls))

@@ -50,7 +50,11 @@ class CompactRequests(CompactionCase):
         self.assertEqual(send.call_count, 2)
         work, compact = [json.loads(c.args[0].data) for c in send.call_args_list]
         history = 'input' if mode == 'responses' else 'messages'
-        self.assertIn('data:image/png', str(work[history]))
+        self.assertNotIn('data:image/png', str(compact))
+        user = work[history][-1]
+        text, image = user['content']
+        self.assertIn('data:image/png', str(image))
+        user['content'] = text['text']
         self.assertIn('JSON', str(compact[history].pop()))
         self.assertEqual(compact.pop('tool_choice'), 'none')
         work.pop('tool_choice', None)
@@ -73,7 +77,7 @@ class CompactRequests(CompactionCase):
     def test_responses_prefix(self):
         self.wire('responses')
 
-    def test_compaction_skips_pending_audio_before_first_work_request(self):
+    def test_compaction_skips_pending_images_and_audio_before_first_work_request(self):
         for mode in ('chat', 'responses'):
             with self.subTest(mode=mode):
                 config = Config(provider='openai', model='gpt-6.3-astra', api_mode=mode, max_retries=0)
@@ -86,7 +90,8 @@ class CompactRequests(CompactionCase):
                     self.assertTrue(agent.compact(force=True))
                     client.complete(agent._work_request(agent.request_messages()), SEARCH)
                 compact, work = [json.loads(c.args[0].data) for c in send.call_args_list]
-                self.assertIn('data:image/png', str(compact))
+                self.assertNotIn('data:image/png', str(compact))
+                self.assertIn('data:image/png', str(work))
                 self.assertNotIn('input_audio', str(compact))
                 self.assertIn('input_audio', str(work))
 

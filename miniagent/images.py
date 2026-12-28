@@ -59,11 +59,16 @@ def _audio_mime(data):
 def _av_mime(data):
     if kind := _audio_mime(data):
         return kind
+    if kind := _video_mime(data):
+        return kind
+    raise ValueError("请使用 PNG、JPEG、WebP、WAV、MP3、MP4 或 WebM。")
+
+
+def _video_mime(data):
     if len(data) >= 16 and data[4:8] == b"ftyp" and data[8:12] in (b"isom", b"mp41", b"mp42", b"iso2", b"avc1"):
         return "video/mp4"
     if data.startswith(bytes.fromhex("1a45dfa3")) and b"webm" in data[:128]:
         return "video/webm"
-    raise ValueError("请使用 PNG、JPEG、WebP、WAV、MP3、MP4 或 WebM。")
 
 
 def audio_route(config, mode):
@@ -234,6 +239,15 @@ def _validate_estimates(values, count):
         raise ValueError('媒体预算无效。')
 
 
+def validate_receipts(message):
+    for field in ('audio_receipt', 'image_receipt'):
+        if field not in message:
+            continue
+        keys = message[field]
+        if message['role'] != 'assistant' or not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            raise ValueError(f'Invalid {field}')
+
+
 def validate_refs(refs):
     if not isinstance(refs, dict) or set(refs) - {'estimates', 'audio_tokens', 'audio_indices', 'video'} != {"hashes", "destination"}:
         raise ValueError("媒体记录无效。")
@@ -338,52 +352,46 @@ def _remaining_audio(session):
 
 
 @lru_cache(maxsize=32)
-def _legacy_audio_file(path):
-    # Pre-0.6.41 mixed batches lack positions. Cache only the type of a
-    # content-addressed snapshot; load_batch still verifies anything sent.
+def _video_file(path):
+    # Mixed video batches have no per-item video flags. Cache only the header classification.
     if not path.is_file():
         raise ValueError('媒体归档缺失。')
     with path.open('rb', buffering=0) as stream:
-        return bool(_audio_mime(stream.read(12)))
+        return bool(_video_mime(stream.read(128)))
 
 
-def _legacy_positions(session, refs, config):
+def _videos_only(session, refs, config):
+    if not refs.get('video'):
+        return None
     if config and refs['destination'] not in _destinations(config):
         raise ValueError('媒体所属接口已变化，请在新任务中明确重新附加。')
     positions = []
     for i, digest in enumerate(refs['hashes']):
         data = session.image_memory.get(digest)
-        is_audio = bool(_audio_mime(data)) if data is not None else _legacy_audio_file(_path(session, digest))
-        if is_audio:
+        video = _video_mime(data) if data is not None else _video_file(_path(session, digest))
+        if video:
             positions.append(i)
-    _check_positions(dict(refs, audio_indices=positions), refs['audio_tokens'])
-    return positions
-
-
-def _without_audio(session, refs, config):
-    if not refs.get('audio_tokens'):
-        return refs
-    if refs['audio_tokens'] == sum(refs['estimates']):
-        return None
-    positions = refs.get('audio_indices') or _legacy_positions(session, refs, config)
+    if not positions:
+        raise ValueError('视频附件元数据不匹配，请重新附加。')
     subset = {**refs, 'audio_tokens': 0}
     subset.pop('audio_indices', None)
     for key in ('hashes', 'estimates'):
-        subset[key] = [value for i, value in enumerate(refs[key]) if i not in positions]
+        if key in refs:
+            subset[key] = [refs[key][i] for i in positions]
     return subset
 
 
-def active_batches(session, config=None, *, include_audio=True):
+def active_batches(session, config=None, *, include_pending=True):
     active_count(session)
     ids = active_ids(session)
     if not ids:
         return []
-    last = last_work_reply(session) if include_audio else len(session.messages)
+    last = last_work_reply(session) if include_pending else len(session.messages)
     batches = []
     for index in ids:
         refs = session.messages[index - 1]['images']
         if index <= last:
-            refs = _without_audio(session, refs, config)
+            refs = _videos_only(session, refs, config)
         if refs:
             batches.append((index, refs))
     return batches
@@ -393,13 +401,13 @@ def active_video(session):
     return any(session.messages[i - 1]['images'].get('video') for i in active_ids(session))
 
 
-def window(session, mode='auto', config=None, messages=None, *, images_only=False, include_audio=True):
+def window(session, mode='auto', config=None, messages=None, *, images_only=False, include_pending=True):
     from .media_window import plan
-    return plan(session, mode, config, messages, images_only=images_only, include_audio=include_audio)
+    return plan(session, mode, config, messages, images_only=images_only, include_pending=include_pending)
 
 
 def budget(session, mode='auto', config=None):
-    """Use snapshot metadata, probing headers only for legacy mixed batches."""
+    """Use snapshot metadata, probing headers only for mixed video batches."""
     return window(session, mode, config).budget()
 
 
@@ -407,8 +415,8 @@ def reserve(session, mode='auto', config=None):
     return budget(session, mode, config)[0]
 
 
-def preview(messages, session, config, mode, *, include_audio=True):
-    selection = window(session, mode, config, messages, include_audio=include_audio)
+def preview(messages, session, config, mode, *, include_pending=True):
+    selection = window(session, mode, config, messages, include_pending=include_pending)
     return selection.project(messages), selection.budget()
 
 
@@ -434,7 +442,7 @@ def attach_tool_images(messages, session, config, mode, *, max_bytes=20 * 1024 *
 
 
 def auxiliary(messages, session, config, mode):
-    selection = window(session, mode, config, messages, include_audio=False)
+    selection = window(session, mode, config, messages, include_pending=False)
     request = attach(messages, session, config, mode, batches=selection.users)
     return selection.attach(request, session, config)
 

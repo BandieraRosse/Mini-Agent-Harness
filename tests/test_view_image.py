@@ -104,7 +104,7 @@ class ViewImageTests(StorageCase):
         agent = Agent(client, self.session, tools, [], self.ui)
         self.assertTrue(agent.run("inspect screenshot"))
 
-        # Second request carries the first tool image; third request carries both.
+        # Second request carries the first tool image; third carries only the new observation.
         second_msgs = client.complete.call_args_list[1].args[0]
         tool_msg = next(m for m in second_msgs if m.get("role") == "tool" and m.get("tool_call_id") == "c1")
         self.assertTrue(tool_msg["tool_image_url"].startswith("data:image/png;base64,"))
@@ -140,8 +140,15 @@ class ViewImageTests(StorageCase):
         self.assertNotIn("data:image/", stored_text)
         self.assertNotIn("tool_image_url", stored_text)
 
-        # Budget reserve accounts for estimated_tokens of active view_image entries.
-        self.assertEqual(images.reserve_tool_images(self.session), 512)
+        self._check_image_history(client.complete.call_args_list[2].args[0], cfg)
+
+    def _check_image_history(self, third, cfg):
+        old, new = [m for m in third if m['role'] == 'tool']
+        self.assertEqual(json.loads(old['content'])['reason'], 'previously_sent')
+        self.assertNotIn('tool_image_url', old)
+        self.assertEqual(new['tool_image_detail'], 'high')
+        self.assertNotIn('image_receipt', str(third))
+        self.assertEqual(images.reserve_tool_images(self.session), 0)
 
         # Fail-closed when API destination changes.
         other_cfg = Config(provider="openai", model="gpt-5.4", base_url="https://example.invalid/v1")

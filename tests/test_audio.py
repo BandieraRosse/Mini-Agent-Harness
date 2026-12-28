@@ -266,7 +266,7 @@ class AudioTests(StorageCase):
         body = ChatClient(self.cfg, 'synthetic')._payload(final, self.tools.schemas, True)
         results = {m['call_id']: m['output'] for m in body['input'] if m['type'] == 'function_call_output'}
         self.assertEqual(list(results), ['first', 'listen', 'edit', 'again'])
-        self.assertEqual(json.loads(results['first'])['attached_to'], 'again')
+        self.assertEqual(json.loads(results['first'])['reason'], 'previously_sent')
         self.assertEqual(json.loads(results['listen'])['reason'], 'previously_sent')
         self.assertNotIn('audio_receipt', str(final))
         audio_per_request = [sum('tool_audio_url' in m for m in c.args[0]) for c in self.client.complete.call_args_list]
@@ -278,10 +278,33 @@ class AudioTests(StorageCase):
         self.assertEqual(results['again'][1]['type'], 'input_image')
         self.assertNotIn('media_status', results['edit'])
         metrics = [r for group in self.session.data['request_metrics'].values() for r in group]
-        self.assertEqual([r['media_tokens'] for r in metrics], [0, 256, 266, 256, 256])
+        self.assertEqual([r['media_tokens'] for r in metrics], [0, 256, 10, 0, 256])
         self.assertEqual([r['calibrated'] for r in metrics], [0, 0, 0, 0, 0])
         self.assertNotIn('media_status', str(self.session.messages))
         self.assertNotIn('base64', str(self.session.data))
+
+    def test_ten_images_retry_and_duplicate_receipts(self):
+        rows = [self.media_row(f'i{i}', make_png(128 + i, 32)) for i in range(10)]
+        rows.append(self.media_row('repeat', make_png(128, 32)))
+        rows.append(self.media_row('missing', make_png(200, 32)))
+        aux = images.auxiliary(rows, self.session, self.cfg, 'auto')
+        self.assertNotIn('base64', str(aux))
+        self.assertEqual(json.loads(aux[0]['content'])['reason'], 'auxiliary_request')
+        first = images.window(self.session, 'auto', self.cfg, rows)
+        self.assertEqual(len(first.selected), 11)
+        images._path(self.session, rows[-1]['tool_image']['hash']).unlink()
+        request = first.attach(rows, self.session, self.cfg)
+        self.assertEqual(sum('tool_image_url' in m for m in request), 10)
+        retry = images.window(self.session, 'auto', self.cfg, rows)
+        self.assertEqual(retry.attach(rows, self.session, self.cfg), request)
+        reply = dict(role='assistant', content='recorded')
+        retry.record_media(reply)
+        self.assertCountEqual(reply['image_receipt'], [m['tool_call_id'] for m in rows[:-1]])
+        self.session.messages.append(reply)
+        with patch.object(images, 'load_digest', side_effect=AssertionError('replayed image')):
+            history = images.attach_tools(rows, self.session, self.cfg, 'auto')
+        self.assertEqual([json.loads(m['content'])['reason'] for m in history],
+                         ['previously_sent'] * 11 + ['history_only'])
 
     def test_mixed_window_limits_recent_unique_and_subset(self):
         rows = [self.media_row(f'i{i}', make_png(128 + i, 32))
@@ -392,33 +415,39 @@ class AudioTests(StorageCase):
         self.assertEqual(images.reserve(self.session), 4096)
         self.assertNotIn('base64', str(images.attach_tools(rows, self.session, self.cfg, 'on')))
 
-    def test_auxiliary_requests_use_only_images_and_leave_audio_pending(self):
+    def test_auxiliary_requests_leave_images_and_audio_pending(self):
         refs = images.snapshot(self.session, self.cfg, [wav(), png(), mp3()])
         self.session.messages.append(dict(role='user', content='inspect', images=refs))
         self.session.data.update(status='running', active_turn={'image_id': 1})
         self.media_row('listen', wav())
         with patch.object(images, 'load_digest', side_effect=AssertionError('tool audio read')):
-            _, budget = images.preview(self.session.messages, self.session, self.cfg, 'auto', include_audio=False)
+            _, budget = images.preview(self.session.messages, self.session, self.cfg, 'auto', include_pending=False)
             request = images.auxiliary(self.session.messages, self.session, self.cfg, 'auto')
-        self.assertEqual(budget[0], 256)
-        self.assertEqual(len(request[0]['input_images']), 1)
-        self.assertIn('data:image/png', request[0]['input_images'][0])
+        self.assertEqual(budget[0], 0)
+        self.assertNotIn('input_images', request[0])
         self.assertEqual(json.loads(request[1]['content'])['reason'], 'auxiliary_request')
         self.assertEqual(images.reserve(self.session), 278)
         self.assertEqual(images.archived(self.session, 1), [wav(), png(), mp3()])
 
-    def test_legacy_mixed_batch_only_probes_headers_once(self):
+    def test_only_video_remains_after_mixed_batch(self):
+        refs = images.snapshot(self.session, self.cfg, [png(), b'0000ftypisom0000', wav()])
+        self.session.messages.extend([dict(role='user', content='mix', images=refs), dict(role='assistant', content='ok')])
+        self.session.data.update(status='running', active_turn={'image_id': 1})
+        (_, remaining), = images.active_batches(self.session, self.cfg)
+        self.assertEqual(images.load_batch(self.session, remaining, self.cfg), [b'0000ftypisom0000'])
+        self.assertEqual(images.reserve(self.session), 4096)
+
+    def test_legacy_mixed_batch_not_replayed(self):
         refs = images.snapshot(self.session, self.cfg, [wav(), png(), mp3()])
         refs.pop('audio_indices')
         self.session.messages.extend([dict(role='user', content='old', images=refs), dict(role='assistant', content='ok')])
         self.session.data.update(status='running', active_turn={'image_id': 1})
         with patch.object(images, 'read_image', side_effect=AssertionError('budget loaded whole snapshot')):
-            self.assertEqual(images.reserve(self.session), 256)
+            self.assertEqual(images.reserve(self.session), 0)
         for pos in (0, 2):
             images._path(self.session, refs['hashes'][pos]).unlink()
         request = images.attach(self.session.messages, self.session, self.cfg, 'auto')
-        url, = request[0]['input_images']
-        self.assertTrue(url.startswith('data:image/png'))
+        self.assertNotIn('input_images', request[0])
         self.assertNotIn('audio_indices', refs)
 
     def test_user_audio_filtered_in_mixed_batches_and_new_followup_eligible(self):
@@ -434,11 +463,11 @@ class AudioTests(StorageCase):
         raw.append(dict(role='user', content='second', images=second))
         self.session.data['active_turn'].update(earlier_image_ids=[1], image_id=4)
         request = images.attach(raw, self.session, self.cfg, 'auto')
-        self.assertEqual(images.reserve(self.session), 258)
-        self.assertEqual(len(request[0]['input_images']), 1)
+        self.assertEqual(images.reserve(self.session), 2)
+        self.assertNotIn('input_images', request[0])
         self.assertTrue(request[3]['input_images'][0].startswith('data:audio/mpeg'))
         raw.append(dict(role='assistant', content='done'))
-        self.assertEqual(images.reserve(self.session), 256)
+        self.assertEqual(images.reserve(self.session), 0)
         self.assertNotIn('data:audio/', str(images.attach(raw, self.session, self.cfg, 'auto')))
 
     def test_explicit_relisten_same_file_gets_one_new_upload(self):
@@ -460,7 +489,7 @@ class AudioTests(StorageCase):
             window = media_window.plan(self.session, 'auto', self.cfg)
             self.assertEqual(window.omitted['clip'], 'clip_limit')
             reply = dict(role='assistant', content='no audio', audio_receipt=['clip'])
-            window.record_audio(reply)
+            window.record_media(reply)
         self.session.messages.append(reply)
         self.assertNotIn('audio_receipt', reply)
         projected = images.attach_tools(rows, self.session, self.cfg, 'auto')
@@ -472,6 +501,7 @@ class AudioTests(StorageCase):
         for message in [{'role': 'tool', 'tool_audio_url': 'x'}, {'role': 'tool', 'tool_audio': {'hash': '../bad'}},
                         {'role': 'user', 'images': {**refs, 'estimates': [True]}},
                         {'role': 'assistant', 'audio_receipt': [True]},
+                        {'role': 'assistant', 'image_receipt': [True]},
                         {'role': 'user', 'images': {**refs, 'audio_indices': [-1]}},
                         {'role': 'user', 'images': {**refs, 'audio_indices': [False]}},
                         {'role': 'user', 'images': {**refs, 'audio_tokens': 99999}}]:

@@ -527,7 +527,7 @@ class Agent:
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
         message, calls, final, ids = validate_reply(response["choices"][0], self.session.messages)
-        window.record_audio(message)
+        window.record_media(message)
         self.session.data.pop("last_failure", None)
         display.finish_summary(message, ids)
         blockers = self._completion_blockers() if not calls else []
