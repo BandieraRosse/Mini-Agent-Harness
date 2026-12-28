@@ -39,6 +39,7 @@ RELATED = {
     "miniagent/goal_commands.py": ("goals", "cli", "cli_interaction", "input"),
     "miniagent/events.py": ("cli", "goals"),
     "miniagent/cli.py": ("cli", "cli_interaction", "session_manager", "images"),
+    "miniagent/command_output.py": ("processes", "turn_lifecycle", "ui"),
     "miniagent/processes.py": ("processes", "turn_lifecycle", "ui", *TERMINAL),
     "miniagent/budget.py": (*COMPACTION, "read_snapshots", "core", "observation_projection", "usage", "goals"),
     "miniagent/compaction.py": (*COMPACTION, "goals"),

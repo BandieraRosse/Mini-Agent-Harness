@@ -19,7 +19,7 @@ import time
 from typing import Callable
 import uuid
 
-from .command_output import utf8_start, find_retained, page_budget, needs_tail_preview
+from .command_output import InvalidOffset, find_retained, output_page, retention_info
 from .tool_errors import tool_failure
 from .sudo import SudoGrant
 from .shell_info import failure_hint
@@ -257,6 +257,72 @@ class ProcessManager:
             return None, self._error("cwd must be an existing directory.", "NOT_FOUND")
         return directory, None
 
+    @staticmethod
+    def _check_cancelled(cancel_event):
+        if cancel_event is not None and cancel_event.is_set():
+            raise KeyboardInterrupt()
+
+    def _command_error(self, command, timeout, background, cwd):
+        if not isinstance(command, str) or not command.strip():
+            return self._error("command must be a nonempty string.")
+        if type(timeout) not in (int, float) or not 0 < timeout <= 86400:
+            return self._error("timeout must be a positive number of seconds, at most 86400 (one day).")
+        if not isinstance(background, bool):
+            return self._error("background must be a boolean.")
+        if cwd is not None and not isinstance(cwd, str):
+            return self._error("cwd must be a path string.")
+        return None
+
+    def _ensure_job_slot(self):
+        if len(self._jobs) >= MAX_JOBS:
+            oldest = next((key for key, job in self._jobs.items()
+                           if job.done.is_set() and (job.observed_complete or job.purpose != "task")), None)
+            if oldest is None:
+                return self._error(f"All {MAX_JOBS} job slots are active; cancel or wait for a job first.", "JOB_LIMIT")
+            del self._jobs[oldest]
+        return None
+
+    def _cleanup_start(self, job, process, windows_job):
+        if job is not None:
+            self._cancel(job)
+        elif process is not None:
+            if windows_job is not None:
+                windows_job.stop()
+            else:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            if process.stdout:
+                process.stdout.close()
+        elif windows_job is not None:
+            windows_job.stop()
+
+    def _approved_directory(self, command, cwd, sudo):
+        directory, cwd_error = self._resolve_cwd(cwd)
+        if cwd_error is not None:
+            return None, cwd_error
+        if self._destructive_git(command):
+            return None, self._error("Refused a destructive Git operation. Run it yourself if intended; MiniAgent preserves existing work.", "COMMAND_DENIED")
+        if error := self._authorize(command, directory, sudo):
+            return None, error
+        return directory, None
+
+    def _initial_observation(self, job, background, yield_time_ms, max_output_bytes, output_mode):
+        purpose = job.purpose
+        on_started = getattr(self, 'on_started', None)
+        if on_started is not None:
+            on_started(job.job_id)
+        if background or purpose == "launch" or (purpose == "service" and yield_time_ms is None):
+            yield_time_ms = 0
+        self._wait(job, yield_time_ms, budgeted=not (purpose == "task" and self.turn_wait_ms == 0))
+        result = self._observe(job, 0, max_output_bytes, output_mode)
+        job.poll_offset = result.get("output_tail_end_offset", result.get("next_offset", 0))
+        return result
+
     def run(self, command: str, cwd: str = ".", timeout: float | None = None,
             background: bool = False, yield_time_ms: int | None = None, **options) -> dict:
         max_output_bytes = options.pop("max_output_bytes", None)
@@ -266,39 +332,22 @@ class ProcessManager:
         if options or type(sudo) is not bool:
             return self._error("Unknown command options or invalid sudo flag.")
         cancel_event = getattr(self, "cancel_event", None)
-        if cancel_event is not None and cancel_event.is_set():
-            raise KeyboardInterrupt()
+        self._check_cancelled(cancel_event)
         if self._closed:
             return self._error("This process manager has been closed.", "EXECUTION_FAILED")
         if purpose not in ("task", "service", "launch"):
             return self._error("purpose must be task, service or launch.")
         if error := self._output_error(output_mode, max_output_bytes, yield_time_ms):
             return error
-        if not isinstance(command, str) or not command.strip():
-            return self._error("command must be a nonempty string.")
         timeout = command_timeout(purpose, timeout)
-        if type(timeout) not in (int, float) or not 0 < timeout <= 86400:
-            return self._error("timeout must be a positive number of seconds, at most 86400 (one day).")
-        if not isinstance(background, bool):
-            return self._error("background must be a boolean.")
-        if cwd is not None and not isinstance(cwd, str):
-            return self._error("cwd must be a path string.")
-        directory, cwd_error = self._resolve_cwd(cwd)
-        if cwd_error is not None:
-            return cwd_error
-        if self._destructive_git(command):
-            return self._error("Refused a destructive Git operation. Run it yourself if intended; MiniAgent preserves existing work.", "COMMAND_DENIED")
-        if error := self._authorize(command, directory, sudo):
+        if error := self._command_error(command, timeout, background, cwd):
             return error
-        if cancel_event is not None and cancel_event.is_set():
-            raise KeyboardInterrupt()
-        if len(self._jobs) >= MAX_JOBS:
-            oldest = next((key for key, job in self._jobs.items()
-                           if job.done.is_set() and (job.observed_complete or job.purpose != "task")), None)
-            if oldest is None:
-                return self._error(f"All {MAX_JOBS} job slots are active; cancel or wait for a job first.", "JOB_LIMIT")
-            del self._jobs[oldest]
-
+        directory, error = self._approved_directory(command, cwd, sudo)
+        if error is not None:
+            return error
+        self._check_cancelled(cancel_event)
+        if error := self._ensure_job_slot():
+            return error
         process = None
         windows_job = None
         job = None
@@ -318,33 +367,9 @@ class ProcessManager:
             job.monitor = threading.Thread(target=self._watch, args=(job,), daemon=True)
             job.reader.start()
             job.monitor.start()
-            on_started = getattr(self, 'on_started', None)
-            if on_started is not None:
-                on_started(job_id)
-            if background or purpose == "launch" or (purpose == "service" and yield_time_ms is None):
-                yield_time_ms = 0
-            self._wait(job, yield_time_ms, budgeted=not (purpose == "task" and self.turn_wait_ms == 0))
-            result = self._observe(job, 0, max_output_bytes, output_mode)
-            job.poll_offset = result.get("output_tail_end_offset", result.get("next_offset", 0))
-            return result
+            return self._initial_observation(job, background, yield_time_ms, max_output_bytes, output_mode)
         except BaseException as exc:
-            if job is not None:
-                self._cancel(job)
-            elif process is not None:
-                if windows_job is not None:
-                    windows_job.stop()
-                else:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                if process.poll() is None:
-                    process.kill()
-                process.wait()
-                if process.stdout:
-                    process.stdout.close()
-            elif windows_job is not None:
-                windows_job.stop()
+            self._cleanup_start(job, process, windows_job)
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
             return self._error(f"Could not execute command: {exc}", "EXECUTION_FAILED")
@@ -442,10 +467,6 @@ class ProcessManager:
     def _result(self, job: _Job, offset: int, max_output_bytes: int | None = None,
                 output_mode: str | None = None, *, incremental: bool = False) -> dict:
         with job.lock:
-            size = job.total_bytes
-            if offset > size:
-                return self._error("offset exceeds the output; use next_offset.", "INVALID_OFFSET",
-                                   job_id=job.job_id, next_offset=size)
             complete = job.done.is_set()
             status = (job.reason or "completed") if complete else "running"
             code = job.process.returncode if complete else None
@@ -456,65 +477,36 @@ class ProcessManager:
                     max_output_bytes = SUCCESS_OUTPUT_BYTES if ok else FAILURE_OUTPUT_BYTES
             if output_mode is None:
                 output_mode = "head_tail" if complete else "tail"
-            head_end, tail_start = len(job.output), size - len(job.tail)
-            requested_offset = offset
-            tail_preview = False
-            if output_mode == "tail":
-                latest = job.tail if job.dropped_bytes else job.output
-                text = bytes(latest[-max_output_bytes:]).decode("utf-8", errors="ignore")
-                offset = size - len(text.encode("utf-8"))
-            else:
-                if head_end <= offset < tail_start:
-                    offset = tail_start
-                segment, start = (job.output, 0) if offset < head_end else (job.tail, tail_start)
-                local = offset - start
-                if local < len(segment) and segment[local] & 0xC0 == 0x80:
-                    return self._error("offset splits a UTF-8 character; use next_offset.", "INVALID_OFFSET",
-                                       job_id=job.job_id, next_offset=start + utf8_start(segment, local))
-                tail_preview = needs_tail_preview(
-                    job, output_mode, offset, max_output_bytes,
-                    incremental=incremental, complete=complete, ok=ok)
-                budget = page_budget(output_mode, max_output_bytes,
-                                     tail_preview=tail_preview, incremental=incremental, ok=ok)
-                text = bytes(segment[local:local + budget]).decode("utf-8", errors="ignore")
-            end = offset + len(text.encode("utf-8"))
+            try:
+                page = output_page(job, offset, max_output_bytes, output_mode,
+                                   incremental=incremental, complete=complete, ok=ok)
+            except InvalidOffset as exc:
+                return self._error(str(exc), "INVALID_OFFSET", job_id=job.job_id, next_offset=exc.next_offset)
             elapsed = (job.ended if job.ended is not None else time.monotonic()) - job.started
             result = {"ok": ok,
                       "job_id": job.job_id, "status": status, "complete": complete, "purpose": job.purpose,
-                      "output": self._safe(text), "exit_code": code,
+                      "exit_code": code, "cwd": self._safe(str(job.cwd)),
                       "elapsed": round(elapsed, 3), "timeout": job.timeout,
                       "remaining": round(max(0, job.timeout - elapsed), 3) if not complete else 0,
-                      "cwd": self._safe(str(job.cwd)), "offset": offset, "next_offset": end,
-                      "has_more": end < size,
-                      "truncated": (output_mode == "tail" and offset > 0) or end < size or job.dropped_bytes > 0,
-                      "captured_bytes": head_end + len(job.tail), "total_bytes": size,
-                      "head_end_offset": head_end, "tail_start_offset": tail_start,
-                      "dropped_bytes": job.dropped_bytes,
-                      "output_limit_reached": job.dropped_bytes > 0}
-            if job.dropped_bytes:
-                result["omitted_range"] = {"start": head_end, "end": tail_start}
-            if output_mode != "page":
-                result["output_mode"] = output_mode
-            if output_mode == "page" and offset != requested_offset:
-                result["skipped_range"] = {"start": requested_offset, "end": offset}
-            if tail_preview:
-                latest = job.tail if job.dropped_bytes else job.output
-                preview = bytes(latest[-(max_output_bytes - (end - offset)):]).decode("utf-8", errors="ignore")
-                result.update(output_tail=preview, output_tail_offset=size - len(preview.encode("utf-8")),
-                              output_tail_end_offset=size)
-            if job.capture_error:
-                result.update(self._error(job.capture_error, "OUTPUT_CAPTURE_FAILED"))
-            elif status in {"timed_out", "cancelled"}:
-                error_code = "COMMAND_TIMEOUT" if status == "timed_out" else "COMMAND_CANCELLED"
-                message = (f"Command exceeded its total runtime limit of {job.timeout:g} seconds; "
-                           "the process tree was terminated." if status == "timed_out"
-                           else "Command cancelled.")
-                result.update(self._error(message, error_code))
-            elif complete and code != 0:
-                result.update(self._error(f"Command exited with code {code}.", "COMMAND_FAILED"))
-                if hint := failure_hint(self.shell, code, text + result.get('output_tail', '')):
-                    result['shell_hint'] = hint
+                      **page, **retention_info(job)}
+            result["output"] = self._safe(page["output"])
+            self._diagnose(job, result, page["output"])
             return result
+
+    def _diagnose(self, job, result, text):
+        status, code, complete = result["status"], result["exit_code"], result["complete"]
+        if job.capture_error:
+            result.update(self._error(job.capture_error, "OUTPUT_CAPTURE_FAILED"))
+        elif status in {"timed_out", "cancelled"}:
+            error_code = "COMMAND_TIMEOUT" if status == "timed_out" else "COMMAND_CANCELLED"
+            message = (f"Command exceeded its total runtime limit of {job.timeout:g} seconds; "
+                       "the process tree was terminated." if status == "timed_out"
+                       else "Command cancelled.")
+            result.update(self._error(message, error_code))
+        elif complete and code != 0:
+            result.update(self._error(f"Command exited with code {code}.", "COMMAND_FAILED"))
+            if hint := failure_hint(self.shell, code, text + result.get('output_tail', '')):
+                result['shell_hint'] = hint
 
     def find_output(self, job_id, find, offset=0, max_output_bytes=None):
         """Read a matching page without moving the incremental poll cursor."""

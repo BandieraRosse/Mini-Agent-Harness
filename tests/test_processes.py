@@ -486,6 +486,17 @@ class ProcessManagerTests(unittest.TestCase):
         self.assertNotIn(self.secret, str(self.approvals))
         self.assertIn("[REDACTED]", str(self.approvals))
 
+    def test_cancellation_during_approval_keeps_job_slots_and_skips_start(self):
+        event = threading.Event()
+        self.manager.cancel_event = event
+        with mock.patch.object(self.manager, '_authorize', side_effect=lambda *_: event.set()), \
+                mock.patch.object(self.manager, '_ensure_job_slot') as reserve, \
+                mock.patch.object(self.manager, '_start') as start:
+            with self.assertRaises(KeyboardInterrupt):
+                self.manager.run('echo cancelled')
+        reserve.assert_not_called()
+        start.assert_not_called()
+
     def test_keyboard_interrupt_cleans_process_before_reraise(self):
         real_job = processes._Job
 
