@@ -10,25 +10,44 @@ TOKENS_PER_SECOND = 10
 MAX_TOKENS = MAX_SECONDS * TOKENS_PER_SECOND
 
 
+class TooLarge(ValueError):
+    def __init__(self, message, **details):
+        super().__init__(message)
+        self.details = {'max_bytes': MAX_BYTES, 'max_seconds': MAX_SECONDS, **details}
+
+
 def _info(frames, rate, channels, start=0):
-    if not 0 < frames <= rate * MAX_SECONDS:
-        raise ValueError('音频为空或超过 20 分钟，请选择更短的片段。')
+    if frames <= 0:
+        raise ValueError('音频片段为空。')
+    if frames > rate * MAX_SECONDS:
+        raise TooLarge('音频超过 20 分钟。', source_duration_seconds=frames / rate)
     return {'sample_rate': rate, 'channels': channels, 'start_seconds': start / rate,
             'duration_seconds': frames / rate, 'estimated_tokens': math.ceil(frames * TOKENS_PER_SECOND / rate)}
 
 
+def _frames(seconds, rate):
+    # A returned frame boundary (n / rate) can multiply back to just below n.
+    return math.floor(math.nextafter(seconds * rate, math.inf))
+
+
 def _read_pcm(reader, start, duration):
     channels, width, rate, total = reader.getparams()[:4]
-    offset = math.floor(start * rate)
+    offset = _frames(start, rate)
     if offset >= total:
         raise ValueError('音频起点超出文件时长。')
     count = total - offset
     if duration is not None:
-        count = min(count, math.floor(duration * rate))
+        count = min(count, _frames(duration, rate))
+    # The normalized PCM snapshot has a 44-byte header regardless of source chunks.
+    capacity = min((MAX_BYTES - 44) // (channels * width), MAX_SECONDS * rate)
+    source = dict(bit_depth=width * 8, source_duration_seconds=total / rate, max_clip_seconds=capacity / rate)
+    if count > capacity:
+        raise TooLarge('WAV 片段超过 4 MiB 或 20 分钟。', sample_rate=rate, channels=channels,
+                       start_seconds=offset / rate, **source)
     info = _info(count, rate, channels, offset)
+    end = offset + count
+    info.update(source, next_start_seconds=end / rate if end < total else None, end_of_file=end == total)
     size = count * channels * width
-    if size + 44 > MAX_BYTES:
-        raise ValueError('WAV 片段超过 4 MiB，请缩短 duration_seconds。')
     reader.setpos(offset)
     pcm = reader.readframes(count)
     if len(pcm) != size:
@@ -106,5 +125,5 @@ def clip(stream, start=0, duration=None):
         raise ValueError('仅 PCM WAV 支持按时间截取；MP3 请整段读取。')
     data = stream.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        raise ValueError('MP3 超过 4 MiB。')
+        raise TooLarge('MP3 超过 4 MiB。')
     return _mp3(data)

@@ -69,10 +69,11 @@ def continuation_prompt(agent, message):
 
 def _review_request(agent, messages, tail):
     config = agent.client.config
-    budget = agent.input_budget - images.reserve(agent.session)
 
     def fits(prefix):
-        return request_size([*prefix, *tail], [], config, chars=agent.context_chars is not None) <= budget
+        preview, media = images.preview(prefix, agent.session, config, agent.vision)
+        size = request_size([*preview, *tail], [], config, chars=agent.context_chars is not None)
+        return size + media[0] <= agent.input_budget
 
     if not fits(messages):
         messages = agent.request_messages(budget=agent.input_budget - agent._size(tail))

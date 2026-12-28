@@ -14,7 +14,7 @@ from miniagent.processes import ProcessManager
 from miniagent.security import Redactor
 from miniagent.sessions import Session
 from miniagent.tools import ToolRegistry
-from miniagent.tools.vision import MAX_DECODED_PIXELS, parse_dimensions, patch_tokens, prepare_view_image
+from miniagent.tools.vision import MAX_DECODED_PIXELS, MAX_VIEW_BYTES, parse_dimensions, patch_tokens, prepare_view_image
 from tests.storage_case import StorageCase
 from tests.test_core import call, completion
 
@@ -115,6 +115,7 @@ class ViewImageTests(StorageCase):
         fn_out = next(item for item in resp_body["input"] if item.get("type") == "function_call_output")
         self.assertIsInstance(fn_out["output"], list)
         self.assertEqual(fn_out["output"][0]["type"], "input_text")
+        self.assertEqual(json.loads(fn_out['output'][0]['text'])['media_status'], 'attached')
         self.assertEqual(fn_out["output"][1]["type"], "input_image")
         self.assertEqual(fn_out["output"][1]["detail"], "original")
 
@@ -146,6 +147,9 @@ class ViewImageTests(StorageCase):
         other_cfg = Config(provider="openai", model="gpt-5.4", base_url="https://example.invalid/v1")
         attached_other = images.attach_tool_images(self.session.active_messages(), self.session, other_cfg, "auto")
         self.assertFalse(any("tool_image_url" in m for m in attached_other))
+        omitted = [json.loads(m['content']) for m in attached_other if m['role'] == 'tool']
+        self.assertEqual([m['reason'] for m in omitted], ['destination_changed'] * 2)
+        self.assertEqual(images.budget(self.session, 'auto', other_cfg)[0], 0)
 
         # Compaction archives older tool_image entries out of active window so neither reserve nor attach includes them.
         self.session.data["context_start"] = len(self.session.messages)
@@ -162,8 +166,23 @@ class ViewImageTests(StorageCase):
         self.assertEqual(missing["error_code"], "NOT_FOUND")
         not_img = tools.execute("view_image", {"path": "note.txt"})
         self.assertEqual(not_img["error_code"], "UNSUPPORTED_FILE")
+        self.assertIn('PNG', not_img['next_action'])
         bad_detail = tools.execute("view_image", {"path": "note.txt", "detail": "ultra"})
         self.assertEqual(bad_detail["error_code"], "INVALID_ARGUMENT")
+
+    def test_image_limits_report_actionable_bounds(self):
+        tools = self._tools(Config(provider='openai', model='gpt-5.4'))
+        target = self.root / 'large.jpg'
+        target.write_bytes(make_minimal_jpeg(4000, 3000))
+        for oversized in ('pixels', 'bytes'):
+            if oversized == 'bytes':
+                with target.open('wb') as handle:
+                    handle.truncate(MAX_VIEW_BYTES + 1)
+            result = tools.execute('view_image', {'path': target.name})
+            self.assertEqual(result['error_code'], 'MEDIA_TOO_LARGE')
+            self.assertEqual(result['max_bytes'], MAX_VIEW_BYTES)
+            self.assertEqual(result['max_pixels'], MAX_DECODED_PIXELS)
+            self.assertIn('smaller image', result['next_action'])
 
     def test_presentation_renders_image_heading_and_details(self):
         record = ToolRecord(

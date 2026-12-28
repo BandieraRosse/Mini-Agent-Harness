@@ -2,7 +2,6 @@
 import base64
 import hashlib
 import io
-import json
 import os
 import re
 import tempfile
@@ -269,13 +268,7 @@ def active_id(session):
 
 
 def reserve_tool_images(session):
-    total = 0
-    active = session.active_messages() if hasattr(session, "active_messages") else session.messages
-    for item in active:
-        if item.get("role") == "tool" and isinstance(item.get("tool_image"), dict):
-            tokens = item["tool_image"].get("estimated_tokens", TOKENS_PER_IMAGE)
-            total += tokens if isinstance(tokens, int) and tokens > 0 else TOKENS_PER_IMAGE
-    return total
+    return sum(tokens for kind, _, tokens, _ in window(session).selected.values() if kind == 'image')
 
 
 def active_ids(session):
@@ -309,49 +302,27 @@ def active_video(session):
     return any(session.messages[i - 1]['images'].get('video') for i in active_ids(session))
 
 
-def _audio_window(session, active):
-    remaining = _remaining_audio(session)
-    if remaining < 0:
-        raise ValueError('本轮音频超过 20 分钟，请缩短后重新提交。')
-    if active_video(session):  # A video routes the entire request to Chat.
-        return {}
-    clips = {}
-    for item in reversed(active):
-        if item.get('role') != 'tool' or not (ref := item.get('tool_audio')):
-            continue
-        validate_tool_audio(ref)
-        remaining -= ref['estimated_tokens']
-        if remaining < 0 or len(clips) >= MAX_IMAGES:
-            break
-        clips[item['tool_call_id']] = ref
-    return clips
+def window(session, mode='auto', config=None, messages=None, *, images_only=False):
+    from .media_window import plan
+    return plan(session, mode, config, messages, images_only=images_only)
 
 
-def budget(session, mode='auto'):
-    """Reserve media independently and identify it without reading any attachment bytes."""
-    count = active_count(session)
-    active = session.active_messages() if hasattr(session, 'active_messages') else session.messages
-    pictures = [(m['tool_call_id'], m['tool_image']) for m in active if m.get('tool_image')]
-    audio_refs = _audio_window(session, active)
-    users = [(i, session.messages[i - 1]['images']) for i in active_ids(session)]
-    if not (users or pictures or audio_refs):
-        return 0, None, 0
-    total = sum(ref['estimated_tokens'] for ref in audio_refs.values())
-    for _, ref in pictures:
-        tokens = ref.get('estimated_tokens')
-        total += tokens if type(tokens) is int and tokens > 0 else TOKENS_PER_IMAGE
-    for _, refs in users:
-        total += sum(refs['estimates']) if 'estimates' in refs else len(refs['hashes']) * TOKENS_PER_IMAGE
-    stamp = hashlib.sha256(json.dumps([mode, users, pictures, audio_refs], sort_keys=True).encode()).hexdigest()
-    return total, stamp, count + len(pictures) + len(audio_refs)
+def budget(session, mode='auto', config=None):
+    """Reserve active media without reading any attachment bytes."""
+    return window(session, mode, config).budget()
 
 
-def reserve(session):
-    return budget(session)[0]
+def reserve(session, mode='auto', config=None):
+    return budget(session, mode, config)[0]
+
+
+def preview(messages, session, config, mode):
+    selection = window(session, mode, config, messages)
+    return selection.project(messages), selection.budget()
 
 
 def matches_budget(messages, request, media):
-    if not media[0]:
+    if media[1] is None:
         return request is messages
     count = sum(len(m.get('input_images', ())) + int('tool_image_url' in m or 'tool_audio_url' in m)
                 for m in request)
@@ -362,59 +333,13 @@ def _url(data, kind):
     return f'data:{kind};base64,' + base64.b64encode(data).decode('ascii')
 
 
-def _audio_observation(item, ref, session, config):
-    if not ref:
-        return {**item, 'content': item['content'] + '\nAudio omitted (capability or context limit).'}
-    data = load_digest(session, ref['hash'], config, ref['destination'])
-    if mime(data) != ref['mime'] or _estimate(data) != ref['estimated_tokens']:
-        raise ValueError('工具音频元数据不匹配。')
-    return {**item, 'tool_audio_url': _url(data, ref['mime'])}
-
-
 def attach_tools(messages, session, config, mode):
-    messages = attach_tool_images(messages, session, config, mode)
-    active = session.active_messages() if hasattr(session, 'active_messages') else session.messages
-    ids = {m['tool_call_id'] for m in active if m.get('role') == 'tool' and m.get('tool_audio')}
-    if not ids:
-        return messages
-    clips = _audio_window(session, active) if audio_route(config, mode) == 'Responses' else {}
-    result = list(messages)
-    for pos, item in enumerate(messages):
-        if item.get('role') == 'tool' and (key := item.get('tool_call_id')) in ids:
-            ref = clips.get(key)
-            if ref and ref['destination'] not in _destinations(config):
-                ref = None
-            result[pos] = _audio_observation(item, ref, session, config)
-    return result
+    return window(session, mode, config, messages).attach(messages, session, config)
 
 
 def attach_tool_images(messages, session, config, mode, *, max_bytes=20 * 1024 * 1024):
-    active = session.active_messages() if hasattr(session, "active_messages") else session.messages
-    refs = {
-        item["tool_call_id"]: item["tool_image"]
-        for item in active
-        if item.get("role") == "tool" and isinstance(item.get("tool_image"), dict) and item.get("tool_call_id")
-    }
-    if not refs or not supported(config, mode):
-        return messages
-    result = None
-    for position, item in enumerate(messages):
-        if item.get("role") != "tool" or item.get("tool_call_id") not in refs:
-            continue
-        ref = refs[item["tool_call_id"]]
-        try:
-            validate_tool_image(ref)
-            data = load_digest(session, ref["hash"], config, ref["destination"], max_bytes=max_bytes)
-            media_type = mime(data, max_bytes=max_bytes)
-        except ValueError:
-            continue
-        if not media_type.startswith('image/'):
-            continue
-        url = _url(data, media_type)
-        if result is None:
-            result = list(messages)
-        result[position] = {**item, "tool_image_url": url, "tool_image_detail": ref.get("detail", "high")}
-    return messages if result is None else result
+    selection = window(session, mode, config, messages, images_only=True)
+    return selection.attach(messages, session, config, max_bytes=max_bytes)
 
 
 def attach(messages, session, config, mode):

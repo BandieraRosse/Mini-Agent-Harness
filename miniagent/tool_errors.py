@@ -14,6 +14,7 @@ NEXT_ACTIONS = {
     "NOT_FOUND": "Inspect the workspace and correct the path.",
     "FILE_EXISTS": "Read the existing file before deciding how to edit it.",
     "UNSUPPORTED_FILE": "Select a supported UTF-8 text file.",
+    "MEDIA_TOO_LARGE": "Choose a smaller file within the reported media limits.",
     "EDIT_CONFLICT": "Read the affected file again before preparing a new edit.",
     "APPROVAL_DENIED": "Respect the denial; do not retry through another tool.",
     "APPROVAL_FAILED": "Resolve the approval failure before requesting the action again.",

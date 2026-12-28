@@ -69,7 +69,7 @@ class Agent:
         return len(json.dumps(value, ensure_ascii=False)) if self.context_chars is not None else estimate_tokens(value)
 
     def context_usage(self):
-        key = context_usage_key(self, images.budget(self.session, self.vision))
+        key = context_usage_key(self, images.budget(self.session, self.vision, self.client.config))
         if self._usage_cache is None or self._usage_cache[0] != key:
             self._usage_cache = (key, (self._request_size(self.request_messages(fit=False), tokens=True), self.context_tokens))
         return self._usage_cache[1]
@@ -84,8 +84,8 @@ class Agent:
 
     def _request_size(self, messages, *, tokens=False, metrics=None):
         schemas = self.tools.schemas
+        messages, media = images.preview(messages, self.session, self.client.config, self.vision)
         size = request_size(messages, schemas, self.client.config, chars=not tokens and self.context_chars is not None)
-        media = images.budget(self.session, self.vision)
         if self.context_chars is not None:
             return size + media[0]
         estimate, calibrated = self.calibration.projection(size, messages, self.client.config, schemas, media=media)
@@ -474,7 +474,7 @@ class Agent:
         if before_request(self.ui) and self._append_pending_inputs():
             followup = True
         self._sync_vision()
-        if images.reserve(self.session) >= self.input_budget:
+        if images.reserve(self.session, self.vision, self.client.config) >= self.input_budget:
             raise ValueError("请减少附件数量或增加上下文窗口。")
         # Preserve compact() overrides used by experiment harnesses. A projection
         # is reusable only for this call, and only when no compaction occurred.
@@ -494,18 +494,20 @@ class Agent:
                 followup = True
         return followup, prefix if prefix and not compacted else self.request_messages()
 
-    def _work_request(self, messages):
+    def _work_request(self, messages, window=None):
         self.inbox.inject(messages, lambda batch: self._request_size(batch) <= self.input_budget)
         inject_sudo_notice(messages, self.tools, lambda batch: self._request_size(batch) <= self.input_budget)
         if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
-        return images.attach_tools(request, self.session, self.client.config, self.vision)
+        window = window or images.window(self.session, self.vision, self.client.config, messages)
+        return window.attach(request, self.session, self.client.config)
 
     def _send_work(self, messages, schemas, callbacks):
         count = len(messages)
-        request = self._work_request(messages)
-        media = images.budget(self.session, self.vision)
+        window = images.window(self.session, self.vision, self.client.config, messages)
+        request = self._work_request(messages, window)
+        media = window.budget()
         metrics = self._work_estimate if len(messages) == count else None
         if not metrics or self.context_chars is not None:
             metrics = {}
@@ -513,7 +515,7 @@ class Agent:
         matched = images.matches_budget(messages, request, media)
         metrics.update(prepare_ms=performance.ms(self._prepare_started), media_tokens=media[0], media_match=int(matched))
         response = performance.complete(self.session, self.client, 'work', request, schemas, metrics=metrics, **callbacks)
-        return response, matched, media[1]
+        return response, matched, media[1], window.project(messages)
 
     def _request_reply(self, pending_jobs, number, messages):
         goal = goals.active(self.session)
@@ -522,7 +524,7 @@ class Agent:
         if self.phase_diagnostics:
             callbacks["phase_diagnostics"] = True
         schemas = self.tools.schemas
-        response, matched, media_key = self._send_work(messages, schemas, callbacks)
+        response, matched, media_key, measured = self._send_work(messages, schemas, callbacks)
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
         message, calls, final, ids = validate_reply(response["choices"][0], self.session.messages)
@@ -532,7 +534,7 @@ class Agent:
         self.session.data["status"] = "running"
         reply = next(model_history([message]))
         if matched:
-            self.calibration.observe(messages, schemas, self.client.config, response.get("usage"), reply, media_key=media_key)
+            self.calibration.observe(measured, schemas, self.client.config, response.get("usage"), reply, media_key=media_key)
             self.session.data["context_measurement"] = self.calibration.measurement
         decision = None
         if final and (blockers or goal):

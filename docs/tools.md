@@ -73,9 +73,15 @@
 | `find_files(pattern="*", path=".", offset=0, limit=100)` | 对工作区内（或外部搜索根目录内）相对路径做 glob 匹配，无斜杠的模式匹配文件名。`**` 可匹配零级或多级目录，`*?[]` 不跨目录；返回 `files`（工作区外返回实际路径），用 `next_offset` 翻页。 |
 | `search_text(query 或 queries, regex=false, path=".", case_sensitive=true, offset=0, limit=20, include_glob="*", exclude_glob="", context_lines=0, files_only=false)` | 支持单文件或目录（含工作区外绝对路径、`~/` 与 `..`）。用 `query` 搜索单个词，或用 `queries` 一次搜索 1–16 个词，命中任意词即算匹配。同一行只计一次；截断时可能附带本页 `top_files` 命中分布。 |
 | `read_file(path, offset=1, limit=48, column=0, max_tokens=1200)` | 返回带行号的 `content`（支持绝对路径、`~/` 与 `..`）。`offset` 从第 1 行起，`column` 从第 0 个字符起；按行数与估算 token 预算双上限分页，长 Markdown 截断时有余量才附带 `remaining_headings`。 |
-| `listen_audio(path, start_seconds=0, duration_seconds=...)` | 支持音频的 Responses 路由提供，只读可并行。PCM WAV 支持从指定秒数开始，默认到结尾；指定长度为 0.1–1200 秒。MP3 仅整段。返回片段最多 4 MiB、20 分钟，只归档片段，遵循文件路径保护。模型收到音频，不是听写文本；工具详情显示采样率、声道和估算用量。 |
+| `listen_audio(path, start_seconds=0, duration_seconds=...)` | 支持音频的 Responses 路由提供，只读可并行。PCM WAV 支持从指定秒数开始，默认到结尾；指定长度为 0.1–1200 秒。MP3 仅整段。返回片段最多 4 MiB、20 分钟，只归档片段，遵循文件路径保护。附带的是音频而非听写文本；工具详情显示采样率、声道和估算用量。 |
 | `view_image(path, detail="high")` | 只读可并行看图工具，读取本地 PNG/JPEG/WebP 图像（支持绝对路径、`~/` 与 `..`）供模型查看。仅在当前模型支持视觉且未设置 `--vision off` 时暴露。`detail` 支持 `high`（默认，最长边 2048 px / 2500 patches）或 `original`（最长边 6000 px / 10000 patches）。单文件上限 20 MiB、解码像素上限 10.24M。 |
 | `read_tool_result(tool_call_id, offset=0, limit=8000)` | 读取当前会话归档中的完整工具结果，不重新执行（有会话且白名单允许时固定暴露 schema，避免中途截断破坏前缀缓存）。偏移按序列化结果的字符计数；`limit` 为 1–24,000；返回 `content`、`next_offset`、`truncated`、`total_chars`。 |
+
+### 媒体读取与本次附带
+
+`ok: true` 表示工具成功读取并保存了快照。每次组装模型请求时另加 `media_status`：`attached` 仅表示这次请求携带了媒体，不代表模型已理解；`omitted` 表示只有文字结果，查看 `reason` 和 `next_action`。重复观察可按 `attached_to` 找到本次实际携带媒体的工具调用 ID。状态不写入历史，`read_tool_result` 只回读文字。选取规则见[图片与请求预算](architecture.md#图片与请求预算)。
+
+PCM WAV 返回 `bit_depth`、`source_duration_seconds` 和单段上限 `max_clip_seconds`。以实际 `start_seconds`、`duration_seconds` 为准；`end_of_file` 为假时用 `next_start_seconds` 继续，读完后它为 `null`。超过单段限制返回 `MEDIA_TOO_LARGE`，可按提示设置 `duration_seconds`。MP3 只读整段。图片超限会给出字节和像素上限。需要剪辑、转码或缩图时用项目脚本或经审批的命令，媒体工具不会执行外部程序。
 
 ### read_file 预算、分页与长行偏移
 

@@ -124,16 +124,16 @@ def compact_payload(agent, report, prefix, directive, *, text=False):
     """Fit the automatic request locally before giving up on model compression."""
     b = agent.compaction_budgets
     tools = agent.tools.schemas if text else [compact_tool(b)]
-    media = images.budget(agent.session, agent.vision) if text else (0, None, 0)
     limit = agent.context_tokens - b.output - b.margin
     config = agent.client.config
 
     def measure(messages):
-        request = [*messages, {"role": "user", "content": directive}]
-        estimate = request_size(request, tools, config)
-        guard = agent.calibration.adjust(estimate, messages, config, agent.tools.schemas, compact=not text, media=media)
+        preview, media = images.preview(messages, agent.session, config, agent.vision) if text else (messages, (0, None, 0))
+        tail = {"role": "user", "content": directive}
+        estimate = request_size([*preview, tail], tools, config)
+        guard = agent.calibration.adjust(estimate, preview, config, agent.tools.schemas, compact=not text, media=media)
         report.diagnostics.update(request_estimate=estimate + media[0], guard_estimate=guard)
-        return request, guard
+        return [*messages, tail], guard
 
     request, guard = measure(prefix)
     if guard > limit and not report.manual:

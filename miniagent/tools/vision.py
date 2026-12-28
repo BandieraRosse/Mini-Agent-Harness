@@ -6,7 +6,7 @@ import math
 import struct
 
 from .. import images
-from ..tool_errors import ToolError
+from ..tool_errors import ToolError, tool_failure
 
 # Codex-aligned image limits:
 # - Raw file guard: 20 MiB (common API upload ceiling).
@@ -150,7 +150,7 @@ def prepare_view_image(data: bytes, detail: str) -> tuple[bytes, str, dict]:
         raise ToolError("view_image only supports PNG, JPEG, or WebP image files.", "UNSUPPORTED_FILE")
     dims = parse_dimensions(data, media_type)
     if dims is not None and dims[0] * dims[1] > MAX_DECODED_PIXELS:
-        raise ToolError("Image exceeds the 10.24M pixel limit.", "UNSUPPORTED_FILE")
+        raise ToolError("Image exceeds the 10.24M pixel limit.", "MEDIA_TOO_LARGE")
     source_w, source_h = dims or (None, None)
     width, height = source_w, source_h
     resized = False
@@ -169,6 +169,13 @@ def prepare_view_image(data: bytes, detail: str) -> tuple[bytes, str, dict]:
         meta["source_width"] = source_w
         meta["source_height"] = source_h
     return final_data, final_mime, meta
+
+
+def _image_failure(message, code):
+    if code == 'MEDIA_TOO_LARGE':
+        return tool_failure(code, message, max_bytes=MAX_VIEW_BYTES, max_pixels=MAX_DECODED_PIXELS,
+                            next_action='Choose a smaller image (at most 20 MiB and 10.24M pixels).')
+    return tool_failure(code, message, next_action='Select a regular PNG, JPEG or WebP image.')
 
 
 class VisionTools:
@@ -194,12 +201,15 @@ class VisionTools:
         if not target.exists():
             raise ToolError("Image file does not exist.", "NOT_FOUND")
         if not target.is_file() or target.is_symlink():
-            raise ToolError("Image path must be a regular file.", "UNSUPPORTED_FILE")
+            return _image_failure("Image path must be a regular file.", "UNSUPPORTED_FILE")
         with target.open("rb") as stream:
             raw = stream.read(MAX_VIEW_BYTES + 1)
         if len(raw) > MAX_VIEW_BYTES:
-            raise ToolError("Image exceeds the 20 MiB size limit.", "UNSUPPORTED_FILE")
-        final_data, final_mime, meta = prepare_view_image(raw, detail)
+            return _image_failure("Image exceeds the 20 MiB size limit.", "MEDIA_TOO_LARGE")
+        try:
+            final_data, final_mime, meta = prepare_view_image(raw, detail)
+        except ToolError as error:
+            return _image_failure(str(error), error.code)
         ref = images.snapshot_one(self.session, self.vision_config, final_data, max_bytes=MAX_VIEW_BYTES)
         rel = self._relative(target)
         tool_image = {
