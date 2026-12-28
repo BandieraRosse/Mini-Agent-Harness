@@ -16,10 +16,11 @@ from miniagent.security import Redactor
 from miniagent.terminal_link import TerminalLink
 from miniagent.terminal_signals import TerminalSignals
 from miniagent.tools.messaging import SessionChannel
-from miniagent.ui import Terminal
+from miniagent.ui import STYLES, Terminal
 from tests.terminal_case import LiveTerminalCase
 
 
+FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 DISPLAY_ENV = dict(MINIAGENT_ANIMATION='1', MINIAGENT_TERMINAL_TITLE='1', TERM='xterm', STY='')
 
 
@@ -51,7 +52,7 @@ class SignalTests(unittest.TestCase):
     def test_session_title_unread_and_peer_activity_are_independent(self):
         self.rename(None)
         self.tick()
-        self.assertEqual(self.title(), 'M▁ MiniAgent')
+        self.assertEqual(self.title(), 'M MiniAgent')
         self.rename('手动改名')
         self.ui.inbox = SessionChannel(None, self.ui, None)
         self.ui.inbox.activity = SimpleNamespace(active_count=2)
@@ -62,32 +63,45 @@ class SignalTests(unittest.TestCase):
         self.assertNotIn('协作', text)
         self.assertIn('✉ 1', text)
         self.tick()
-        self.assertEqual(self.title(), 'M▁ 手动改名')
+        self.assertEqual(self.title(), 'M 手动改名')
         self.tick(25)
         self.assertEqual(self.output.set_title.call_count, 2)
         self.signals.clear()
         self.signals.clear()
         self.output.clear_title.assert_called_once_with()
 
-    def test_wave_width_phase_and_shared_clock(self):
+    def test_spinner_width_phase_and_shared_clock(self):
         self.ui._busy = True
         self.ui.thinking = True
-        for index, bar in enumerate('▁▂▃▅▆▇▆▅▃▂'):
+        for index, frame in enumerate(FRAMES):
             line = self.tick(index / 10)
-            self.assertEqual(line.wave, bar)
-            self.assertEqual(get_cwidth(bar), 1)
-            self.assertEqual(''.join(text for _, text in line.fragments()), f' {bar} 正在思考')
-            self.assertEqual(self.title(), f'M{bar} 登录')
+            self.assertEqual(get_cwidth(frame), 1)
+            self.assertEqual(line.fragments(), [('class:spinner', f' {frame} '), ('class:compact', '正在思考')])
+            self.assertEqual(self.title(), f'M{frame} 登录')
         self.assertEqual(self.tick(1), self.tick(0))
         self.ui.current_tool = SimpleNamespace(name='poll_command')
-        self.assertEqual(self.tick(0).style, 'class:wave.tool')
-        self.assertEqual(self.tick(0).wave, self.tick(.2).wave)
-        for index, bar in enumerate('▁▂▃▅▃▂'):
-            self.assertEqual(self.tick(index * 3 / 10).wave, bar)
-            self.assertEqual(self.title(), f'M{bar} 登录')
+        self.assertEqual(self.tick(0).marker, self.tick(.2).marker)
+        for index, frame in enumerate(FRAMES):
+            self.assertEqual(self.tick(index * 3 / 10).marker, frame)
+            self.assertEqual(self.title(), f'M{frame} 登录')
         self.assertEqual(self.ui.events, [])
 
-    def test_approval_confirmation_reconnect_and_stopping_override_wave(self):
+    def test_spinner_colors_distinguish_model_tool_wait_and_reconnect(self):
+        self.ui._busy = True
+        styles = [self.tick().style]
+        self.ui.current_tool = SimpleNamespace(name='run_command')
+        styles.append(self.tick().style)
+        self.ui.current_tool = SimpleNamespace(name='poll_command')
+        styles.append(self.tick().style)
+        self.ui.current_tool = None
+        self.ui.activity.reset('正在等待后台任务')
+        self.assertEqual(self.tick().style, styles[-1])
+        self.ui.activity.reconnect(1, 3)
+        styles.append(self.tick().style)
+        self.assertEqual(styles, ['class:spinner', 'class:spinner.tool', 'class:spinner.wait', 'class:reconnect'])
+        self.assertEqual(len({STYLES[s.removeprefix('class:')].split()[0] for s in styles}), 4)
+
+    def test_approval_confirmation_reconnect_and_stopping_override_spinner(self):
         self.ui._busy = True
         self.ui.activity.reconnect(2, 3)
         self.assertEqual(self.tick().style, 'class:reconnect')
@@ -97,11 +111,11 @@ class SignalTests(unittest.TestCase):
         self.assertEqual(self.title(), 'M! 登录')
         self.ui._approval = None
         self.ui._pending_queue.waiting = True
-        self.assertEqual(self.tick().wave, '?')
+        self.assertEqual(self.tick().marker, '?')
         self.assertEqual(self.title(), 'M? 登录')
         self.ui._stopping = True
         self.assertFalse(self.tick().text)
-        self.assertEqual(self.title(), 'M▁ 登录')
+        self.assertEqual(self.title(), 'M 登录')
         self.ui._busy = self.ui._stopping = False
         self.ui._request = {'kind': 'ask', 'label': 'private-value'}
         self.tick()
@@ -114,10 +128,10 @@ class SignalTests(unittest.TestCase):
         self.tick(11)
         self.assertEqual(self.title(), 'M✓ 登录')
         self.tick(12)
-        self.assertEqual(self.title(), 'M▁ 登录')
+        self.assertEqual(self.title(), 'M 登录')
         self.ui.run_action(lambda: False, allow_input=True)
         self.tick(11)
-        self.assertEqual(self.title(), 'M▁ 登录')
+        self.assertEqual(self.title(), 'M 登录')
         with self.assertRaises(ValueError):
             self.ui.run_action(Mock(side_effect=ValueError), allow_input=True)
         self.tick(40)
@@ -125,11 +139,11 @@ class SignalTests(unittest.TestCase):
         self.ui.restore([])
         self.rename('另一个会话')
         self.tick(41)
-        self.assertEqual(self.title(), 'M▁ 另一个会话')
+        self.assertEqual(self.title(), 'M 另一个会话')
         with self.assertRaises(KeyboardInterrupt):
             self.ui.run_action(Mock(side_effect=KeyboardInterrupt), allow_input=True)
         self.tick(11)
-        self.assertEqual(self.title(), 'M▁ 另一个会话')
+        self.assertEqual(self.title(), 'M 另一个会话')
 
     def test_real_vt_output_sanitizes_and_clears_once(self):
         stream = io.StringIO()
@@ -139,15 +153,17 @@ class SignalTests(unittest.TestCase):
         self.tick()
         self.tick()
         self.signals.clear()
-        self.assertEqual(stream.getvalue(), '\x1b]2;M▁ 登录 [REDACTED] 修复\x07\x1b]2;\x07')
+        self.assertEqual(stream.getvalue(), '\x1b]2;M 登录 [REDACTED] 修复\x07\x1b]2;\x07')
 
     def test_screen_titles_are_ascii_even_when_the_activity_is_unicode(self):
         with patch.dict(os.environ, STY='screen'):
             self.signals = TerminalSignals(self.ui, self.output)
         self.ui._busy = True
         self.rename('测\u0107试')
-        self.assertFalse(self.tick().wave.isascii())
-        self.assertTrue(self.title().isascii())
+        for index, frame in enumerate(FRAMES):
+            self.assertEqual(self.tick(index / 10).marker, frame)
+            self.assertTrue(self.title().isascii())
+            self.assertIn(self.title()[1], '|/-\\')
 
     def test_no_title_on_noninteractive_output_or_opt_out(self):
         self.ui.policy = None
@@ -158,7 +174,7 @@ class SignalTests(unittest.TestCase):
         self.ui._busy = True
         with patch.dict(os.environ, MINIAGENT_TERMINAL_TITLE='0'):
             self.signals = TerminalSignals(self.ui, self.output)
-            self.assertNotEqual(self.tick().wave, self.tick(.1).wave)
+            self.assertNotEqual(self.tick().marker, self.tick(.1).marker)
             self.signals.clear()
         self.output.set_title.assert_not_called()
         self.output.clear_title.assert_not_called()
@@ -167,15 +183,15 @@ class SignalTests(unittest.TestCase):
         self.ui._busy = True
         with patch.dict(os.environ, MINIAGENT_ANIMATION='0'):
             self.signals = TerminalSignals(self.ui, self.output)
-            self.assertEqual(self.tick().wave, self.tick(.2).wave)
-            self.output.set_title.assert_called_once_with('M▅ 登录')
+            self.assertEqual(self.tick().marker, self.tick(.2).marker)
+            self.output.set_title.assert_called_once_with('M◌ 登录')
         self.output.encoding.return_value = 'ascii'
         self.output.set_title.side_effect = OSError
         with patch('miniagent.terminal_signals.ssh_terminal', return_value=True):
             self.signals = TerminalSignals(self.ui, self.output)
-        self.assertTrue(self.tick().wave.isascii())
-        self.assertEqual(self.tick().wave, self.tick(.1).wave)
-        self.assertNotEqual(self.tick().wave, self.tick(.2).wave)
+        self.assertEqual(self.tick().marker, '|')
+        self.assertEqual(self.tick(.1).marker, '|')
+        self.assertEqual(self.tick(.2).marker, '/')
         self.assertEqual(self.output.set_title.call_count, 2)
 
 
@@ -199,9 +215,9 @@ class LiveSignalsTests(LiveTerminalCase):
         self.assertTrue(ui.run_action(lambda: drawn.wait(2), allow_input=True))
         ui.close()
         stream = ''.join(call.args[1] for call in channel.send.call_args_list)
-        self.assertRegex(stream, r'\x1b\]2;M[▁▂▃▅▆▇] 终端测试\x07')
-        self.assertRegex(stream, r' [▁▂▃▅▆▇] ')
-        self.assertNotRegex(stream, r'[▁-█]{2}')
+        self.assertRegex(stream, rf'\x1b\]2;M[{FRAMES}] 终端测试\x07')
+        self.assertRegex(stream, rf' [{FRAMES}] ')
+        self.assertNotRegex(stream, r'[▁-█]')
         self.assertIn('正在思考', stream)
         self.assertEqual(stream.count('\x1b]2;\x07'), 1)
 
@@ -218,7 +234,7 @@ class LiveSignalsTests(LiveTerminalCase):
             def observe(title):
                 if title == 'M✓ 动态':
                     completed.set()
-                elif title.endswith(' 动态') and title[1] in '▁▂▃▅▆▇':
+                elif title.endswith(' 动态') and title[1] in FRAMES:
                     frames.add(title)
                     if len(frames) >= 2:
                         animated.set()

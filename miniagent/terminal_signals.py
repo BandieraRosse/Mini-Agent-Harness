@@ -9,31 +9,30 @@ from .activity import activity_label
 from .lifecycle import ssh_terminal
 
 
-# VS Code tabs use proportional fonts: ▄ and █ can be wider than the other bars.
-_WAVE = '▁▂▃▅▆▇▆▅▃▂'
-_LOW = '▁▂▃▅▃▂'
-_ASCII = str.maketrans('▁▂▃▅▆▇✓×', '._-+*#vx')
+_SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+_STATIC = '◌'
+_ASCII = str.maketrans(_SPINNER + _STATIC + '✓×', '|/-\\|/-\\|/*vx')
 
 
-def _ascii_only(output):
+def _ascii_only(output, glyphs):
     if os.getenv('MINIAGENT_ANIMATION') == 'ascii':
         return True
     try:
-        _WAVE.encode(output.encoding() or 'utf-8')
+        glyphs.encode(output.encoding() or 'utf-8')
     except (LookupError, UnicodeError):
         return True
-    return any(get_cwidth(c) != 1 for c in _WAVE)
+    return any(get_cwidth(c) != 1 for c in glyphs)
 
 
 class ActivityLine(NamedTuple):
     text: str
-    wave: str = ''
-    style: str = 'class:wave'
+    marker: str = ''
+    style: str = 'class:spinner'
     badge: str = ''
 
     def fragments(self):
         style = 'class:reconnect' if self.style == 'class:reconnect' else 'class:compact'
-        return [(self.style, f' {self.wave} '), (style, self.text)]
+        return [(self.style, f' {self.marker} '), (style, self.text)]
 
 
 def _idle_marker(ui, now):
@@ -65,17 +64,16 @@ class TerminalSignals:
         self.output = output if ui.policy and os.getenv('MINIAGENT_TERMINAL_TITLE') != '0' else None
         self.last_title = None
         self.animate = os.getenv('MINIAGENT_ANIMATION') != '0'
-        self.ascii = _ascii_only(output)
+        self.ascii = _ascii_only(output, _SPINNER if self.animate else _STATIC)
         self.screen = bool(os.getenv('STY')) or (os.getenv('TERM', '').startswith('screen') and not os.getenv('TMUX'))
         self.ssh = ssh_terminal()
         self.now = monotonic()
 
-    def _wave(self, slow):
-        pattern = _LOW if slow else _WAVE
+    def _spinner(self, slow=False):
         step = 3 if slow else (2 if self.ssh else 1)
-        index = int(self.now * 10) // step % len(pattern)
-        wave = pattern[index] if self.animate else '▅'
-        return wave.translate(_ASCII) if self.ascii else wave
+        index = int(self.now * 10) // step % len(_SPINNER)
+        frame = _SPINNER[index] if self.animate else _STATIC
+        return frame.translate(_ASCII) if self.ascii else frame
 
     def activity(self, ui):
         if ui._approval is not None:
@@ -86,19 +84,19 @@ class TerminalSignals:
             return ActivityLine('')
         label = activity_label(ui)
         if ui._pending_queue.waiting:
-            return ActivityLine(label, '?')
+            return ActivityLine(label, '?', 'class:pending.title')
         if ui.activity.reconnecting:
-            return ActivityLine(label, self._wave(True) if self.animate else '!', 'class:reconnect', '~')
+            return ActivityLine(label, self._spinner(slow=True) if self.animate else '!', 'class:reconnect', '~')
         tool = ui.current_tool
-        waiting = ui.activity.phase == '正在等待后台任务' or (tool and tool.name == 'poll_command')
-        return ActivityLine(label or '执行中', self._wave(waiting),
-                            'class:wave.tool' if tool else 'class:wave')
+        if ui.activity.phase == '正在等待后台任务' or (tool and tool.name == 'poll_command'):
+            return ActivityLine(label, self._spinner(slow=True), 'class:spinner.wait')
+        return ActivityLine(label or '执行中', self._spinner(), 'class:spinner.tool' if tool else 'class:spinner')
 
     def tick(self, ui):
         self.now = monotonic()
         line = self.activity(ui)
         if self.output is not None:
-            marker = line.badge or line.wave or _WAVE[0]
+            marker = line.badge or line.marker
             if self.ascii or self.screen:
                 marker = marker.translate(_ASCII)
             title = _title(ui, marker)

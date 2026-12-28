@@ -32,7 +32,7 @@ STYLES = {
     'input': 'bg:#34373d #e5e7eb', 'input.paste': 'bg:#34373d ansicyan', 'input.prompt': 'ansicyan bold',
     'pending.title': 'ansiyellow', 'pending': '#a1a8b3',
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
-    'wave': '#64d4ff bold', 'wave.tool': '#5bdcba bold',
+    'spinner': '#64d4ff bold', 'spinner.tool': '#5bdcba bold', 'spinner.wait': '#cba6f7 bold',
     'compact': '#8da8cc bold', 'reconnect': '#e5c07b bold', 'usage': 'ansibrightblack', 'stats': 'ansicyan',
     'update.box': 'bg:#34373d #e5e7eb', 'update.border': 'bg:#34373d #6b7888', 'update.title': 'bg:#34373d #9adcec bold', 'update.version': 'bg:#34373d #e5e7eb bold',
     'update.stage': 'bg:#34373d #e5e7eb bold', 'update.accent': 'bg:#34373d #7dcfff bold', 'update.bar.fill': 'bg:#34373d #7dcfff', 'update.bar.done': 'bg:#34373d #a6e3a1',
