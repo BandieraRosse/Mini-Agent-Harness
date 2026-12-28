@@ -14,5 +14,9 @@ Use --global only for a requested personal install. Otherwise install into this 
 Add --update only for a requested update from the original source. If the name conflicts
 or the source differs, report the conflict and leave the existing directory intact.
 
-Report the source, destination, backup path if any and how to invoke the Skill on the next
-task. Use /skills to refresh the list. Successful installation does not establish trust.
+On failure, explain the cause and the smallest correction. Do not switch sources,
+change scope or retry with --update without an explicit request.
+
+Check resource warnings even on success. Report the source, destination, backup path
+if any and how to invoke the Skill on the next task. Use /skills to refresh the list.
+Installation alone does not establish trust or prove that the workflow works.

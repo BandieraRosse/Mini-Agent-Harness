@@ -87,6 +87,30 @@ class SkillTests(StorageCase):
         self.assertNotIn("demo", tools.skill_catalog())
         self.assertFalse(tools.execute("read_skill", {"name": "demo"})["ok"])
 
+    def test_paged_instructions_and_reference_keep_selected_scope(self):
+        path = "references/checks.md"
+        body = "长" * 8001 + f"\n[Checks]({path})"
+        checks = "验" * 8001 + "done"
+        for base, main, text in ((self.root, "workspace", "wrong copy"), (self.home, body, checks)):
+            directory = self.skill("review", base=base, body=main)
+            (directory / "references").mkdir()
+            (directory / path).write_text(text, encoding="utf-8")
+        tools = self.registry(auto=False)
+        agent = Agent(ScriptedClient([completion()]), self.session, tools, [], self.ui)
+        self.assertTrue(agent.run("$global:review check document"))
+
+        def read_both(name, path):
+            first = tools.execute("read_skill", {"name": name, "path": path})
+            self.assertTrue(first["truncated"])
+            second = tools.execute("read_skill", {"name": first["name"], "path": first["path"],
+                                                  "offset": first["next_offset"]})
+            self.assertFalse(second["truncated"])
+            return second["name"], first["content"] + second["content"]
+
+        name, instructions = read_both("global:review", "SKILL.md")
+        self.assertEqual(instructions, body.replace("\n", os.linesep))
+        self.assertEqual(read_both(name, path), ("global:review", checks))
+
     def test_system_installer_uses_normal_shell_approval(self):
         source = self.skill("demo", base=self.root / "catalog")
         approve = Mock(side_effect=[False, True])

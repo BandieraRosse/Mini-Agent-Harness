@@ -230,9 +230,11 @@ miniagent -C . --read-only -p '$review-notes 检查 notes.md'
 遇到“下周五”等相对时间时，先读 [日期换算规则](references/dates.md)，再检查截止日期。
 ```
 
-模型通过 `read_skill` 读取正文，首页附有限的资源路径列表。链接不会自动展开。需要时，模型再以相同的 Skill 名称和 `path="references/dates.md"` 读取规则。模板、素材和脚本可分别放在 `templates/`、`assets/`、`scripts/`。读取脚本不会执行它。
+模型先通过 `read_skill` 读完整个 `SKILL.md` 正文。首页附有限的资源路径列表，链接不会自动展开。需要时，模型沿用返回的带作用域 `name`，以 `path="references/dates.md"` 读取规则。正文或所需参考文件若返回 `truncated: true`，保持名称和路径不变，把 `next_offset` 作为下一页的 `offset`，直到读完。不要把 `global:` 等安装位置写死在 Skill 里，否则项目和个人目录有同名 Skill 时可能读错或无法读取。模板、素材和脚本可分别放在 `templates/`、`assets/`、`scripts/`。读取脚本不会执行它。
 
 `miniagent skill validate`、`create` 和 `install` 会检查正文中指向上述四个目录的行内 Markdown 链接和图片。缺失、受保护或指向链接文件的路径会给出警告，退出码仍可为 0，方便分步创建。检查跳过代码示例，忽略外部网址和页内锚点，不验证参考文件正文、脚本依赖或任意文本中的路径。可用 `miniagent skill validate .agents/skills/review-notes` 复查。
+
+校验通过不代表模型能正确选择或执行流程。创建或大幅调整 Skill 时，用一个真实请求检查交付结果，再试一个不该触发的相邻请求和一个缺少前置条件的请求。例如，演示文稿 Skill 应能生成指定大纲，不应接管独立图表任务；没有渲染工具时，应说明只做了结构检查，不能声称已验证视觉效果。
 
 修改文件后在空闲时输入 `/skills` 刷新。下次发起或继续任务时，模型会收到可见目录的增删和描述变化。切换 Agent 的 Skill 范围会立即重建目录。调用策略文件由 YAML 解析器校验，`policy` 若存在必须是映射，`allow_implicit_invocation` 请使用布尔值 `true` 或 `false`。
 

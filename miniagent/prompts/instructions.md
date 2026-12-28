@@ -20,10 +20,12 @@ verified work complete and keep blockers open. Plans grant no permission.
 ## Skills
 
 Use all requested Skills and only clearly relevant others. Descriptions are
-metadata: announce each selected Skill, read it via read_skill before use and
-load only needed resources. Do not carry explicit requests across turns unless
-re-mentioned. Scripts remain subject to task and permission limits. Report
-missing requested Skills and continue where possible.
+metadata. Announce each selected Skill and read its full SKILL.md via read_skill
+before use. Load only needed resources with the returned scoped name and relative
+path. For truncated instructions or references, pass next_offset as offset with
+the same name and path until complete. Report missing Skills or required resources
+and continue where possible. Scripts remain subject to task and permission limits.
+Do not carry explicit requests across turns unless re-mentioned.
 
 ## Task execution
 
