@@ -15,7 +15,7 @@ def append_followups(ui, append, jobs, manager):
     else:
         pending = ui.take_pending_inputs() if hasattr(ui, 'take_pending_inputs') else []
     if jobs:
-        pending = [prompt for prompt in pending if prompt.strip() != '继续']
+        pending = [p for p in pending if isinstance(p, MediaPrompt) or p.strip() != '继续']
     for prompt in pending:
         append(prompt)
     if getattr(manager, 'followup_interrupted_wait', False) is True:
@@ -295,6 +295,15 @@ def selection_footer(transcript_selected, buffer, *, secret=False, pastes=None):
     return None
 
 
+class MediaPrompt(str):
+    """A single queued local prompt owns its attachments until consumed or withdrawn."""
+
+    def __new__(cls, text, attachments):
+        value = super().__new__(cls, text)
+        value.attachments = tuple(attachments)
+        return value
+
+
 class PendingQueue:
     """Manage queued follow-up inputs with a withdrawal grace delay."""
 
@@ -305,6 +314,7 @@ class PendingQueue:
         self._changed = on_change
         self._condition = threading.Condition(lock)
         self._meta = []
+        self.media = []
         self.delay = delay
         self.waiting = False
 
@@ -320,6 +330,17 @@ class PendingQueue:
     def wake(self):
         with self._lock:
             self._condition.notify_all()
+
+    def media_count(self):
+        with self._lock:
+            return len(self.media) + sum(len(p.attachments) for p in self._get() if isinstance(p, MediaPrompt))
+
+    def enqueue_local(self, text, **options):
+        with self._lock:
+            if self.media:
+                text = MediaPrompt(text, self.media)
+                self.media.clear()
+            self.enqueue(text, **options)
 
     def enqueue(self, text, *, display=None, pastes=None, delay=None):
         wait = self.delay if delay is None else delay
@@ -374,14 +395,17 @@ class PendingQueue:
 
     def editable(self):
         with self._lock:
-            return bool(self._sync()) and not self._meta[-1].get("confirmed")
+            return not self.media and bool(self._sync()) and not self._meta[-1].get("confirmed")
 
     def withdraw(self, buffer, pastes=None):
         with self._lock:
             items = self._sync()
-            if not items or self._meta[-1].get("confirmed"):
+            if self.media or not items or self._meta[-1].get("confirmed"):
                 return False
             text = items.pop()
+            if isinstance(text, MediaPrompt):
+                self.media.extend(text.attachments)
+                text = str(text)
             meta = self._meta.pop()
             if pastes is not None and meta["pastes"]:
                 pastes.restore(meta["pastes"])
@@ -437,6 +461,8 @@ def pending_preview_fragments(terminal, width):
     shown = 0
     for index, (text, meta) in enumerate(entries):
         display = meta.get("display") or text
+        if isinstance(text, MediaPrompt):
+            display = f'[附件 ×{len(text.attachments)}] {display}'
         lines = display.splitlines() or [""]
         for line_index, line in enumerate(lines[:2]):
             if shown >= max_lines:

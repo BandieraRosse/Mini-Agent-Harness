@@ -27,9 +27,6 @@
   "miniagent/core.py:Agent._select_turn": {
     "CCN": 17
   },
-  "miniagent/input.py:SlashCompleter.get_completions": {
-    "CCN": 19
-  },
   "miniagent/input.py:grapheme_boundaries": {
     "CCN": 21
   },

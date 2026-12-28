@@ -48,7 +48,8 @@ def resume_choices(session, *, sending=False, preview=False):
 class SessionChoices:
     """Key bindings only consult memory. Let the async completer populate it."""
 
-    def __init__(self, app, *, sending=False):
+    def __init__(self, app, *, sending=False, viewing=False):
+        self.viewing = viewing
         self.app = app
         self.sending = sending
         self.key = None
@@ -56,7 +57,7 @@ class SessionChoices:
         self.rows = ()
 
     def _key(self):
-        return self.app.session.data['id'], self.app.ui._busy
+        return self.app.session.data['id'], self.viewing or self.app.ui._busy
 
     def _fresh(self):
         return self.key == self._key() and monotonic() < self.expires

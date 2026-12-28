@@ -107,13 +107,17 @@ def _save(path, data):
         Path(name).unlink(missing_ok=True)
 
 
-def snapshot(session, config, images):
+def validate_batch(session, images):
     if not 1 <= len(images) <= MAX_IMAGES:
         raise ValueError("每次最多附加 4 个附件。")
     for data in images:
         mime(data)
         if any(secret.encode() in data for secret in session.redact.secrets if len(secret) >= 8):
             raise ValueError("媒体包含已知密钥，请先移除。")
+
+
+def snapshot(session, config, images):
+    validate_batch(session, images)
     refs = []
     for data in images:
         refs.append(_store_bytes(session, data))
@@ -218,16 +222,31 @@ def reserve_tool_images(session):
     return total
 
 
+def active_ids(session):
+    latest = active_id(session)
+    if latest is None:
+        return ()
+    previous = session.data['active_turn'].get('earlier_image_ids', [])
+    if not isinstance(previous, list) or len(previous) >= MAX_IMAGES:
+        raise ValueError('媒体消息编号无效。')
+    return (*previous, latest)
+
+
+def active_count(session):
+    total = 0
+    for index in active_ids(session):
+        if type(index) is not int or not 1 <= index <= len(session.messages):
+            raise ValueError('媒体消息编号无效。')
+        refs = session.messages[index - 1].get('images')
+        validate_refs(refs)
+        total += len(refs['hashes'])
+    if total > MAX_IMAGES:
+        raise ValueError('本轮最多附加 4 个附件。')
+    return total
+
+
 def reserve(session):
-    total = reserve_tool_images(session)
-    index = active_id(session)
-    if index is None:
-        return total
-    if type(index) is not int or not 1 <= index <= len(session.messages):
-        raise ValueError("媒体消息编号无效。")
-    refs = session.messages[index - 1].get("images")
-    validate_refs(refs)
-    return total + len(refs["hashes"]) * TOKENS_PER_IMAGE
+    return reserve_tool_images(session) + active_count(session) * TOKENS_PER_IMAGE
 
 
 def attach_tool_images(messages, session, config, mode, *, max_bytes=20 * 1024 * 1024):
@@ -258,9 +277,12 @@ def attach_tool_images(messages, session, config, mode, *, max_bytes=20 * 1024 *
 
 
 def attach(messages, session, config, mode):
-    index = active_id(session)
-    if index is None:
-        return messages
+    for index in active_ids(session):
+        messages = _attach_one(messages, session, config, mode, index)
+    return messages
+
+
+def _attach_one(messages, session, config, mode, index):
     batch = archived(session, index, config)
     require_media(config, mode, batch)
     urls = [f"data:{mime(data)};base64," + base64.b64encode(data).decode("ascii")

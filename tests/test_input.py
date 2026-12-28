@@ -31,7 +31,9 @@ class TextBoundaryTests(unittest.TestCase):
         self.assertIn("/exit", help_text())
         self.assertIn("/continue", help_text())
         self.assertIn("/permissions [ask|trust|read-only|rules|reset]", help_text())
-        self.assertNotIn("/diff", help_text())
+        self.assertIn("/diff", help_text())
+        self.assertNotIn("/queue", help_text())
+        self.assertNotIn("/background", help_text())
 
 
 @unittest.skipUnless(importlib.util.find_spec("prompt_toolkit"), "Optional terminal extra is not installed")
@@ -83,7 +85,7 @@ class EnhancedInputTests(unittest.TestCase):
         choices = self.choices("/")
         self.assertEqual({c.text for c in choices}, {
             "/clear", "/resume", "/status", "/model", "/permissions", "/skills",
-            "/search", "/compact", "/clarify", "/goal", "/settings", "/shell", "/help", "/quit"})
+            "/search", "/compact", "/clarify", "/goal", "/settings", "/shell", "/diff", "/help", "/quit"})
         self.assertEqual([c.text for c in self.choices("/goal r")], ["resume"])
         self.assertEqual([c.text for c in self.choices("/", menu=lambda: {"jobs"})], ["/jobs"])
         self.assertEqual([c.text for c in self.choices("/image s")], ["screenshot"])

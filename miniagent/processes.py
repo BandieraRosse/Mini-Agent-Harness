@@ -89,6 +89,7 @@ class _Job:
         self.poll_offset = 0
         self.dropped_bytes = 0
         self.reason: str | None = None
+        self.cancelled_by_user = False
         self.capture_error: str | None = None
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
@@ -501,7 +502,7 @@ class ProcessManager:
             error_code = "COMMAND_TIMEOUT" if status == "timed_out" else "COMMAND_CANCELLED"
             message = (f"Command exceeded its total runtime limit of {job.timeout:g} seconds; "
                        "the process tree was terminated." if status == "timed_out"
-                       else "Command cancelled.")
+                       else "Command cancelled by the user." if job.cancelled_by_user else "Command cancelled.")
             result.update(self._error(message, error_code))
         elif complete and code != 0:
             result.update(self._error(f"Command exited with code {code}.", "COMMAND_FAILED"))
@@ -611,8 +612,8 @@ class ProcessManager:
 
     def list_jobs(self) -> list[dict]:
         """Snapshot retained jobs without advancing output or observing exits."""
-        return [dict(self.display_status(job.job_id), purpose=job.purpose, command=job.command)
-                for job in reversed(self._jobs.values())]
+        return [dict(status, purpose=job.purpose, command=job.command)
+                for job in reversed(list(self._jobs.values())) if (status := self.display_status(job.job_id))]
 
     def display_status(self, job_id: str, *, preview: bool = False) -> dict:
         """UI-only snapshot: never consume output or acknowledge completion."""
@@ -633,12 +634,13 @@ class ProcessManager:
                 snapshot['preview'] = (job.tail or job.output)[-4096:].decode('utf-8', errors='ignore')
             return snapshot
 
-    def _cancel(self, job: _Job) -> None:
+    def _cancel(self, job: _Job, *, by_user=False) -> None:
         if job.done.is_set():
             return
         with job.lock:
             if job.reason is None:
                 job.reason = "cancelled"
+                job.cancelled_by_user = by_user
         self._stop_tree(job)
         job.process.wait()
         # No monitor exists if thread creation failed during startup.
@@ -654,12 +656,12 @@ class ProcessManager:
         else:
             job.done.wait(timeout=5)
 
-    def cancel(self, job_id: str, *, observe: bool = True) -> dict:
-        if not isinstance(job_id, str) or job_id not in self._jobs:
+    def cancel(self, job_id: str, *, observe: bool = True, by_user=False) -> dict:
+        job = self._jobs.get(job_id) if isinstance(job_id, str) else None
+        if job is None:
             return self._error("Unknown job ID in this run. No process was cancelled; its previous outcome is uncertain.",
                                "UNKNOWN_JOB", uncertain=True, job_id=job_id if isinstance(job_id, str) else None)
-        job = self._jobs[job_id]
-        self._cancel(job)
+        self._cancel(job, by_user=by_user)
         return self._observe(job, 0) if observe else self._result(job, 0)
 
     def cancel_all(self) -> None:

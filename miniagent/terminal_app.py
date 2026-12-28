@@ -153,6 +153,8 @@ def _cancel_request(terminal, buffer, key, pastes, task_menu, finish):
 
 def _queue_hint(terminal, withdrawable, following):
     queued = f' · 已排队 {len(terminal._pending_inputs)} 条' if terminal._pending_inputs else ''
+    if terminal._pending_queue.media:
+        queued += f' · 待附加 {len(terminal._pending_queue.media)} 个附件'
     if withdrawable():
         queued += ' · Shift+← 撤回'
     follow_hint = ' · Enter 立即发送' if withdrawable() else (' · Enter 追加指令' if following() else '')
@@ -200,8 +202,8 @@ def build_app(terminal, styles):
             with terminal._lock:
                 buffer.history = terminal.editor.history
                 terminal.editor.history.append_string(text)
-                terminal._pending_queue.enqueue(text, display=raw.strip(), pastes=pastes.snapshot(raw),
-                                                delay=None if following() else 0.0)
+                terminal._pending_queue.enqueue_local(text, display=raw.strip(), pastes=pastes.snapshot(raw),
+                                                      delay=None if following() else 0.0)
                 pastes.clear()
                 buffer.reset()
             return True
@@ -605,6 +607,7 @@ def build_app(terminal, styles):
         if policy:
             policy.tick(terminal, app, buffer, finish)
         terminal.refresh_jobs()
+        task_menu.refresh()
         if terminal.inbox:
             terminal.inbox.preview()
         counting = terminal._pending_queue.remaining() > 0 or terminal.live_card is not None

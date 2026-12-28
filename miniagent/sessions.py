@@ -378,7 +378,10 @@ class Session:
         if counts is not None:
             self.data.setdefault("message_usage", {})[str(len(self.messages) - 1)] = counts
         if message.get("images") and "active_turn" in self.data:
-            self.data["active_turn"]["image_id"] = len(self.messages)
+            turn = self.data['active_turn']
+            if previous := turn.get('image_id'):
+                turn.setdefault('earlier_image_ids', []).append(previous)
+            turn['image_id'] = len(self.messages)
         if not self.enabled:
             return
         checkpoint = self.dirty or not self.path.exists()

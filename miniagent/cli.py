@@ -14,6 +14,7 @@ from .model_menu import model_menu, resolve_model_argument
 from .settings import select_source, credentials, DisconnectedClient, reuse_source
 from .context import fixed_messages
 from .core import Agent
+from .composer import MediaPrompt
 from .budget import CONTEXT_TOKENS
 from .processes import ProcessManager
 from .security import Redactor
@@ -623,7 +624,7 @@ class Application:
             if prompt is None:
                 return False
         attachments = ()
-        if self.pending_images and prompt:
+        if self.pending_images and prompt and not isinstance(prompt, MediaPrompt):
             images.require_images(self.config, self.args.vision)
             attachments, self.pending_images = self.pending_images, []
         goal = goal or (prompt is None and continuing(self.agent))
@@ -644,6 +645,9 @@ class Application:
             return False
         if prompt.startswith("/"):
             return commands.dispatch(self, prompt)
+        if isinstance(prompt, MediaPrompt):
+            self.run_task(prompt)
+            return False
         if self.manager.forward_if_busy(prompt):
             return False
         self.run_task(None if prompt.strip() == '继续' and self.agent.can_continue else prompt)

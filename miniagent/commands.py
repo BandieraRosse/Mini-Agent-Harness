@@ -4,7 +4,7 @@ from .config import API_MODES, DISPLAYS, key_path, user_directory, write_private
 from .input import COMMON, MenuBack
 from .local_shell import open_shell, running_shell, shell_request
 from .model_menu import SWITCH_SOURCE, pick_model
-from .panels import Panel, TITLES, is_panel
+from .panels import Panel, TITLES
 from .settings import edit_key, select_source
 from .ui import HELP
 
@@ -36,13 +36,16 @@ def show_skills(ui, skills):
         ui.print("没有发现可用的 Skill。")
 
 
+PERMISSION_OPTIONS = [
+    ("ask", "ask — 每次文件修改和命令执行前确认"),
+    ("trust", "trust — 信任当前项目会话（Shell 使用当前用户权限）"),
+    ("read-only", "read-only — 仅允许读取，不执行命令或修改文件"),
+]
+
+
 def permissions(ui, argument):
     if not argument:
-        argument = ui.choose(f"权限 · 当前 {ui.approval}", [
-            ("ask", "ask — 每次文件修改和命令执行前确认"),
-            ("trust", "trust — 信任当前项目会话（Shell 使用当前用户权限）"),
-            ("read-only", "read-only — 仅允许读取，不执行命令或修改文件"),
-        ])
+        argument = ui.choose(f"权限 · 当前 {ui.approval}", PERMISSION_OPTIONS)
         if not argument:
             return
     if argument == 'rules':
@@ -257,7 +260,7 @@ def work(app, command, argument):
         if not argument or len(argument.split()) != 1:
             raise ValueError("用法：/cancel JOB_ID")
         ui.tool("cancel_command", {"job_id": argument})
-        ui.result(app.processes.cancel(argument, observe=False))
+        ui.result(app.processes.cancel(argument, observe=False, by_user=True))
     elif command == "/compact":
         app.connect()
         options = {"instructions": argument} if argument else {}
@@ -342,31 +345,40 @@ def image_command(app, argument):
         app.ui.notice(f"媒体输入{enabled}，待发送 {len(app.pending_images)} 个附件。")
         return
     images.require_images(app.config, app.args.vision)
+    app.add_images(read_media(app, argument))
+
+
+def read_media(app, argument):
+    from . import images
     if argument in ("paste", "screenshot"):
         capture_fn = globals().get("capture") or __getattr__("capture")
-        app.add_images([capture_fn(argument)])
-    elif argument.startswith("#") and argument[1:].isdigit():
-        app.add_images(images.archived(app.session, int(argument[1:])))
-    else:
-        app.queue_files([argument.strip('"')])
+        return [capture_fn(argument)]
+    if argument.startswith("#") and argument[1:].isdigit():
+        return images.archived(app.session, int(argument[1:]))
+    return [images.read_image(app.agent.tools._path(argument.strip('"')))]
 
 
-VIEW_COMMANDS = {"/exit", "/quit", "/view", "/takeover", "/resume", "/session", "/sessions", "/workspaces",
+VIEW_COMMANDS = {"/diff", "/exit", "/quit", "/view", "/takeover", "/resume", "/session", "/sessions", "/workspaces",
                  "/status", "/logs", "/usage", "/stats", "/help", "/new", "/clear", "/manager"}
 
 
 def bind_completer(app, completer):
     from . import goal_commands
     from .session_picker import SessionChoices
+    from .running_commands import NAMES
     completer.menu = lambda: menu_names(app)
+    completer.allowed = lambda name: not app.ui._busy or name in NAMES
     completer.skill_choices = app.skills.list
     completer.choices.update(model=lambda: app.known_models, goal=lambda: goal_commands.choices(app),
-                             resume=SessionChoices(app), send=SessionChoices(app, sending=True))
+                             resume=SessionChoices(app), view=SessionChoices(app, viewing=True),
+                             send=SessionChoices(app, sending=True),
+                             cancel=lambda: [j['job_id'] for j in app.processes.list_jobs() if not j['complete']])
 
 
 def menu_names(app):
     if app.ui._busy:
-        return {name[1:] for name in TITLES} | {"shell", "sudo", "goal", "resume"}
+        from .running_commands import NAMES
+        return NAMES
     if app.session.viewer:
         return {name for name in COMMON | {"takeover"} if "/" + name in VIEW_COMMANDS}
     names = set(COMMON)
@@ -408,23 +420,11 @@ def session_command(app, command, argument):
 
 
 def running(app, text):
-    """Build an action-scoped overlay; never dispatch session mutations here."""
-    command, *args = text.split(maxsplit=1)
-    argument = args[0] if args else ""
-    if command == "/goal":
-        from .goal_commands import running as running_goal
-        return running_goal(app, argument.strip())
-    if command == '/resume':
-        from .session_picker import running_preview
-        return running_preview(app, argument)
-    if command == '/sudo':
-        from .sudo import sudo_command
-        return sudo_command(app, argument, running=True)
-    if is_panel(command, argument):
-        panel = info_panel(app, command, argument)
-        return dict(kind="panel", label=panel.title, panel=panel, lines=[0])
-    if command != "/shell":
-        raise ValueError("运行中可查看信息、/resume 预览会话、使用 /shell 和 /sudo，其他命令请在任务停止后执行。")
+    from .running_commands import dispatch
+    return dispatch(app, text)
+
+
+def shell_menu(app, argument):
     argv, details = shell_request(app, argument)
     def launch():
         app.ui._app.create_background_task(running_shell(app, argv))
@@ -484,6 +484,9 @@ def local(app, command, argument):
         app.new_session(clear=command == "/clear")
     elif command == "/shell":
         open_shell(app, argument)
+    elif command == "/diff":
+        from .workspace_diff import show
+        show(app, argument)
     elif command == "/sudo":
         from .sudo import sudo_command
         sudo_command(app, argument)

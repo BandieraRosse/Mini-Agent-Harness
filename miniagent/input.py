@@ -8,8 +8,9 @@ is deliberately not a full implementation of Unicode text segmentation.
 import asyncio
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-import threading
 import unicodedata
+
+from .live_action import ActionEvent as ActionEvent
 
 def _completion_types():
     try:
@@ -28,7 +29,7 @@ class Command:
     aliases: tuple = ()
 
 
-COMMON = frozenset("clear resume status model permissions skills search settings compact clarify goal shell help quit".split())
+COMMON = frozenset("clear resume status model permissions skills search settings compact clarify goal shell diff help quit".split())
 
 
 COMMANDS = (
@@ -54,6 +55,7 @@ COMMANDS = (
     Command("continue", "恢复等待结果、中断或达到轮次上限的任务"),
     Command("jobs", "查看当前进程及近期命令的状态"),
     Command("shell", "打开本地交互终端，输入 exit 返回会话"),
+    Command("diff", "查看 Git 工作区全部改动（含其他会话）"),
     Command("cancel", "停止指定的后台任务", "JOB_ID"),
     Command("new", "开始新会话，保留旧会话供恢复"),
     Command("settings", "配置密钥、协议、思考显示和终端偏好"),
@@ -133,18 +135,6 @@ def register_approval(bindings, terminal, approving, shown_approval):
             pending['event'].set()
 
 
-class ActionEvent(threading.Event):
-    keep_jobs = False
-    job_ids = None
-
-    def cancel_jobs(self, manager):
-        if self.job_ids is None:
-            manager.cancel_all()
-        else:
-            for identifier in self.job_ids:
-                manager.cancel(identifier, observe=False)
-
-
 class MenuBack(Exception):
     """Escape in a nested terminal prompt returns to its parent."""
 
@@ -170,9 +160,10 @@ class TaskMenu:
         self.pending = None
 
     def active(self):
-        if self.pending and self.pending.get("local") and self.terminal._approval:
+        ui = self.terminal
+        if self.pending and self.pending.get('local') and (ui._approval or ui._stopping or not ui._accept_followups):
             self.pending = None
-        return self.pending is not None and self.pending["action"] is self.terminal._cancel_event
+        return self.pending is not None and self.pending['action'] is ui._cancel_event
 
     def local_command(self, text):
         ui = self.terminal
@@ -192,25 +183,39 @@ class TaskMenu:
         ui = self.terminal
         if callable(request):
             from .panels import Panel
-            panel = Panel('正在读取会话…', ui._safe)
+            panel = Panel('正在加载…', ui._safe)
             self.pending = dict(kind='panel', panel=panel, label=panel.title, lines=[0],
                                 action=ui._cancel_event, index=0, local=True)
             ui._app.create_background_task(self._load_local(self.pending, request))
+        elif 'apply' in request:
+            request['apply']()
+            self.pending = None
         else:
-            self.pending = dict(request, action=ui._cancel_event, index=0, local=True)
+            self.pending = dict(request, action=ui._cancel_event, index=request.get('index', 0), local=True)
+
+    def refresh(self):
+        request = self.request()
+        if not request or not request.get('refresh'):
+            return
+        options = request['refresh']()
+        if options != request['options']:
+            selected = request['options'][request['index']][0]
+            index = next((i for i, (key, _) in enumerate(options) if key == selected), 0)
+            request.update(options=options, lines=range(len(options)), index=index)
+            self.terminal._changed()
 
     async def _load_local(self, pending, load):
         try:
             request = await asyncio.to_thread(load)
+            with self.terminal._lock:
+                if self.active() and self.pending is pending:
+                    self._open_local(request)
+                    self.terminal._changed()
         except (ValueError, OSError, RuntimeError) as error:
-            if self.active() and self.pending is pending:
-                self.pending = None
-                self.terminal.error(str(error))
-            return
-        with self.terminal._lock:
-            if self.active() and self.pending is pending:
-                self._open_local(request)
-                self.terminal._changed()
+            with self.terminal._lock:
+                if self.active() and self.pending is pending:
+                    self.pending = None
+                    self.terminal.error(str(error))
 
     def request(self):
         request = self.pending if self.active() else self.terminal._request
@@ -299,10 +304,7 @@ class TaskMenu:
                 return
             self.pending = None
             if request.get("local"):
-                if request.get('preview') and value:
-                    self._open_local(request['preview'](value))
-                elif value == "launch":
-                    request["launch"]()
+                self._select_local(request, value)
             elif value == "background":
                 if self.can_detach():
                     ui.detached = True
@@ -311,6 +313,19 @@ class TaskMenu:
                 ui.exit_requested = value == "exit"
                 ui._cancel()
             ui._changed()
+
+    def _select_local(self, request, value):
+        if value is None:
+            return
+        try:
+            select = request.get('select') or request.get('preview')
+            if select:
+                if following := select(value):
+                    self._open_local(following)
+            elif value == 'launch':
+                request['launch']()
+        except (ValueError, OSError, RuntimeError) as error:
+            self.terminal.error(str(error))
 
 
 def menu_hint(request, choosing, live_card=None):
@@ -343,6 +358,7 @@ class SlashCompleter:
     def __init__(self, choices=None, *, skill_choices=None, menu=None):
         self._completion, _ = _completion_types()
         self.menu = menu
+        self.allowed = lambda name: True
         self.choices = choices or {}
         self.skill_choices = skill_choices
         self.set_commands()
@@ -374,6 +390,8 @@ class SlashCompleter:
         prefix = text[1:]
         visible = self.menu() if not prefix and self.menu else COMMON
         for command in self.commands:
+            if not self.allowed(command.name):
+                continue
             names = (command.name, *command.aliases) if prefix else (command.name,)
             for name in names:
                 if not name.startswith(prefix) or not prefix and name not in visible:
@@ -399,8 +417,10 @@ class SlashCompleter:
         if " " in tail or not name or not tail and not text.endswith(" "):
             return
         command = next((item for item in self.commands if name[1:] in (item.name, *item.aliases)), None)
-        if command is None:
-            return
+        if command is not None and self.allowed(command.name):
+            yield from self._arguments(command, tail)
+
+    def _arguments(self, command, tail):
         choices = self.choices.get(command.name, command.choices)
         if callable(choices):
             choices = choices()

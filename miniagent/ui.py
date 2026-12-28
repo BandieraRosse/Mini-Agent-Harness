@@ -313,9 +313,11 @@ class Terminal(LiveTranscript):
             if self.current_tool is not None:
                 self.current_tool.review = details
                 self._changed()
-        if self.approval == 'read-only':
+            mode = self.approval
+            remembered = rememberable and rule in self.approval_rules
+        if mode == 'read-only':
             return False
-        if self.approval == 'trust' or rememberable and rule in self.approval_rules:
+        if mode == 'trust' or remembered:
             if self.editor is None and (self.detailed or self.current_tool is None):
                 self._write([('class:tool.muted', details + '\n')])
             return True
@@ -347,7 +349,7 @@ class Terminal(LiveTranscript):
                    'rule': rule}
         with self._lock:
             self.check_cancelled()
-            if self.detached:
+            if self.detached or self.approval == 'read-only':
                 return False
             self._approval = request
             self._changed()
@@ -382,7 +384,7 @@ class Terminal(LiveTranscript):
                                        lambda: ensure_app(self, STYLES if self.color else {}))
 
     def interactive_action(self, action, client, processes, allow_input, start_ui):
-        event = ActionEvent()
+        event = ActionEvent(client)
         self._cancel_event, self._stopping = event, False
         if client is not None:
             client.cancel_event = event
@@ -397,8 +399,8 @@ class Terminal(LiveTranscript):
             event.keep_jobs = keep_jobs
             event.set()
             self._stopping = True
-            if client is not None and hasattr(client, 'cancel'):
-                client.cancel()
+            if hasattr(event.client, 'cancel'):
+                event.client.cancel()
             with self._lock:
                 if self._approval is not None:
                     self._approval['event'].set()
@@ -412,12 +414,8 @@ class Terminal(LiveTranscript):
         try:
             start_ui()
             self._changed()
-            result = action()
+            result = event.run(self, action, allow_input)
             self.check_cancelled()
-            if allow_input:
-                # Standalone actions (notably /compact) hand queued text to read().
-                # Keep the composer withdrawable until the grace period ends.
-                self._pending_queue.take_ready(self.check_cancelled, consume=False)
             return result
         except KeyboardInterrupt:
             cancel()
@@ -439,8 +437,8 @@ class Terminal(LiveTranscript):
                     self.activity.reset()
                     self._accept_followups = False
                     self._changed()
-                if client is not None:
-                    client.cancel_event = None
+                if event.client is not None:
+                    event.client.cancel_event = None
                 if processes is not None:
                     processes.cancel_event = None
                     processes.on_started = None

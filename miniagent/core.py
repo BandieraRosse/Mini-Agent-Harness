@@ -7,7 +7,8 @@ import uuid
 
 from . import goals, images
 from .activity import phase
-from .composer import append_followups
+from .composer import MediaPrompt, append_followups
+from .live_action import before_request
 from .edit_recovery import EditRecovery
 from .change_tracker import ChangeTracker
 from .compaction import apply_plan, Budgets, compact_payload, CompactPlan, check_view, excerpt, failure_details, failure_message
@@ -444,6 +445,10 @@ class Agent:
             self.ui.notice("阶段诊断：" + json.dumps(diagnostic, sort_keys=True))
 
     def _append_user(self, prompt, refs=None):
+        if isinstance(prompt, MediaPrompt):
+            images.require_media(self.client.config, self.vision, prompt.attachments)
+            refs = images.snapshot(self.session, self.client.config, prompt.attachments)
+            prompt = str(prompt)
         if refs:
             index = len(self.session.messages) + 1
             prompt += f"\n[附件 #{index} · {len(refs['hashes'])} 个]"
@@ -478,6 +483,8 @@ class Agent:
         return pending_jobs, followup
 
     def _prepare_context(self, followup):
+        if before_request(self.ui) and self._append_pending_inputs():
+            followup = True
         self._sync_vision()
         if images.reserve(self.session) >= self.input_budget:
             raise ValueError("请减少附件数量或增加上下文窗口。")
@@ -491,8 +498,10 @@ class Agent:
             self._sized_projection = None
         # Compression can take minutes. Drain again before building the request,
         # never while the compactor is indexing the original history.
-        if compacted and self._append_pending_inputs():
-            followup = True
+        if compacted:
+            before_request(self.ui)
+            if self._append_pending_inputs():
+                followup = True
         return followup, prefix if prefix and not compacted else self.request_messages()
 
     def _work_request(self, messages):

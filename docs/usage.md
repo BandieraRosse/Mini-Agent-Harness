@@ -286,7 +286,7 @@ miniagent --resume SESSION_ID --goal
 
 ## 交互命令
 
-增强终端输入 `/` 默认列出 `/clear`、`/resume`、`/status`、`/model`、`/permissions`、`/skills`、`/search`、`/settings`、`/shell`、`/compact`、`/clarify`、`/goal`、`/help`、`/quit`。有待续任务时增加 `/continue`，有进程记录时增加 `/jobs`。只读查看会话时仅推荐允许的操作，并提供 `/takeover`。输入命令前缀可查找高级操作。`/sudo` 只在安装了可执行 `/usr/bin/sudo` 的 Linux 上提供补全。`/provider`、`/agent`、`/sessions`、`/logs` 和普通输入用的 `/paste` 保留直接输入，不再参与补全。语料库命令仅在[显式启用](knowledge.md)后出现。启动参数分为 `miniagent --help`（常用）和 `miniagent --help-all`（全部）。
+增强终端输入 `/` 默认列出 `/clear`、`/resume`、`/status`、`/model`、`/permissions`、`/skills`、`/search`、`/settings`、`/shell`、`/compact`、`/clarify`、`/goal`、`/diff`、`/help`、`/quit`。有待续任务时增加 `/continue`，有进程记录时增加 `/jobs`。只读查看会话时仅推荐允许的操作，并提供 `/takeover`。输入命令前缀可查找高级操作。`/sudo` 只在安装了可执行 `/usr/bin/sudo` 的 Linux 上提供补全。`/provider`、`/agent`、`/sessions`、`/logs` 和普通输入用的 `/paste` 保留直接输入，不再参与补全。语料库命令仅在[显式启用](knowledge.md)后出现。启动参数分为 `miniagent --help`（常用）和 `miniagent --help-all`（全部）。
 
 在本机前台终端单独输入 `/shell`，从工作区启动交互 Shell，输入 `exit` 返回原会话。Linux、macOS 和 Termux 优先使用 `$SHELL`，再找 Bash、sh；Windows 依次尝试 PowerShell 7、Windows PowerShell、cmd。`ask` 模式确认启动一次，`read-only` 禁用。内部命令以当前用户权限直接执行，不逐条审批，不受 `/jobs` 管理。MiniAgent 不采集 Shell 输入输出，也不发送给模型；Shell 自身可能保存历史。`cd` 和环境变量变动不会带回会话，文件修改会保留。
 
@@ -301,13 +301,14 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 | `/new` | 保存旧会话、停止旧后台任务并开始新会话，保留终端滚动记录 |
 | `/session [关键词]`、`/sessions` | 搜索当前项目的会话标题和对话正文，选择会话打开 |
 | `/manager [关键词]` | 选择会话、搜索、查看其他工作区、归档、清理与存储统计 |
-| `/view [ID]` | 只读查看，默认 latest |
+| `/view [ID]` | 空闲时只读查看，默认 latest；运行时打开只读预览 |
 | `/detach`、`/takeover` | 释放写锁留在查看端，或尝试接管 |
 | `/rename 标题`、`/archive [ID]` | 重命名当前会话、归档指定或当前会话 |
 | `/resume` | 搜索和恢复会话，→ 查看更多操作；列表底部或 `/resume manage` 进入归档、工作区和存储管理。支持 `/resume ID` 和 `/resume latest`。任务执行中只预览，不切换 |
 | `/continue` | 继续未完成的任务，或重试失败的模型请求；不接受参数 |
 | `/goal [目标]` | [设置或查看目标](#目标模式)，用 `/goal resume` 恢复，`/goal clear` 清除 |
 | `/jobs` | 查看进程详情；增强终端有运行中的进程时可选择并确认停止 |
+| `/diff` | 本地查看 Git 工作区全部改动，区分已暂存、未暂存和未跟踪文件，不发送给模型 |
 | `/cancel JOB_ID` | 停止指定的后台任务及其子进程 |
 | `/shell` | 在工作区打开本机交互 Shell；用 `exit` 返回，仅限可写的前台终端，不接受参数 |
 | `/sudo [once\|status\|off]` | [Linux 前台授权](terminal.md#linux-管理员授权)，默认 30 分钟。`once` 限一次，`status` 查看，`off` 撤销；增强终端任务中也可授权 |
@@ -354,7 +355,7 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 
 `/compact` 后的文字可以多行，计入压缩请求预算。要求过长时提示缩短，保留原上下文，不静默截断。Token 模式的压缩记录显示脱敏后的要求，回退本地策略时标明未应用。压缩要求不会写入压缩诊断日志或自动重复应用到以后各次压缩。
 
-状态栏显示排队数量。输入框为空时按 Shift+← 可将最新一条尚未发送的输入撤回编辑框，已取走的消息无法撤回。追加输入按顺序在下一次模型请求前加入用户消息，不中断当前请求或工具执行，完整工具调用组的结果先返回。模型准备结束时已有追加输入，会继续处理。审批和设置期间暂停追加输入；运行中支持 `/status`、`/usage`、`/jobs`（只读）、`/logs`、`/help`、不带参数的 `/skills`、`/shell`、Linux `/sudo` 和 `/resume` 只读预览。中断或轮次上限后尚未发送的排队输入，会在继续交互时作为后续任务处理；未提交草稿保留，退出程序不会保存待发送队列。普通 `--plain` 模式仍在当前任务停止后接受输入。
+状态栏显示排队数量。输入框为空时按 Shift+← 可将最新一条尚未发送的输入撤回编辑框，已取走的消息无法撤回。追加输入按顺序在下一次模型请求前加入用户消息，不中断当前请求或工具执行，完整工具调用组的结果先返回。模型准备结束时已有追加输入，会继续处理。审批和设置期间暂停追加输入。运行中可查看 `/status`、`/usage`、`/logs`、`/help`、`/skills` 和 `/diff`，也可以发送跨会话消息、管理进程、调整权限、追加附件、预约模型切换或压缩等。详见[运行中命令及生效时间](terminal.md#运行中命令)。中断或轮次上限后尚未发送的排队输入，会在继续交互时作为后续任务处理；未提交草稿保留，退出程序不会保存待发送队列。普通 `--plain` 模式仍在当前任务停止后接受输入。
 
 普通输入可用行末 `\` 续行，或 `/paste`。默认使用 `trust` 模式，文件修改和命令执行无需逐次批准，仍显示修改或命令预览；`--trust` 可显式指定相同模式。需要逐次审批时使用 `--ask` 或 `/permissions ask`。重定向输入不显示交互提示；在 `ask` 模式下，无法交互审批的修改和命令会被拒绝，默认 `trust` 模式仍允许执行。
 
@@ -476,7 +477,7 @@ miniagent --provider openai --model my-vision-model --vision on --no-save -i err
 | `/image clear` | 清空待发送列表 |
 | `/image #1` | 再次附加当前会话中标记为「附件 #1」的整组媒体 |
 
-待发送列表供下一条新任务使用，`/continue` 沿用原任务的图片。新建、清空、切换来源或恢复会话会清空待发送列表。任务结束后再次提问如需原图，请按编号重新附加。
+空闲时的待发送列表供下一条新任务使用，`/continue` 沿用原任务的图片。增强终端运行中可使用 `/media 路径`、`/media paste`、`/media screenshot` 或 `/media #编号`，随下一条本窗口追加消息发送。同一轮的初始消息和追加消息合计最多 4 个附件。新建、清空、切换来源或恢复会话会清空待发送列表。任务结束后再次提问如需原图，请按编号重新附加。
 
 `--vision auto` 按模型名称选择。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini 候选、`gemini-4-*`、`gemini-helium*`、`claude-opus-5-5*`、`claude-sonnet-5-5*` 及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
 
