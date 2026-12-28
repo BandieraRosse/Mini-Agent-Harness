@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import io
+import json
 import os
 import re
 import tempfile
@@ -308,13 +309,12 @@ def active_video(session):
     return any(session.messages[i - 1]['images'].get('video') for i in active_ids(session))
 
 
-def _audio_window(session):
+def _audio_window(session, active):
     remaining = _remaining_audio(session)
     if remaining < 0:
         raise ValueError('本轮音频超过 20 分钟，请缩短后重新提交。')
     if active_video(session):  # A video routes the entire request to Chat.
         return {}
-    active = session.active_messages() if hasattr(session, 'active_messages') else session.messages
     clips = {}
     for item in reversed(active):
         if item.get('role') != 'tool' or not (ref := item.get('tool_audio')):
@@ -327,13 +327,35 @@ def _audio_window(session):
     return clips
 
 
-def reserve(session):
-    active_count(session)
-    total = reserve_tool_images(session)
-    for index in active_ids(session):
-        refs = session.messages[index - 1]['images']
+def budget(session, mode='auto'):
+    """Reserve media independently and identify it without reading any attachment bytes."""
+    count = active_count(session)
+    active = session.active_messages() if hasattr(session, 'active_messages') else session.messages
+    pictures = [(m['tool_call_id'], m['tool_image']) for m in active if m.get('tool_image')]
+    audio_refs = _audio_window(session, active)
+    users = [(i, session.messages[i - 1]['images']) for i in active_ids(session)]
+    if not (users or pictures or audio_refs):
+        return 0, None, 0
+    total = sum(ref['estimated_tokens'] for ref in audio_refs.values())
+    for _, ref in pictures:
+        tokens = ref.get('estimated_tokens')
+        total += tokens if type(tokens) is int and tokens > 0 else TOKENS_PER_IMAGE
+    for _, refs in users:
         total += sum(refs['estimates']) if 'estimates' in refs else len(refs['hashes']) * TOKENS_PER_IMAGE
-    return total + sum(ref['estimated_tokens'] for ref in _audio_window(session).values())
+    stamp = hashlib.sha256(json.dumps([mode, users, pictures, audio_refs], sort_keys=True).encode()).hexdigest()
+    return total, stamp, count + len(pictures) + len(audio_refs)
+
+
+def reserve(session):
+    return budget(session)[0]
+
+
+def matches_budget(messages, request, media):
+    if not media[0]:
+        return request is messages
+    count = sum(len(m.get('input_images', ())) + int('tool_image_url' in m or 'tool_audio_url' in m)
+                for m in request)
+    return count == media[2]
 
 
 def _url(data, kind):
@@ -355,7 +377,7 @@ def attach_tools(messages, session, config, mode):
     ids = {m['tool_call_id'] for m in active if m.get('role') == 'tool' and m.get('tool_audio')}
     if not ids:
         return messages
-    clips = _audio_window(session) if audio_route(config, mode) == 'Responses' else {}
+    clips = _audio_window(session, active) if audio_route(config, mode) == 'Responses' else {}
     result = list(messages)
     for pos, item in enumerate(messages):
         if item.get('role') == 'tool' and (key := item.get('tool_call_id')) in ids:

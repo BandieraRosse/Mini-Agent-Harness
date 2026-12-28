@@ -4,16 +4,18 @@ import itertools
 import json
 import time
 import uuid
+from contextlib import closing
 
-from . import goals, images
+from . import goals, images, performance
 from .activity import phase
 from .composer import MediaPrompt, append_followups
 from .live_action import before_request
 from .edit_recovery import EditRecovery
 from .change_tracker import ChangeTracker
-from .compaction import apply_plan, Budgets, compact_payload, CompactPlan, check_view, excerpt, failure_details, failure_message
-from .compaction import guided_index, guidance, GuidanceTooLong, history_sizes, history_stats, parse_strategy, prompt as compact_prompt, stale_read_ids, validated
-from .compaction import compact_observation, checked_memory, timed_request, repair_keep, selection_status, legacy_summary
+from .compaction import apply_plan, Budgets, CompactPlan, check_view, excerpt, failure_details, failure_message
+from .compaction import GuidanceTooLong, history_sizes, stale_read_ids, validated
+from .compaction import compact_observation, checked_memory, repair_keep, selection_status, legacy_summary
+from .compact_request import compact_request
 from .compact_display import CompactRecord
 from .user_history import UserHistory
 from .api import APIError
@@ -67,7 +69,7 @@ class Agent:
         return len(json.dumps(value, ensure_ascii=False)) if self.context_chars is not None else estimate_tokens(value)
 
     def context_usage(self):
-        key = context_usage_key(self, images.reserve(self.session))
+        key = context_usage_key(self, images.budget(self.session, self.vision))
         if self._usage_cache is None or self._usage_cache[0] != key:
             self._usage_cache = (key, (self._request_size(self.request_messages(fit=False), tokens=True), self.context_tokens))
         return self._usage_cache[1]
@@ -80,13 +82,16 @@ class Agent:
     def tool_statistics(self):
         return tool_statistics(self.session.messages)
 
-    def _request_size(self, messages, *, tokens=False):
+    def _request_size(self, messages, *, tokens=False, metrics=None):
         schemas = self.tools.schemas
         size = request_size(messages, schemas, self.client.config, chars=not tokens and self.context_chars is not None)
-        media = images.reserve(self.session)
-        if self.context_chars is None and not media:
-            size = self.calibration.adjust(size, messages, self.client.config, schemas)
-        return size + media
+        media = images.budget(self.session, self.vision)
+        if self.context_chars is not None:
+            return size + media[0]
+        estimate, calibrated = self.calibration.projection(size, messages, self.client.config, schemas, media=media)
+        if metrics is not None:
+            metrics['calibrated'] = int(calibrated)
+        return estimate
 
     def _preview_count(self, until, start):
         return max(0, until - start) + bool(self.session.data["summary"])
@@ -128,11 +133,13 @@ class Agent:
         self.ui.check_cancelled()
         b = self.compaction_budgets
         prefix = self.request_messages(fit=False)
-        before = self._request_size(prefix)
+        metrics = {}
+        before = self._request_size(prefix, metrics=metrics)
         reserve = b.index + b.instructions + b.output + b.margin
         if not force and before < self.compaction_threshold():
             if self._sized_projection is not None:
                 self._sized_projection.extend(prefix)
+                self._work_estimate = dict(metrics, estimate=before)
             return False
         started = time.monotonic()
         target = min(b.target, self.input_budget if force else self.compaction_threshold() * 3 // 4)
@@ -147,30 +154,6 @@ class Agent:
             raise
         finally:
             self.session.log_compaction(report, time.monotonic() - started)
-
-    def _compact_request(self, report, started, prefix, state):
-        refs, sizes, history, stale = state
-        b, session = self.compaction_budgets, self.session
-        raw = session.messages
-        report.diagnostics.update({"messages": len(refs), **({"stale_reads": len(stale)} if stale else {})})
-        overview = history.describe(report.diagnostics)
-        self.ui.compaction(report, stats=history_stats(raw, sizes), review=history.review, states=history.states.copy())
-        rows, details = [], {} if self.ui.editor is not None else None
-        extra = guidance(report.instructions)
-        index = guided_index(b, extra, raw, refs, display=rows, sizes=sizes, details=details, users=history, stale=stale)
-        self.ui.compaction(report, index=session.redact.value(rows), index_tokens=estimate_tokens(index),
-                           details={i: session.redact(text) for i, text in (details or {}).items()})
-        report.diagnostics["index_tokens"] = estimate_tokens(index)
-        request, tool = compact_payload(self, report, prefix, compact_prompt(b) + extra + overview + index)
-        response = timed_request(self.ui, report, started, lambda: self.client.complete(
-            request, tools=[tool], stream=False, compaction_limit=b.output))
-        usage = response.get("usage") or {}
-        if actual := usage_counts(usage)["prompt"]:
-            report.diagnostics["estimate_ratio"] = round(actual / report.diagnostics["request_estimate"], 4)
-        report.diagnostics["usage"] = usage_counts(usage)
-        self.session.record_usage(usage, compact=True, manual=report.manual)
-        self.ui.compaction(report, usage=usage)
-        return response, index
 
     def _compact_strategy(self, report, memory, users, keep, sizes, history):
         session = self.session
@@ -190,10 +173,10 @@ class Agent:
         stale = frozenset(stale_read_ids(raw, refs, getattr(self.tools, "workspace", None)))
         history = UserHistory(session, sizes, b)
         summary = session.data["summary"]
-        discarded, users, keep, failure, response = [], {}, {}, None, {}
+        discarded, users, keep, failure = [], {}, {}, None
         try:
-            response, index = self._compact_request(report, started, prefix, (refs, sizes, history, stale))
-            memory, user_items, keep_items, states = parse_strategy(response, report.diagnostics)
+            strategy, index = compact_request(self, report, started, prefix, (refs, sizes, history, stale))
+            memory, user_items, keep_items, states = strategy
             keep = validated(keep_items, raw, refs, False, (), discarded, report.diagnostics)
             memory = checked_memory(self.client, session, self.ui, report, memory, b)
             if keep_items and not keep:
@@ -206,7 +189,7 @@ class Agent:
         except (APIError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as error:
             history = UserHistory(session, sizes, b)
             users = {}  # No user text may be dropped without a replacement summary.
-            failure = failure_details(error, report.before, response)
+            failure = failure_details(error, report.before, report.diagnostics)
             report.diagnostics["reason"] = failure["reason"]
             self.ui.compaction(report, fallback=session.redact(str(error) or type(error).__name__))
         self.ui.check_cancelled()
@@ -359,12 +342,15 @@ class Agent:
             if job['status'] == 'running':
                 if manager.turn_wait_ms is not None and not self._wait_notice:
                     started = time.monotonic()
-                    done = manager.wait_for_job(job_id, manager.turn_wait_ms)
+                    with performance.elapsed(self.session, 'background_wait_ms'):
+                        done = manager.wait_for_job(job_id, manager.turn_wait_ms)
                     manager.turn_wait_ms = max(0, manager.turn_wait_ms - (time.monotonic() - started) * 1000)
                     if not done and not self._has_followup():
                         self._wait_notice = True
                         self.ui.notice('后台任务仍在等待；退出后会自动继续。增强终端按 Esc 暂停等待，空输入时按 Ctrl+C 打开任务菜单。')
-                if not manager.wait_for_job(job_id):
+                with performance.elapsed(self.session, 'background_wait_ms'):
+                    completed = manager.wait_for_job(job_id)
+                if not completed:
                     if self._has_followup():
                         break
                     raise ValueError('后台任务未能在清理时限内退出；可用 /continue 再检查。')
@@ -380,11 +366,11 @@ class Agent:
             "name": "poll_command", "arguments": json.dumps({"job_id": job['job_id']})}}
             for job in jobs]
         self.session.append({"role": "assistant", "content": None, "tool_calls": calls})
-        dispatch = self.execute_calls(calls)
-        try:
+        self._run_calls(calls)
+
+    def _run_calls(self, calls):
+        with performance.elapsed(self.session, 'tool_wall_ms'), closing(self.execute_calls(calls)) as dispatch:
             self._observe_calls(dispatch)
-        finally:
-            dispatch.close()
 
     def run(self, prompt=None, *, interactive=None, attachments=()):
         if prompt is None and not self.can_continue:
@@ -395,9 +381,9 @@ class Agent:
                 raise ValueError("附件需要配合新任务发送。")
             images.require_media(self.client.config, self.vision, attachments)
             refs = images.snapshot(self.session, self.client.config, attachments)
-        started = time.monotonic()
         self._turn_base_elapsed = 0.0
-        self._turn_started = started
+        self._turn_started = time.monotonic()
+        self._prior_work_ms = self.session.data['usage'].get('work_ms', 0)
         manager = self.tools.process_manager if interactive is not None else None
         if manager is not None:
             manager.turn_wait_ms = INTERACTIVE_WAIT_MS if interactive else None
@@ -421,6 +407,7 @@ class Agent:
         total = round(self._turn_base_elapsed + max(0.0, time.monotonic() - self._turn_started), 3)
         if isinstance(turn := self.session.data.get("active_turn"), dict):
             turn["elapsed_seconds"] = total
+            self.session.data['usage']['work_ms'] = self._prior_work_ms + round((total - self._turn_base_elapsed) * 1000)
         return total
 
     def _has_more_rounds(self, number):
@@ -492,6 +479,7 @@ class Agent:
         # Preserve compact() overrides used by experiment harnesses. A projection
         # is reusable only for this call, and only when no compaction occurred.
         self._sized_projection = []
+        self._work_estimate = None
         try:
             compacted = self.compact()
             prefix = self._sized_projection
@@ -500,6 +488,7 @@ class Agent:
         # Compression can take minutes. Drain again before building the request,
         # never while the compactor is indexing the original history.
         if compacted:
+            self._prepare_started = time.monotonic()
             before_request(self.ui)
             if self._append_pending_inputs():
                 followup = True
@@ -513,15 +502,27 @@ class Agent:
         request = images.attach(messages, self.session, self.client.config, self.vision)
         return images.attach_tools(request, self.session, self.client.config, self.vision)
 
+    def _send_work(self, messages, schemas, callbacks):
+        count = len(messages)
+        request = self._work_request(messages)
+        media = images.budget(self.session, self.vision)
+        metrics = self._work_estimate if len(messages) == count else None
+        if not metrics or self.context_chars is not None:
+            metrics = {}
+            metrics['estimate'] = self._request_size(messages, tokens=True, metrics=metrics)
+        matched = images.matches_budget(messages, request, media)
+        metrics.update(prepare_ms=performance.ms(self._prepare_started), media_tokens=media[0], media_match=int(matched))
+        response = performance.complete(self.session, self.client, 'work', request, schemas, metrics=metrics, **callbacks)
+        return response, matched, media[1]
+
     def _request_reply(self, pending_jobs, number, messages):
         goal = goals.active(self.session)
         display = ReplyDisplay(self.ui, self.client.config, pending_jobs or goal)
         callbacks = display.callbacks()
         if self.phase_diagnostics:
             callbacks["phase_diagnostics"] = True
-        request = self._work_request(messages)
         schemas = self.tools.schemas
-        response = self.client.complete(request, schemas, **callbacks)
+        response, matched, media_key = self._send_work(messages, schemas, callbacks)
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
         message, calls, final, ids = validate_reply(response["choices"][0], self.session.messages)
@@ -530,8 +531,8 @@ class Agent:
         blockers = self._completion_blockers() if not calls else []
         self.session.data["status"] = "running"
         reply = next(model_history([message]))
-        if request is messages:
-            self.calibration.observe(messages, schemas, self.client.config, response.get("usage"), reply)
+        if matched:
+            self.calibration.observe(messages, schemas, self.client.config, response.get("usage"), reply, media_key=media_key)
             self.session.data["context_measurement"] = self.calibration.measurement
         decision = None
         if final and (blockers or goal):
@@ -590,11 +591,9 @@ class Agent:
         self.session.repair('awaiting_model' if awaiting else 'interrupted')
 
     def _dispatch_calls(self, calls, usage):
-        dispatch = self.execute_calls(calls)
         try:
-            self._observe_calls(dispatch)
+            self._run_calls(calls)
         finally:
-            dispatch.close()
             self.ui.usage(usage)
         self.ui.check_cancelled()
 
@@ -637,6 +636,7 @@ class Agent:
                 stage = "waiting_jobs"
                 pending, followup = self._prepare_request(managed_wait, wait_before_request, prompt is None)
                 stage = "model_request"
+                self._prepare_started = time.monotonic()
                 followup, prefix = self._prepare_context(followup)
                 if followup:
                     guard = ReplyGuard()

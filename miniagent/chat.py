@@ -1,6 +1,7 @@
 """Chat Completions request mapping and incremental assembly."""
 import json
 
+from . import performance
 from .images import parts
 from .inline_markup import sanitize_for_replay
 from .capabilities import replayable
@@ -329,8 +330,12 @@ def _assemble(client, response, callbacks, progress, phase_fields, trace):
                 trace["received_done"] = True
                 break
             trace["event_count"] += 1
-            for choice in parse_event(event):
+            choices = parse_event(event)
+            performance.event()
+            for choice in choices:
                 delta = parse_choice(choice)
+                if any(delta.get(k) for k in ('content', 'reasoning_content', 'reasoning', 'tool_calls', 'refusal')):
+                    performance.event(output=True)
                 append_text(delta)
                 append_tools(delta)
                 trace["tool_calls"] = len(calls)

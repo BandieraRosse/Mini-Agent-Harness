@@ -116,9 +116,28 @@ def route(config, messages, tools, ask):
     return config
 
 
+class TextCompactRejected(APIError):
+    """Do not remove the no-tools guard on a text compaction retry."""
+
+
+def prepare(payload, disabled, limit):
+    legacy = False
+    if limit is not None:
+        tools = payload.get('tools', [])
+        first = tools[0] if len(tools) == 1 else {}
+        legacy = first.get('function', first).get('name') == 'compact_context'
+        compact(payload, 'compact_context' if legacy else None, limit)
+    options = disabled if legacy else disabled & {'summary', 'sources', 'encrypted_reasoning', 'prompt_cache_key'}
+    adapt(payload, options)
+    if 'history' in disabled and 'input' in payload:
+        payload['reasoning'] = {'effort': 'none'}
+
+
 def compact(payload, name, limit):
     tool = {"name": name}
-    if "input" in payload:
+    if name is None:
+        payload['tool_choice'] = 'none'
+    elif "input" in payload:
         payload["tool_choice"] = {"type": "function", **tool}
         payload["reasoning"] = {"effort": "none"}
         _drop_include(payload, ENCRYPTED_REASONING)

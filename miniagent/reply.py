@@ -1,6 +1,6 @@
 """Display a provisional response and reconcile it after validation."""
 
-from . import goals, images
+from . import goals, images, performance
 from .activity import phase
 from .budget import request_size
 from .messages import MessageDisplay, classify, unapplied_marker
@@ -93,7 +93,7 @@ def review_goal(agent, goal, messages, draft):
     request = _review_request(agent, messages, tail)
     with phase(agent.ui, '正在复核目标'):
         try:
-            response = agent.client.complete(request, [])
+            response = performance.complete(session, agent.client, 'review', request, [])
         except OutputLimitError as error:
             raise goals.GoalPause("目标复核输出超限，已暂停。") from error
     session.record_usage(response.get("usage"))

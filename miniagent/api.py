@@ -6,6 +6,7 @@ import http.client
 import json
 import re
 import socket
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -13,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 
 from . import __version__
-from . import capabilities, chat, native_search, responses
+from . import capabilities, chat, native_search, performance, responses
 from .protocol import Callbacks, _validate_completion
 from .transport import (Transport, APIError, _StreamEnded, _connection_failure,
                         _events as _events, _is_permanent_tls_error, _network_failure_label,
@@ -147,7 +148,7 @@ class ChatClient(Transport):
         try:
             raw = error.read(16384)
             if sent:
-                self.record_traffic(sent, len(raw))
+                self._traffic(sent, len(raw))
             detail = self._error_body(raw)
         except (OSError, http.client.HTTPException):
             detail = "Unable to read the provider error"
@@ -194,13 +195,11 @@ class ChatClient(Transport):
             config = capabilities.route(self.config, messages, tools, self.ask_mode())
             try:
                 payload = self._payload(messages, tools, stream, config)
-                if compacting:
-                    capabilities.compact(payload, tools[0]["function"]["name"], compaction_limit)
-                options = disabled if compacting else disabled & {"summary", "sources", "encrypted_reasoning", "prompt_cache_key"}
-                capabilities.adapt(payload, options)
-                if "history" in disabled and config.uses_responses:
-                    payload["reasoning"] = {"effort": "none"}
+                capabilities.prepare(payload, disabled, compaction_limit)
+                start = time.monotonic()
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                performance.add('serialize_ms', performance.ms(start))
+                performance.add('body_bytes', len(body))
             except (TypeError, ValueError, UnicodeError):
                 raise APIError("Messages or tools cannot be encoded as JSON") from None
             try:
@@ -212,10 +211,13 @@ class ChatClient(Transport):
                 if not getattr(error, "http_rejection", False):
                     raise
                 reason = capabilities.unsupported(error, payload, config, compacting)
+                if reason in ('choice', 'reasoning') and payload.get('tool_choice') == 'none':
+                    raise capabilities.TextCompactRejected('接口拒绝文本压缩参数') from None
                 if error.missing_reasoning and config.uses_responses and not compacting:
                     reason = "history"
                 if not reason or reason in disabled:
                     raise
+                performance.add('fallback_count')
                 self._fallback(reason, disabled)
                 continue
             message = result["choices"][0]["message"]
@@ -254,7 +256,12 @@ class ChatClient(Transport):
             try:
                 yield body
             finally:
-                self.record_traffic(len(request.data), body.received)
+                self._traffic(len(request.data), body.received)
+
+    def _traffic(self, sent, received):
+        performance.add('sent_bytes', sent)
+        performance.add('received_bytes', received)
+        self.record_traffic(sent, received)
 
     def _start_attempt(self, stream, sent, *, reconnect_attempt=0):
         activity = self.activity if stream else None
@@ -335,6 +342,7 @@ class ChatClient(Transport):
             attempt, reconnect_attempts = self.wait_retry(
                 failure, attempt, progress, request_id, retry_after,
                 reconnect_attempts=reconnect_attempts)
+            performance.add('retry_count')
 
     def native_web_search(self, query: str, *, domains=None, max_results: int = 5, category: str = "auto") -> dict | None:
         """Run an isolated Responses web_search request for Gemini models without function tools."""

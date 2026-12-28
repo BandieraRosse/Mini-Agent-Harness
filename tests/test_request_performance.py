@@ -1,0 +1,128 @@
+"""Offline coverage for calibration, transport clocks, reporting and recovery."""
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from miniagent import images, performance
+from miniagent.api import APIError, ChatClient
+from miniagent.budget import PromptCalibration
+from miniagent.commands import show_usage
+from miniagent.config import Config
+from miniagent.session_journal import read_checkpoint
+from miniagent.sessions import Session
+from tests.compaction_case import CompactionCase
+from tests.test_audio import wav
+from tests.test_core import call, completion
+from tests.test_images import png
+from tests.test_protocol_modes import rejected, response, stream
+
+
+class PerformanceTests(CompactionCase):
+    def setUp(self):
+        super().setUp()
+        self.client.config = Config(provider='openai', model='gpt-6.3-astra')
+        self.agent.ui.take_pending_inputs.return_value = []
+        self.agent.tools.execute = Mock(return_value={'ok': True})
+
+    def test_mixed_media_reuses_measured_prefix_once_then_expires(self):
+        first = dict(completion(None, [call('a')]), usage={'input_tokens': 7000, 'output_tokens': 32})
+        self.client.complete.side_effect = [first, completion(), completion()]
+        self.assertTrue(self.agent.run('inspect', attachments=[png(), png(), wav()]))
+        self.assertTrue(self.agent.run('next'))
+        groups = self.session.data['request_metrics']
+        start, replay, next_turn = [r for rows in groups.values() for r in rows]
+        self.assertEqual([r['media_tokens'] for r in [start, replay, next_turn]], [522, 522, 0])
+        self.assertEqual([r['calibrated'] for r in [start, replay, next_turn]], [0, 1, 0])
+        self.assertTrue(7032 <= replay['estimate'] < 7554)
+        self.assertIn('prepare_ms', replay)
+        self.assertIn('tool_wall_ms', self.session.data['usage'])
+        self.assertIn('work_ms', self.session.data['usage'])
+        self.assertNotIn('base64', json.dumps(self.session.data))
+        self.assertIn('复用实测前缀 1/2', '\n'.join(performance.report(self.session.data)))
+
+    def test_equal_size_image_change_protocol_and_projection_invalidate(self):
+        config = self.client.config
+        self.session.data.update(status='running', active_turn={'start': 0, 'image_id': 1})
+        self.raw.append(dict(role='user', content='inspect', images=images.snapshot(self.session, config, [png()])))
+        media = images.budget(self.session)
+        messages = self.agent.request_messages()
+        calibration = PromptCalibration()
+        calibration.observe(messages, [], config, {'input_tokens': 9000}, media_key=media[1])
+        restored = PromptCalibration(calibration.measurement)
+        size = calibration.measurement['local']
+        self.assertEqual(restored.adjust(size, messages, config, [], media=media), 9000)
+        self.assertFalse(images.matches_budget(messages, messages, media))
+        self.raw[0]['images']['hashes'][0] = 'a' * 64
+        changed = images.budget(self.session)
+        self.assertNotEqual(changed[1], media[1])
+        self.assertEqual(restored.adjust(size, messages, config, [], media=changed), size + 256)
+        for other in [replace(config, api_mode='chat'), replace(config, model='test')]:
+            self.assertEqual(restored.adjust(size, messages, other, [], media=media), size + 256)
+        self.assertEqual(restored.adjust(size, [{'role': 'user', 'content': 'memory'}], config, [], media=media), size + 256)
+
+    def test_network_and_compatibility_retry_without_fake_nonstream_latency(self):
+        client = ChatClient(replace(self.client.config, max_retries=1), 'synthetic')
+        replies = [rejected('busy', 503), rejected('unsupported reasoning.summary'), response()]
+        with patch.object(client._opener, 'open', side_effect=replies), patch('miniagent.transport.time.sleep'):
+            performance.complete(self.session, client, 'work', [], stream=False)
+        row, = self.session.data['request_metrics']['0']
+        self.assertEqual((row['retry_count'], row['fallback_count']), (1, 1))
+        self.assertIn('serialize_ms', row)
+        self.assertIn('retry_wait_ms', row)
+        self.assertGreater(row['sent_bytes'], row['body_bytes'])
+        self.assertGreater(row['received_bytes'], 0)
+        self.assertNotIn('first_output_ms', row)
+        self.assertNotIn('generation_ms', row)
+        self.assertNotIn('synthetic', str(row))
+
+    def test_tool_only_stream_and_failed_request_are_journaled(self):
+        self.session.append({'role': 'user', 'content': 'inspect'})
+        client = ChatClient(self.client.config, 'synthetic')
+        item = dict(type='function_call', name='example_tool', call_id='a', arguments='{}')
+        events = stream({'type': 'response.created'}, {'type': 'response.output_item.added', 'item': item, 'output_index': 0},
+                        {'type': 'response.completed', 'response': dict(status='completed', output=[item])})
+        with patch.object(client._opener, 'open', side_effect=[rejected('do not store me', 403), events]):
+            with self.assertRaises(APIError):
+                performance.complete(self.session, client, 'work', [])
+            reply = performance.complete(self.session, client, 'work', [])
+        self.session.append(reply['choices'][0]['message'])
+        saved = read_checkpoint(self.session.path)
+        rows = saved['request_metrics']['1']
+        self.assertNotIn('do not store me', str(rows))
+        self.assertEqual([r['failed'] for r in rows], [1, 0])
+        row = rows[1]
+        self.assertLessEqual(row['first_event_ms'], row['first_output_ms'])
+        self.assertEqual(row['request_ms'], row['first_output_ms'] + row['generation_ms'])
+        Session._check_usage(saved, saved['messages'])
+        row['headers'] = 'invalid'
+        with self.assertRaises(ValueError):
+            Session._check_usage(saved, saved['messages'])
+
+    def test_wait_measures_existing_block_without_extra_poll(self):
+        manager = self.agent.tools.process_manager = Mock(turn_wait_ms=None)
+        manager.wait_for_job.return_value = True
+        job = {'job_id': 'job', 'status': 'running'}
+        with patch.object(self.agent, '_poll_jobs') as poll, patch('miniagent.performance.monotonic', side_effect=[10, 13]):
+            self.assertTrue(self.agent._wait_jobs([job]))
+        manager.wait_for_job.assert_called_once_with('job')
+        poll.assert_called_once_with([job])
+        self.assertEqual(self.session.data['usage']['background_wait_ms'], 3000)
+        self.assertEqual(self.session.data['usage']['longest_wait_ms'], 3000)
+
+    def test_performance_panel_separates_compaction_and_accepts_old_sessions(self):
+        data = self.session.data
+        data['compact_reports'] = [None, {'elapsed': 1, 'diagnostics': {'requests': 'bad'}}]
+        Session._check_usage(data, [])
+        self.assertIn('延迟未知', '\n'.join(performance.report(data)))
+        data['usage'] = dict(prompt=1200, cached=900, compression=dict(prompt=200, cached=0))
+        data['request_metrics'] = {'0': [dict(kind='work', first_output_ms=t, request_ms=t+1, retry_count=0,
+                                              retry_wait_ms=0, failed=0, fallback_count=0) for t in (50, 500)]}
+        data['compact_reports'].append({'elapsed': 3, 'diagnostics': {}})
+        ui = Mock()
+        show_usage(SimpleNamespace(ui=ui, session=self.session), 'performance')
+        report = ui.print.call_args.args[0]
+        for text in ['90.00%', '未缓存 100', '66.67%', '压缩请求未命中缓存', 'P50 0.050s', 'P95 0.500s', '3.000s']:
+            self.assertIn(text, report)
+        data['usage']['cached_missing'] = True
+        self.assertIn('占未缓存输入 未知', '\n'.join(performance.report(data)))

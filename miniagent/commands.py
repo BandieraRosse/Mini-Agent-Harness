@@ -540,19 +540,26 @@ def show_usage(app, argument, ui=None):
         ui.print("\n".join(app.session.recent_logs()) or "当前工作目录暂无压缩诊断记录。")
     elif argument == "turns":
         show_turn_statistics(ui, app.session)
+    elif argument == "performance":
+        from .performance import report
+        ui.print("\n".join(report(app.session.data)))
     elif argument == "audit":
         ui.print("\n".join(usage.report(usage.summarize(app.session.data))))
     elif argument == "budget":
         ui.print("\n".join(usage.budget(app.agent)))
     elif argument.split()[:1] == ["history"]:
-        parts = argument.split()[1:]
-        if parts and (len(parts) != 1 or not parts[0].isdecimal() or len(parts[0]) > 4 or not int(parts[0])):
-            ui.notice("用法：/usage history [1-9999 天，按会话最后更新时间]")
-            return
-        rows = usage.history(app.session, int(parts[0]) if parts else None)
-        ui.print("\n".join(usage.report(rows)))
+        _usage_history(ui, app.session, argument.split()[1:])
     else:
         show_tool_statistics(ui, app.agent, argument)
+
+
+def _usage_history(ui, session, parts):
+    from . import usage
+    if parts and (len(parts) != 1 or not parts[0].isdecimal() or len(parts[0]) > 4 or not int(parts[0])):
+        ui.notice("用法：/usage history [1-9999 天，按会话最后更新时间]")
+        return
+    rows = usage.history(session, int(parts[0]) if parts else None)
+    ui.print("\n".join(usage.report(rows)))
 
 
 def show_turn_statistics(ui, session):

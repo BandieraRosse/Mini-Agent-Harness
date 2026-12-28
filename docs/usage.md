@@ -337,6 +337,7 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 | `/status` | 查看完整目录、会话 ID 与消息数、接口、能力和输入输出限制。增强终端和 Web 省去底栏已有信息，不写入对话区；普通模式保留模型、权限、保存状态和统计。 |
 | `/usage summary`、`/usage logs` | 精确用量、流量和 Grammar 路由诊断；最近 10 条压缩诊断（兼容 `/logs`） |
 | `/media` | 添加附件、粘贴或截图，兼容 `/image` |
+| `/usage performance` | 当前会话普通与压缩请求的缓存率、未缓存输入和占比，首事件与首输出 P50/P95，最慢请求、重试、工具与后台等待、传输和估算误差。 |
 | `/usage audit` | 当前会话的成功率、失败分类、编辑协议、同批与并行、重复和截断等本地诊断。旧 `/stats` 仍可输入，不参与补全。 |
 | `/usage history [天数]` | 汇总当前工作区磁盘上的会话（含归档）。如 `/usage history 7` 统计最近 7 天更新过的整份会话，不是只计 7 天内的调用。未保存内容用 `audit` 查看。 |
 | `/usage budget` | 按当前协议和工具集估算逐工具定义及其余固定请求 token，不带会话历史、不发模型请求。 |
@@ -377,10 +378,15 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 
 ## 恢复、排错与日志
 
+用 `/usage performance` 区分模型耗时、工具执行和后台等待。一次模型调用包括内部重试和兼容回退。首事件从调用开始计至首个有效流式事件，首输出计至首段正文、推理或工具输出；非流式请求不推算首输出。分位数只取有记录的样本。准备、序列化、建连、生成和重试等时间有重叠，不可相加。工作用时不含任务外手动压缩。旧会话只统计已记录部分；缺少缓存用量时不把未知当作零。
+
+压缩默认保留工作请求的工具声明和活跃媒体，要求模型只返回 JSON 摘要及保留选择，不执行工具。这样能减少前缀差异，实际缓存命中取决于服务端。压缩记录显示每次返回的用量；可用 `/usage performance` 查看压缩在全部未缓存输入中的占比（按 token，不是费用）。
+
 默认 token 模式的手动和自动压缩会在集中存储的当前工作目录分区 `logs/compact.log` 留下诊断。文件工具提供只读虚拟路径 `.miniagent/logs/compact.log`。每行一个 JSON 对象，最新在前，所有会话共用最近 200 条。可直接让 MiniAgent “读取 .miniagent/logs/compact.log 前 5 行，分析最近的压缩回退和估算偏差”。读取结果会作为工具输出发送给模型。使用 `--no-save` 时不写日志，旧字符模式不记录。日志写入失败或锁被占用时跳过该次记录。
 
 - `status` 的 `success`、`fallback`、`aborted` 分别代表压缩成功、使用本地策略和未正常完成。排查时结合会话 ID、模型、耗时、`reason` 或 `error` 查看。
 - `summary_chars` 为初次摘要长度，超过 4,000 字符会记录提醒。超过 6,000 字符时只精简摘要一次，另记 `retry_usage`、`retry_chars`。可用 `keep_requested`、`keep_invalid`、`keep_retained` 查看请求、无效和最终留在上下文的 ID 数。
+- `protocol` 为 `json`（正文）或 `function`（独立压缩函数）。发生切换时 `json_fallback` 标记原因，`json_usage` 保留已收到的首份用量。`requests` 分列各次调用的计时和用量，包括精简与纠正。
 - `estimate_ratio` 是服务端输入量除以原始估算量，`guard_estimate` 是窗口检查采用的估算量。
 - `before` 和 `after` 是常规请求的估算量。比较压缩请求本身时，用 `request_estimate` 对照同条记录中服务端返回的 `usage.prompt`。未收到用量时无法计算偏差。`user_tokens` 只估算可见用户正文。
 - `compact_round` 为当前会话自启用计数以来的成功压缩次数。`user_tokens_before`、`user_tokens_after` 和 `user_tokens_saved` 只统计用户可见原文，排除运行提示。`user_pressure` 显示审查力度，`user_states` 汇总本轮各状态条数，`user_excerpted` 和 `user_archived` 分别统计保留节选和退出活跃视图的用户消息数。

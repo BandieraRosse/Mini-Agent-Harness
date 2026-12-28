@@ -18,7 +18,7 @@ from .security import Redactor
 from . import __version__, goals
 from .processes import shell_description
 from .shell_info import shell_info
-from .session_journal import JOURNAL_FIELDS, journal_path, read_checkpoint, read_journal, signature
+from .session_journal import append_event, journal_path, read_checkpoint, read_journal, signature
 from .storage import checked, workspace_root
 from .tables import get_cwidth
 from .tool_errors import tool_failure
@@ -393,15 +393,7 @@ class Session:
             return
         sequence = self.data.get('_journal_seq', 0) + 1
         self.data.update(_journal_seq=sequence, updated_at=now())
-        state = {key: self.data[key] for key in JOURNAL_FIELDS if key in self.data}
-        event = {'seq': sequence, 'message': self.messages[-1], 'state': state}
-        if counts is not None:
-            event["message_usage"] = counts
-        # Only the active turn can change between appends.
-        key = str((self.data.get("active_turn") or {}).get("start"))
-        if key in self.data.get("turn_usage", {}):
-            event["turn_usage"] = {key: self.data["turn_usage"][key]}
-        event = self.redact.value(event)
+        event = self.redact.value(append_event(self.data, counts))
         fd = os.open(journal_path(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, 'a', encoding='utf-8', newline='\n') as stream:
             stream.write(json.dumps(event, ensure_ascii=False) + '\n')
@@ -598,7 +590,7 @@ class Session:
         if incremental:
             # Journal-only changes append messages and update usage maps.
             data = {**self.data, "messages": self.messages.copy()}
-            for key in ("turn_usage", "message_usage"):
+            for key in ("turn_usage", "message_usage", "request_metrics"):
                 if key in data:
                     data[key] = data[key].copy()
             read_journal(path, data)
@@ -658,6 +650,8 @@ class Session:
         usage = data.setdefault("usage", {"partial_history": bool(messages)})
         if not isinstance(usage, dict) or type(usage.get("partial_history", False)) is not bool:
             raise ValueError("Invalid session usage")
+        from . import performance
+        performance.validate(data)
         _validate_message_usage(data.get("message_usage", {}), messages)
         turns = data.get("turn_usage", {})
         if not isinstance(turns, dict):
@@ -675,7 +669,8 @@ class Session:
 def _validate_totals(totals):
     if not isinstance(totals, dict):
         raise ValueError("Invalid session usage totals")
-    for key in ("prompt", "completion", "cached", "reasoning", "sent_bytes", "received_bytes"):
+    for key in ("prompt", "completion", "cached", "reasoning", "sent_bytes", "received_bytes",
+                "background_wait_ms", "longest_wait_ms", "tool_wall_ms", "work_ms"):
         value = totals.get(key, 0)
         if type(value) is not int or value < 0 or type(totals.get(key + "_missing", False)) is not bool:
             raise ValueError("Invalid session usage count")

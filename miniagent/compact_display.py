@@ -312,11 +312,17 @@ class CompactRecord:
     def _usage(self, detailed):
         d = self.diagnostics
         requests = [('压缩请求', d.get('usage') or usage_counts(self.usage))]
+        if 'json_fallback' in d:
+            yield 'class:notice', '  文本压缩不可用，切换至独立压缩工具\n'
+            requests = [('文本压缩', d.get('json_usage')), ('兼容压缩', d.get('usage'))]
         if detailed:
             requests.extend([('精简摘要', d.get('retry_usage')), ('纠正选择', d.get('keep_retry', {}).get('usage'))])
         for label, counts in requests:
             if counts and any(v is not None for v in counts.values()):
-                yield 'class:usage', f'  {label}用量 · {count_line(counts)}\n'
+                prompt, cached = counts.get('prompt'), counts.get('cached')
+                cache = (f' · 命中 {cached/prompt:.1%} · 未缓存 {prompt-cached:,}'
+                         if prompt and cached is not None and cached <= prompt else '')
+                yield 'class:usage', f'  {label}用量 · {count_line(counts)}{cache}\n'
 
     def fragments(self, detailed, width, *, panels=True):
         style = 'class:error' if self.error else 'class:tool.running' if self.fallback else 'class:compact'

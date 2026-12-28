@@ -1,6 +1,6 @@
 {
   "miniagent/api.py:ChatClient.complete": {
-    "CCN": 20,
+    "CCN": 18,
     "args": 11
   },
   "miniagent/api.py:ChatClient.list_models": {

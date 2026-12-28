@@ -535,10 +535,10 @@ class PromptCalibration:
     @staticmethod
     def _digest(messages, schemas, config):
         key = [getattr(config, k, None) for k in ("provider", "base_url", "model", "uses_responses",
-                                                 "search_mode", "reasoning_effort", "grammar_mode")]
+                                                 "search_mode", "reasoning_effort", "grammar_mode", "image_detail")]
         return hashlib.sha256(json.dumps([key, messages, schemas], ensure_ascii=False).encode()).hexdigest()
 
-    def observe(self, messages, schemas, config, usage, reply=None):
+    def observe(self, messages, schemas, config, usage, reply=None, *, media_key=None):
         counts = usage_counts(usage)
         actual = counts["prompt"]
         if not actual:
@@ -551,20 +551,26 @@ class PromptCalibration:
                 output -= counts["reasoning"] or 0
             actual += max(0, output)
         self.measurement = dict(count=len(messages), digest=self._digest(messages, schemas, config),
-                                measured=actual, local=request_size(messages, schemas, config))
+                                measured=actual, local=request_size(messages, schemas, config), media_key=media_key)
 
-    def adjust(self, size, messages, config, schemas=(), *, compact=False):
+    def adjust(self, size, messages, config, schemas=(), *, compact=False, media=(0, None, 0)):
+        return self.projection(size, messages, config, schemas, compact=compact, media=media)[0]
+
+    def projection(self, size, messages, config, schemas, *, compact=False, media):
         row = self.measurement
         count = row.get("count")
-        if type(count) is not int or not 0 < count <= len(messages):
-            return size
+        # The measured prefix already includes its media. Changed references must
+        # never inherit an old image/audio charge or silently drop a new one.
+        fallback = (size + media[0], False)
+        if type(count) is not int or not 0 < count <= len(messages) or row.get('media_key') != media[1]:
+            return fallback
         if row.get("digest") != self._digest(messages[:count], schemas, config):
-            return size
+            return fallback
         if any(type(row.get(k)) is not int or row[k] <= 0 for k in ("local", "measured")):
-            return size
-        # A compact request replaces the tools. Reserve its own schema in full.
+            return fallback
+        # The compatibility protocol replaces the tools. Reserve its own schema in full.
         local = request_size(messages[:count], [], config) if compact else row["local"]
-        return row["measured"] + max(0, size - local)
+        return row["measured"] + max(0, size - local), True
 
 
 def context_usage_key(agent, image_reserve):
@@ -597,5 +603,6 @@ def context_usage_key(agent, image_reserve):
         getattr(config, "reasoning_effort", None), getattr(config, "grammar_mode", None),
         tuple(s.get("function", {}).get("name") for s in schemas), catalog, tuple(changes()) if changes else (),
         measurement.get("count"), measurement.get("digest"), measurement.get("measured"),
-        image_reserve, agent.context_chars, agent.context_tokens,
+        image_reserve, measurement.get('media_key'), getattr(config, 'image_detail', None),
+        agent.context_chars, agent.context_tokens,
     )

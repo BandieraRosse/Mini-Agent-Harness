@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from email.utils import parsedate_to_datetime
 from typing import Any
 
+from . import performance
 from .config import Config, _clean_key
 
 
@@ -430,6 +431,7 @@ class Transport:
                 _close_quietly(conn)
                 self._release_socket()
                 if reused and not self._is_cancelled() and (time.monotonic() - sent_at) < 1.0:
+                    performance.add('retry_count')
                     continue
                 raise
             except BaseException:
@@ -446,7 +448,11 @@ class Transport:
 
         def tracked_connect():
             connection._owner.check_cancelled()
-            connect()
+            start = time.monotonic()
+            try:
+                connect()
+            finally:
+                performance.add('connect_ms', performance.ms(start))
             # Keep a separate socket handle so shutdown interrupts buffered reads
             # even if the HTTPResponse owns its own makefile wrapper.
             sock = connection.sock
@@ -516,10 +522,14 @@ class Transport:
         return None
 
     def _sleep_retry(self, delay: float) -> None:
-        if self.cancel_event is not None:
-            self.cancel_event.wait(delay)
-        else:
-            time.sleep(delay)
+        started = time.monotonic()
+        try:
+            if self.cancel_event is not None:
+                self.cancel_event.wait(delay)
+            else:
+                time.sleep(delay)
+        finally:
+            performance.add('retry_wait_ms', performance.ms(started))
 
     def wait_retry(self, failure, attempt, progress, request_id, retry_after, *, reconnect_attempts=0):
         if (not progress["generated"]

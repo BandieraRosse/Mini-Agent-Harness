@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+from . import performance
 from .messages import PHASES
 from .inline_markup import resolve_inline_citations, sanitize_for_replay, sanitize_inline_markup
 from .native_search import CITATION_TYPES, Trace, include_sources
@@ -464,6 +465,14 @@ def _sync_tail_timeout(client, activity, ready, kind):
         _set_tail_timeout(client, None)
 
 
+def _first_output(kind, chunk):
+    if kind.endswith('.delta'):
+        return bool(chunk.get('delta'))
+    item = chunk.get('item')
+    return (kind == 'response.output_item.added' and isinstance(item, dict)
+            and item.get('type') in ('function_call', 'custom_tool_call', 'web_search_call'))
+
+
 def stream(client, response, callbacks, progress, phase_fields):
     on_text, on_tool = callbacks.text, callbacks.tool
     on_summary, on_thinking, on_reasoning = callbacks.summary, callbacks.thinking, callbacks.reasoning
@@ -634,6 +643,7 @@ def stream(client, response, callbacks, progress, phase_fields):
     try:
         for event in _events(response, "a Responses terminal event", terminal_events=terminal, activity=activity):
             kind, chunk = parse_event(event)
+            performance.event(output=_first_output(kind, chunk))
             searches.event(kind, chunk)
             if activity and kind.endswith(".delta"):
                 activity.delta(kind, chunk.get("delta"))

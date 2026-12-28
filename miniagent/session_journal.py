@@ -23,12 +23,32 @@ def signature(path):
     return stamp(path), stamp(journal_path(path))
 
 
+def append_event(data, counts):
+    messages = data['messages']
+    state = {key: data[key] for key in JOURNAL_FIELDS if key in data}
+    event = {'seq': data['_journal_seq'], 'message': messages[-1], 'state': state}
+    if counts is not None:
+        event['message_usage'] = counts
+    if rows := data.get('request_metrics', {}).get(str(len(messages) - 1)):
+        event['request_metrics'] = rows
+    # Only the active turn can change between appends.
+    key = str((data.get('active_turn') or {}).get('start'))
+    if key in data.get('turn_usage', {}):
+        event['turn_usage'] = {key: data['turn_usage'][key]}
+    return event
+
+
 def _merge_usage(data, event):
     if 'turn_usage' in event:
         row = event['turn_usage']
         if not isinstance(row, dict) or not isinstance(data.setdefault('turn_usage', {}), dict):
             raise ValueError('Invalid session journal usage')
         data['turn_usage'].update(row)
+    if 'request_metrics' in event:
+        groups = data.setdefault('request_metrics', {})
+        if not isinstance(groups, dict):
+            raise ValueError('Invalid request metrics')
+        groups[str(len(data['messages']))] = event['request_metrics']
     if 'message_usage' in event:
         rows = data.setdefault("message_usage", {})
         if not isinstance(rows, dict):
