@@ -1,49 +1,40 @@
 # Mini Agent Project Context
 
-MiniAgent is a lightweight terminal coding tool focused on reliable execution, efficient tool calls, and convenient daily use. Codex is a reference for core capabilities and interaction quality.
-
-这是仓库开发 Agent 的入口。项目以轻量、专业、可靠和高效为目标，逐步向 Codex 的核心工具能力靠拢。保持实现易维护，按实际需要引入抽象和依赖；教学演示不再是设计目标。模型接入与工具执行保持边界，便于后续扩展 OpenAI API。
+MiniAgent 是轻量终端编程助手，重视可靠执行、工具效率和日常体验，以 Codex 为能力参考，不以教学演示为目标。模型适配与工具执行保持边界。
 
 ## 开始工作
 
-1. 阅读本文件；项目使用方式见 [README.md](README.md)，完整文档导航见 [docs/README.md](docs/README.md)。
-2. 根据任务选择下面的专题，先读取相关实现与测试，再修改。无需一次读取全部文档。
-3. 开发流程、验证方式和文档更新规则见 [开发指南](docs/development.md)。
+先按任务读相关实现与测试，无需通读文档。[项目用法](README.md) · [文档索引](docs/README.md) · [开发指南](docs/development.md) · [工程规范](docs/standards.md)。跨项目参考：[轻量架构](docs/project-architecture.md) · [大型架构](docs/large-project-architecture.md)。
 
 ## 按任务导航
 
-| 任务 | 先读文档 | 主要代码 |
+实现相对 `miniagent/`，对应测试在 `tests/`。[领域与测试表](docs/architecture.md#跨模块状态与验证入口)标明状态所有者、提交点和失败边界。
+
+| 任务 | 先读文档 | 代码入口 |
 | --- | --- | --- |
-| 终端需求澄清、实验依据和权限边界 | [需求澄清](docs/clarification.md) | `miniagent/clarification.py`、`miniagent/prompts/clarify.md`、`tests/test_clarification.py` |
-| 语料库（可选 RAG）、Agent 和 Skill 管理 | [知识库与配置](docs/knowledge.md) | `miniagent/rag/`（默认禁用，`--enable-rag` 启用）、`profiles.py`、`management.py` |
-| 理解 Agent 循环、上下文、会话和恢复 | [架构](docs/architecture.md) | `miniagent/context.py`、`prompts/`、`core.py`、`reply.py`、`messages.py`、`budget.py`、`api.py`、`sessions.py` |
-| 配置模型、API key、启动与排错 | [使用指南](docs/usage.md)、[Gemini 接入运维记录](docs/gemini-integration-runbook.md) | `miniagent/config.py`、`settings.py`、`cli.py`、`model_menu.py`、`commands.py`、`capabilities.py`、`api.py`、`transport.py` |
-| 浏览器与集中存储 | [使用指南](docs/usage.md#本地浏览器)、[架构](docs/architecture.md#会话与恢复) | `miniagent/web.py`、`web_assets/`、`storage.py`、`sessions.py` |
-| 媒体输入、截图与附件恢复 | [图片输入](docs/usage.md#图片输入)、[架构](docs/architecture.md) | `miniagent/images.py`、`capture.py`、`core.py`、`sessions.py` |
-| Skill 创建、安装、发现和读取 | [使用指南](docs/usage.md#agent-skills)、[架构](docs/architecture.md) | `miniagent/skills.py`、`skill_admin.py`、`system_skills/`、`core.py`、`tools/registry.py` |
-| 文件工具、补丁、命令和后台任务 | [工具参考](docs/tools.md) | `miniagent/tools/`、`processes.py`、`security.py` |
-| 终端显示、输入、快捷键和审批 | [终端交互](docs/terminal.md) | `miniagent/ui.py`、`terminal_app.py`、`input.py`、`presentation.py` |
-| 智能审批可行性（暂缓） | [审批设计提案](docs/approval-review-plan.md) | 仅设计，不改变现有权限 |
-| 终端与流式响应验收 | [实施清单](docs/terminal-plan.md) | `miniagent/terminal_app.py`、`presentation.py`、`api.py`、`chat.py`、`responses.py`、`protocol.py` |
-| 构建、分发、安装和升级 | [分发与安装](docs/distribution.md) | `scripts/`、`pyproject.toml` |
-| 了解已有验证及其局限 | [验收记录](docs/validation.md) | `tests/` |
-| 目标执行、长会话性能与 SWE-bench 对照 | [Harness 实验](docs/goal-harness-experiment.md) | `miniagent/goals.py`、`miniagent/events.py`、`experiments/` |
+| 回合、上下文、会话 | [架构](docs/architecture.md) | `core.py`、`reply.py`、`messages.py`、`budget.py`、`compaction.py`、`sessions.py` |
+| 模型、启动与排错 | [使用指南](docs/usage.md)、[Gemini 运维](docs/gemini-integration-runbook.md) | `cli.py`、`config.py`、`settings.py`、`capabilities.py`、`api.py`、`transport.py` |
+| 终端与流式响应 | [交互](docs/terminal.md)、[历史清单](docs/terminal-plan.md) | `ui.py`、`terminal_app.py`、`terminal_stream.py`、`input.py`、`presentation.py`、`chat.py`、`responses.py` |
+| 文件、命令、后台任务 | [工具参考](docs/tools.md) | `tools/`、`processes.py`、`command_output.py`、`security.py` |
+| 浏览器与附件 | [浏览器](docs/usage.md#本地浏览器)、[图片](docs/usage.md#图片输入) | `web.py`、`web_assets/`、`storage.py`、`images.py`、`capture.py` |
+| Skill、Agent、可选 RAG | [Skills](docs/usage.md#agent-skills)、[知识库](docs/knowledge.md) | `skills.py`、`skill_admin.py`、`system_skills/`、`profiles.py`、`rag/`（默认关闭） |
+| 澄清与审批 | [澄清](docs/clarification.md)、[审批提案](docs/approval-review-plan.md) | `clarification.py`、`prompts/clarify.md`；智能审批暂缓，不改变权限 |
+| 目标与评测 | [Harness 实验](docs/goal-harness-experiment.md)、[验收记录](docs/validation.md) | `goals.py`、`events.py`、仓库 `experiments/` |
+| 安装与发布 | [分发指南](docs/distribution.md) | 仓库 `scripts/`、`pyproject.toml` |
 
 ## 开发约定
 
-- Python 3.10+；核心优先使用标准库，终端直接依赖 `prompt-toolkit`，Skill 元数据由 `ruamel.yaml` 解析。新增依赖或抽象需改善可靠性、效率或维护成本，保持安装和分发轻量。
-- `miniagent/` 是实现，`agent.py` 是兼容入口，`tests/` 是自动验证，`docs/` 是专题说明。
-- 保持工具调用与 `tool_call_id` 对应的结果完整；恢复会话不能重放历史命令。新增工具同步维护 schema、参数校验、分派和相关测试。
-- **旧会话最小兼容维护边界**：工具重构或退役时不长期保留旧工具的 schema 与执行实现；旧会话续聊时若模型再次调用已退役工具，直接走默认 `UNKNOWN_TOOL` 报错由模型改用当前工具继续，不阻断对话。仅在只读展示、摘要、上下文观察投影与统计侧（如 `presentation.py`、`budget.py`、`history_preview.py`、`usage.py` 的 `LEGACY_EDIT_TOOLS`）保留旧工具名识别，保证旧历史渲染与压缩正常；协议回放侧（如 `tool_protocol.py` 的 `replay_items()`）对存档的旧格式消息（如历史 `custom_tool_call`）保留最小安全降级，避免恢复旧会话抛异常。
-- 优先使用显式消息阶段和回合控制信号。缺少阶段时，协议正常完成且具有有效正文的回复可以进入收尾检查。不能仅凭没有 tool call 判定结束。必需后台任务的终态必须先返回给模型。所有模型默认共用 256k token 估算窗口。
-- 当前不实现交互式子进程 stdin/PTY 或安全沙箱；按轻量工具的核心执行能力推进。
-- 文件修改和命令执行沿用现有审批边界；不要把 Shell 描述为安全沙箱。密钥不得写入日志、会话、文档或提交。
-- 行为变化同步更新对应专题；导航变化同步更新本文件与文档索引。验收记录只写实际执行过的验证，并区分历史记录与当前结果。
-- 开发质量检查见 [开发指南](docs/development.md#质量检查)。Windows 原生环境直接运行 `python scripts/dev.py check`，无需安装 Make。Linux/macOS 可用 `make check` 或同等的 Python 入口。首次使用先运行 `python scripts/dev.py dev` 或 `make dev`。新增或变差的复杂度超标项应先按职责重构，必要例外交代原因并审查基线差异。
-- 默认 `python scripts/dev.py test`（同 `test-fast`）只跑快速集。迭代时按影响范围补专项测试，`test-changed --list` 先预览。提交前运行 `git diff --check`、`git diff --cached --check` 和 `python scripts/dev.py check`（复杂度、Ruff、快速集）；已启用仓库 pre-commit 时由钩子执行暂存检查和 `check`，不重复跑。完整核验可选：`test-full` 或 `check-full`，不要把全量回归放到发布阶段。Make 有同名入口。
-- 测试默认 2 个线程调度独立解释器，`--jobs 1` 串行对照。保持同一集合的用例与断言一致，不自动重试、跳过失败或在同一进程并发修改全局状态。
-- 功能分支可用 `python scripts/dev.py test-changed --base main --list` 预览选测范围。用 `python scripts/dev.py test-profile` 定位慢项，用 `python scripts/dev.py test-repeat --count 5 测试全名` 复现偶发失败。
-- 以终端为主，本地浏览器仅有限支持，不要求新功能同步适配。浏览器专属测试不加入默认回归；涉及浏览器时按需运行 `make test-browser` 或 `python scripts/dev.py test-browser`。共享逻辑在完整回归中验证。
+- Python 3.10+，`agent.py` 为兼容入口。核心优先标准库，终端用 `prompt-toolkit`，Skill 元数据用 `ruamel.yaml`。新增依赖和抽象须有实际收益，保持轻量。
+- 工具调用与 `tool_call_id` 结果完整配对，恢复不重放历史命令。新工具同步 schema、校验、分派与测试。退役工具不保留执行路径或 schema；新调用返回 `UNKNOWN_TOOL`，旧会话仅保留只读展示、统计、观察投影和协议回放的[最小安全降级](docs/architecture.md#编辑协议与回合证据)。
+- 优先显式阶段和回合信号；无阶段时协议正常完成且有有效正文才能进入收尾检查。不能仅凭没有工具调用判定结束。必需后台任务终态先返回模型。所有模型默认使用 256k 估算窗口。
+- 保持文件和命令审批边界；Shell 不是沙箱。当前不实现安全沙箱或交互式子进程 stdin/PTY。密钥不得进入日志、会话、文档或提交。
+- 行为变化同步专题，导航变化同步本文件与文档索引。验收记录只写实际验证，区分历史与当前结果。复杂度新增或变差先按职责重构，必要例外说明原因并审查基线差异。
+
+## 验证
+
+Windows 原生用 `python scripts/dev.py <任务>`，其他平台也可 `make <任务>`。首次 `dev`；默认 `test` 只跑快速集，按影响补专项，`test-changed --list` 预览，`audit --changed` 查阅读成本。保持测试、断言和进程隔离，不自动重试或跳过失败。终端优先，浏览器有限支持，专属测试按需 `test-browser`。
+
+提交前 `git diff --check`、`git diff --cached --check`、`python scripts/dev.py check`。仓库钩子启用时由其执行后两项，不重复跑。可选 `check-full` 完整核验，不推迟到发布时。
 
 ## 正式发布
 
@@ -53,12 +44,9 @@ MiniAgent is a lightweight terminal coding tool focused on reliable execution, e
 
 ## Windows / PowerShell 文本编辑
 
-- 本仓库主要在原生 Windows / PowerShell 下开发，以下约定供 Codex 等开发 Agent 遵循。源码、Markdown、JSON、TOML 等文本按 UTF-8 处理，不依赖 Windows PowerShell 5.1 的默认编码。
-- 使用 `Get-Content`、`Set-Content`、`Out-File` 处理文本时显式指定 UTF-8；不要用默认编码的重定向写入仓库文件。PowerShell 5.1 的 `-Encoding UTF8` 会写入 BOM；写回时保留原文件 BOM 状态，必要时使用显式配置编码的 .NET 或 Python 文件 API。
-- 不要将含中文或其他非 ASCII 字符的 PowerShell here-string 经管道传给 `python -` 等原生程序。管道标准输入与文件编码是不同边界，仅指定 Python 文件编码不能防止字符损坏；此类脚本优先用 `apply_patch` 创建 UTF-8 脚本文件后执行。
-- 小范围编辑优先使用 `apply_patch`。脚本化修改优先使用结构化定位或短 ASCII 锚点，避免经 PowerShell 传递长中文段落做精确替换。Python 读写显式指定 `encoding="utf-8"`，已有 BOM 时使用 `utf-8-sig`；保留原有 CRLF/LF 和 BOM，注意文本 API 的默认换行转换，不做无关的全文件重写或编码规范化。
-- 精确匹配或补丁失败后，先以 UTF-8 重新读取相关区域，核对磁盘上的内容后再修改，不猜测原文或反复重试旧文本。发现乱码或问号替换时，停止受影响的写入，先修正传输或解码方式。
-- 修改后查看 `git diff` 并运行 `git diff --check`，确认中文可读、改动范围正确，没有意外 BOM、换行变化或无关重写；文档修改另检查相关链接与内容一致性。
+- Windows PowerShell 5.1 读写源码、Markdown、JSON、TOML 显式 UTF-8，不用默认重定向写文件。`-Encoding UTF8` 写入带 BOM；保留原 BOM 与 CRLF/LF，必要时用显式编码的 Python 或 .NET API。
+- 非 ASCII here-string 不经管道传给 `python -`，改用 UTF-8 脚本。小改用精确编辑，批处理优先结构定位或短 ASCII 锚点。
+- 匹配失败先以 UTF-8 重读，不猜原文；发现乱码或问号替换停止受影响的写入并修正编码。检查 `git diff`、中文、换行和改动范围；文档另核对链接与内容。
 
 ## 指令与文档的加载边界
 

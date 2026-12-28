@@ -29,7 +29,7 @@ python -m miniagent --help
 不要为每个历史问题永久追加一条系统指令。先复现并定位责任：
 
 1. 能由程序确定的权限、状态和完成条件由运行时检查；协议标记留在适配层。
-2. 调用格式、参数与分页写入工具定义；特定失败和罕见返回值的解释放在当次结果中，例如 `next_action`。检查普通函数和自定义语法两条路径。
+2. 调用格式、参数与分页写入工具定义；特定失败和罕见返回值的解释放在当次结果中，例如 `next_action`。检查现行函数与旧会话回放路径。
 3. 仅某类能力需要的行为放进按可见工具筛选的章节；特定领域的工作方法优先放在 Skill 中。新增或改名章节同步检查 `prompts.py` 的标题映射。
 4. 只有跨任务的行为原则进入常驻指令。说明失败证据、已有规则为何不足，并优先合并或替换。不能把权限保障移交给提示词。
 
@@ -47,6 +47,8 @@ python -m miniagent --help
 ```
 
 每组使用独立临时目录、合成数据与不保存的会话，先只读搜索，再诊断、修改两文件并验证。`--extended` 增加第三步：外部重置文件后制造编辑冲突、重读两文件、修正并验证后台任务终态。只接受固定的 `verify` 命令并映射到预设检查，不将模型生成的命令交给 Shell。每任务最多 9 轮，单次输出上限 4,096。`--pairs` 支持 1–20 对，默认一对，多对交替先后顺序。`--max-total-tokens` 默认 150,000，按单次运行跨组累计输入与输出；请求前估算预留、返回后按上报值扣减，缺失输入或输出用量则阻止下一次请求。估算误差和协议重试意味着这不是硬性账单上限。
+
+### A/B 结果、费用与一次性授权
 
 结果首行为 JSON，其后是 Markdown 表格。`failures` 列出失败检查，`sequence` 只含白名单工具名（其余为 `other`），不输出参数、回复、工具正文或认证信息。`format_ok` 单独记录原格式要求；数值匹配允许空格、冒号和 Markdown 表格，不等于任意自然语言理解。`cached`、`reasoning` 缺失为 `null`，不是零；`requests` 为成功返回的逻辑请求，`calls` 含自动轮询。失败或预算中断时退出码非零，已返回的用量仍计入 `total` 和 `by_variant`。`matched` 和 `change_percent` 仅比较双方全部任务通过的配对（新版相对旧版）。单次对照不能证明普遍的性能差异。
 
@@ -145,8 +147,10 @@ Windows 直接运行 `python scripts/dev.py dev` 安装开发依赖，再运行 
 | `python scripts/dev.py run` | `make run` | 准备终端依赖，启动当前源码 |
 | `python scripts/dev.py install` | `make install` | 安装或刷新终端依赖 |
 | `python scripts/dev.py dev` | `make dev` | 准备终端依赖并以可编辑模式安装项目及开发依赖 |
-| `python scripts/dev.py check` | `make check` | 提交检查：复杂度、Ruff 和快速集 |
-| `python scripts/dev.py check-full` | `make check-full` | 可选：复杂度、Ruff 和完整回归 |
+| `python scripts/dev.py check` | `make check` | 提交检查：静态门禁、增量审计和快速集 |
+| `python scripts/dev.py check-full` | `make check-full` | 可选：相同静态检查和完整回归 |
+| `python scripts/dev.py check-docs` | `make check-docs` | UTF-8、相对链接、章节和索引 |
+| `python scripts/dev.py audit` | `make audit` | 规模、函数与章节阅读成本；可加 `--changed`（Make 用 `ARGS=--changed`） |
 | `python scripts/dev.py complexity` | `make complexity` | 检查复杂度基线 |
 | `python scripts/dev.py test-changed` | `make test-changed` | 按改动选择测试，可加 `--base` 和 `--list`，Make 用 `ARGS="--base main --list"` |
 | `python scripts/dev.py test-profile` | `make test-profile` | 串行分析完整回归耗时和子进程启动次数 |
@@ -159,9 +163,7 @@ Windows 直接运行 `python scripts/dev.py dev` 安装开发依赖，再运行 
 
 Windows 排查编码问题时，可在已激活的虚拟环境中用 `python -c "import sys; print(sys.version, sys.stdout.encoding)"` 确认输出编码，再用 `python -X utf8 -m unittest discover -s tests -q` 复测。
 
-- `check` 依次运行 `python scripts/check_complexity.py`、`python -m ruff check miniagent scripts tests agent.py` 和快速集。
-- `make complexity` 使用固定版本 Lizard 检查核心包。函数 CCN、有效行数、参数数目和模块物理行数的建议值分别是 10、50、5 和 500，超过 15、80、7 和 700 则需要例外，超过 25、120、10 和 1000 时重点审查。
-- `scripts/complexity.json` 逐项保留历史上限。新增超标项或已有超标项变差会使检查失败。用 `python scripts/check_complexity.py --snapshot` 查看候选基线，人工核对迁移与例外后收紧上限。不要自动覆盖基线来消除失败。
+- `check` 依次运行核心复杂度、`python -m ruff check miniagent scripts tests experiments agent.py`、`python -m scripts.audit --changed` 和快速集。文档与测试文件大小始终全量检查；[审计范围与例外规则](standards.md)区分硬门禁和非阻塞提醒。
 - `make coverage` 等价于 `python -m coverage run -m unittest discover -s tests -q` 后执行 `python -m coverage report`，报告包含分支。根据未覆盖的行为补测试，不以拆短函数代替验证。
 
 ## 编辑回放与离线统计

@@ -112,7 +112,7 @@ curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install
 通过 [Agent Skills](docs/usage.md#agent-skills) 加载项目或个人工作流程。运行 `miniagent --list-skills` 查看，任务开头用 `$名称` 指定。内置 `$skill-creator` 和 `$skill-installer`，也可用 `miniagent skill --help` 查看无需模型的管理命令。
 
 - 中间消息与最终答复分离；没有工具调用也可以继续执行，必需后台任务终态未返回时不能收尾。
-- 文件列表、[字面与逐行正则搜索](docs/tools.md#文件读取与查找)、glob 过滤和分页读取，独立读取最多 4 路并行；新建文件、精确替换、唯一上下文补丁，审批后复查内容变化。
+- 文件列表、[字面与逐行正则搜索](docs/tools.md#文件读取与查找)、glob 过滤和分页读取，独立读取最多 4 路并行；整文件写入、单文件多处精确替换，审批后复查内容变化。
 - 执行测试/构建，长命令自动返回任务 ID、等待式轮询、输出头尾保留、独立超时和取消。
 - 工具失败返回明确错误码和恢复建议，区分审批拒绝、编辑冲突、命令失败及未知结果。
 - 默认信任当前运行，可用 `--ask` 逐次确认或 `--read-only` 只读分析；确认模式下可记住本会话的完整命令，Ctrl+C 中断后继续输入。
@@ -130,12 +130,14 @@ curl -fsSL --connect-timeout 10 --max-time 15 http://124.221.221.10:8765/install
 
 - [Agent 开发入口](AGENTS.md)：项目约定、任务导航和按需阅读入口。
 - [文档索引](docs/README.md)：文档分工与使用、维护路径。
+- [工程与文档规范](docs/standards.md)：复杂度、阅读成本、检查与例外。
+- 可独立复用的架构准则：[轻量软件项目](docs/project-architecture.md) · [大型软件项目](docs/large-project-architecture.md)。
 - [开发指南](docs/development.md)：本地开发、验证和文档维护规则。
 - [使用指南](docs/usage.md)：安装、密钥、模型、输入、恢复和排错。
 - [终端交互](docs/terminal.md)：摘要/详情、快捷键、中文编辑及 Codex 源码参考。
 - [分发与安装](docs/distribution.md)：标准库分发服务、Linux/Windows/Termux 安装、更新和离线使用。
 - [架构](docs/architecture.md)：上下文、Agent 循环、检查点与权限边界。
-- [工具参考](docs/tools.md)：参数、分页、补丁及执行限制。
+- [工具参考](docs/tools.md)：参数、分页、文件编辑及执行限制。
 - [验收记录](docs/validation.md)：自动测试与真实 API 验证。
 
 ```bash

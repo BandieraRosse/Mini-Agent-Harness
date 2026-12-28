@@ -38,6 +38,8 @@
 
 首次冻结原表与补跑过程均保留在[实验记录](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/docs/sweclar.md)，逐项裁决依据见[裁决记录](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/docs/sweclar-adjudication.md)。0.6.6 G2-W+ 全 49 题裁决 CS 范围为 62.79%–63.20%。
 
+### 配对比较、产品取舍与适用限制
+
 以下 0.6.6 差值只用两组都有相应分数的同一道题（CS 按裁决口径，RU 均为全 49 对），单位为百分点。区间按题配对重采样 10000 次。
 
 |配对|CS 差值（题数）|RU 差值（题数）|产品取舍|
@@ -54,4 +56,10 @@
 
 **适用限制。** 补跑与跨批复测引入了不同服务时段与中断恢复重试差异；裁决版属于事后、非盲 AI 辅助裁决，应与 P1 自动复核口径并读。G0、G2 与 Pi-Matched 均为分时追加，任务已经使用过，模拟客户、监督和判分使用同一模型，真人负担未测。原研究验证了整套工作流，主线仅吸收只读查证、主流程优先及简问早停，省去多候选排序、实验严格模式与判分依赖。此精简实现尚未单独进行基准评测，表中数值不能当作上线后的预期提升。
 
-[逐批协议与表格](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/docs/sweclar.md) · [裁决记录](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/docs/sweclar-adjudication.md) · [Pi-Matched 对照](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/docs/pi-matched.md) · [数据字典](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/docs/data.md) · [离线复算与真实环境](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/REPRODUCIBILITY.md)
+### 实验归档
+
+- [逐批协议与表格](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/docs/sweclar.md)
+- [裁决记录](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/docs/sweclar-adjudication.md)
+- [Pi-Matched 对照](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/docs/pi-matched.md)
+- [数据字典](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/docs/data.md)
+- [离线复算与真实环境](https://github.com/BandieraRosse/Miniagent-SWE-Clar/blob/c02e4f9d6744a38c71c8d0dc4b512093003c9fe9/REPRODUCIBILITY.md)

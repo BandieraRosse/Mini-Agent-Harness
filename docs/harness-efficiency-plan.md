@@ -1,5 +1,7 @@
 # 通用编码工具效率改进计划
 
+> 历史实施记录。工具集合、默认参数和预算以[工具参考](tools.md)为准。
+
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)
 
 **状态：P0、P1（含 RAG 隔离默认禁用）、P2、P3、P4 与 P5 已全部实施。** 本文档记录面向日常通用编码场景的 Harness 工具效率改进路线，目标是在不削弱 MiniAgent 原子写入、跨平台检索、安全边界与审批机制的前提下，降低无效工具调用、减少上下文膨胀、稳定 Prompt Cache 命中并消除编辑摩擦。
@@ -85,6 +87,8 @@
 17. **压缩阶段过期 `read_file` 快照联合识别与降权（已完成）**
     - 位置：`miniagent/tools/files.py`、`miniagent/stale_reads.py`、`miniagent/compaction.py`、`miniagent/core.py`、`miniagent/prompts/compact.md`
     - 落地：`read_file` 在归档结果记录 `mtime_ns`（`model_observation()` 剥离，不发给模型）；压缩时 `stale_read_ids()` 联合历史写入/覆盖式重读与磁盘文件当前 `mtime_ns` 判定过期快照，在索引标注 `[stale]` 并在 `apply_plan()` 自动 `recent` 阶段跳过纯过期读档组、裁剪混合组中的过期读档至单行存根（显式 `keep` 与 `check_view` 调用配对仍完全保留）。
+
+### P5 续：参数兼容与定位切片
 
 18. **入参宽容归一化与 `list_symbols` 彻底退役（已完成）**
     - 位置：`miniagent/tools/registry.py`、`miniagent/tools/files.py`、`miniagent/clarification.py`、`miniagent/collaboration.py`、`docs/tools.md`

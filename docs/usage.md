@@ -24,6 +24,8 @@ miniagent --search --ask
 miniagent web --no-search
 ```
 
+### 本地搜索与外部请求
+
 网页读取和本地 Bing 搜索无需搜索密钥。Bing 查询词和域名条件发送给 cn.bing.com。先请求 RSS，结果为空、相关性低或域名过滤后无匹配时，可改写一次查询再查 RSS，仍不足时尝试 HTML。网络或格式异常可直接尝试 HTML。一次搜索最多发出 3 次请求，各自审批。拒绝审批、验证码、HTTP 401、403 或 429 会停止搜索。
 
 建议每次只查一个主题。例如先查“大模型发布”发现线索，再按精确型号搜索，最后用 `web_fetch` 查看官方公告。用 `domains` 指定允许的来源。搜索结果的相关性评分只衡量主题匹配，RSS 日期可能反映抓取或更新。问“本周发布”时还要核对原文发布日期。
@@ -88,19 +90,27 @@ miniagent --no-save --plain
 miniagent --update-plan
 ```
 
+### API 地址、路由与模型选择
+
 `--base-url` 可填服务根路径、API 前缀或完整接口路径。`openai` 来源的根地址自动补 `/v1`。在 `auto` 模式下，官方 DeepSeek、OpenAI 和内置中转 8443 默认使用 Responses。8445 和其他自定义网关默认使用 Chat Completions。完整路径 `/responses` 或 `/chat/completions` 锁定对应协议。两个同前缀接口共用密钥。仅允许 HTTPS，本机 loopback 可用 HTTP。
 
 用 `/api` 查看生效协议，`/api chat` 或 `/api responses` 强制选择，`/api auto` 恢复自动。启动参数 `--api-mode auto|responses|chat` 可覆盖协议偏好。仅在自动模式且接口明确拒绝 Responses 时回退 Chat。收到内容后断流、认证失败、限流或超时都不会触发跨协议重发。
 
 `/model` 默认选中当前模型。列表顶部的「切换 API 来源 / 编辑网关地址」可选择 DeepSeek API 或 OpenAI 兼容 API，后者可修改地址。确认更换来源或地址后立即新建会话并打开新来源的模型列表；此时退出列表会沿用新来源的默认或上次所选模型。原样确认不重置会话。
 
-同一来源下先选模型，再按模型能力决定是否选择思考档位。增强终端在档位选择时按 Esc 返回模型列表，手动指定模型时返回名称输入框。确认前保留原模型。在默认 CLIProxy 网关下，同一模型带 `-low/-medium/-high/-xhigh/-max` 后缀的多个变体会折叠为同一基础模型条目，第二步只列出网关实际返回的档位并直接映射到对应后缀 ID（不再重复发送 `reasoning.effort`）；单变体后缀模型、专用模型、已下线模型及 `claude-haiku-*` / `*-flash-lite` / `*-thinking` 等固定模式模型会跳过第二步。其余通过请求参数控档的模型（如 GPT、DeepSeek 或自定义网关模型）按来源和模型记忆档位：`auto` 沿用上游默认（对已知模型族会在菜单中标注上游默认档位），DeepSeek 可选 `none/low/high/max`，OpenAI 兼容来源按已知模型族裁剪交互菜单（如 `gpt-6.3-astra`、`gpt-6.2-*`、`gpt-6.1-sol`、`gpt-6-astra` 在 Responses 下提供 `low/medium/high/xhigh/max`、`gpt-6-luna`/`gpt-6-sol` 另含 `none`，Chat 协议隐藏 `max`，未知/自定义模型回退展示完整 `none/low/medium/high/xhigh/max`）。直接使用 `/model claude-opus-5-5 high`、`/model gpt-6.3-astra max` 或 `--reasoning-effort max` 也可指定任意合法档位，不受交互菜单裁剪限制。旧配置中已选的 Responses Luna 首次迁移保留 high。
+同一来源下先选模型，再按模型能力决定是否选择思考档位。增强终端在档位选择时按 Esc 返回模型列表，手动指定模型时返回名称输入框。确认前保留原模型。在默认 CLIProxy 网关下，同一模型带 `-low/-medium/-high/-xhigh/-max` 后缀的多个变体会折叠为同一基础模型条目，第二步只列出网关实际返回的档位并直接映射到对应后缀 ID（不再重复发送 `reasoning.effort`）；单变体后缀模型、专用模型、已下线模型及 `claude-haiku-*` / `*-flash-lite` / `*-thinking` 等固定模式模型会跳过第二步。
+
+其余通过请求参数控档的模型（如 GPT、DeepSeek 或自定义网关模型）按来源和模型记忆档位：`auto` 沿用上游默认（对已知模型族会在菜单中标注上游默认档位），DeepSeek 可选 `none/low/high/max`，OpenAI 兼容来源按已知模型族裁剪交互菜单（如 `gpt-6.3-astra`、`gpt-6.2-*`、`gpt-6.1-sol`、`gpt-6-astra` 在 Responses 下提供 `low/medium/high/xhigh/max`、`gpt-6-luna`/`gpt-6-sol` 另含 `none`，Chat 协议隐藏 `max`，未知/自定义模型回退展示完整 `none/low/medium/high/xhigh/max`）。直接使用 `/model claude-opus-5-5 high`、`/model gpt-6.3-astra max` 或 `--reasoning-effort max` 也可指定任意合法档位，不受交互菜单裁剪限制。旧配置中已选的 Responses Luna 首次迁移保留 high。
+
+### 思考显示与消息阶段诊断
 
 `/thinking auto` 优先展示返回的思考文本，其次显示公开摘要。`full` 默认展开，`summary` 仅看公开摘要，`off` 隐藏文本。这是显示偏好，推理用量与会话回放独立处理。启动时可用 `--thinking-display`。
 
 排查模型是否提供阶段信号时，可运行 `miniagent --provider openai --model gpt-6.2-sol --phase-diagnostics`。该选项默认关闭；启用后，终端在收到无阶段正文时显示诊断，包括接口类型、结束原因、常见位置是否出现阶段字段，以及正文标记是否被采纳。成功回复的阶段诊断不写入会话文件。它只反映客户端看到的响应，不能单独判断是模型还是网关漏发。
 
 Chat Completions 流解析失败时，会话 `last_failure.stream` 记录事件计数、生成状态、是否读到 [DONE] 等信息。启用 `--phase-diagnostics` 后还保存最近五个 JSON 事件的结构摘要，包括已知字段名、文本长度、工具数量、结束原因及用量标记。摘要不记录正文、工具参数、未知字段名或请求头。
+
+### 模型名单与网关能力
 
 提供 `deepseek` 和 `openai` 两种来源，后者使用 OpenAI 兼容接口及服务 API key。默认模型分别为 `deepseek-flash` 和 `gpt-6.3-astra`。显式指定的模型优先于已保存的选择，两者都未指定时使用默认模型。`login`、`logout`、`login-status` 和 `--account` 已移除。
 
@@ -116,7 +126,9 @@ Windows、Linux 和 Termux 使用同一发布包和同一内置默认地址。�
 
 ### Google AI Pro 模型
 
-从 `/model` 顶部选择 OpenAI 兼容 API 并确认 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Antigravity 提供的 Claude 5.5（`claude-opus-5-5-{high,medium,low}`、`claude-sonnet-5-5-{high,medium,low}`）。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。离线候选包含 Gemini 4 的 `neon`、`helium`、`hydrogen`、`carbon`，以及 3.8 Flash Tiered、3.5 Flash Lite、旧版 3.1/3 系列和 `claude-opus-5-5-high`、`claude-sonnet-5-5-high`。`gemini-4-argon-high` 和 `gemini-3.8-flash-high` 仅在网关返回或已选中时显示，也可手动输入。Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。如果连接了配置有独立 Anthropic 订阅的其他网关，固定名单仍保留对应直连 Claude 型号的分组排序。具体可用性以网关和账号为准。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
+从 `/model` 顶部选择 OpenAI 兼容 API 并确认 CLIProxy 地址，通过 `/settings` 保存 CLIProxy 的客户端 API key，再用 `/model` 刷新并选择 Gemini 或 Antigravity 提供的 Claude 5.5（`claude-opus-5-5-{high,medium,low}`、`claude-sonnet-5-5-{high,medium,low}`）。网关会按账号权限、服务配置和模型别名公布目录，MiniAgent 显示所有返回的 ID。离线候选包含 Gemini 4 的 `neon`、`helium`、`hydrogen`、`carbon`，以及 3.8 Flash Tiered、3.5 Flash Lite、旧版 3.1/3 系列和 `claude-opus-5-5-high`、`claude-sonnet-5-5-high`。`gemini-4-argon-high` 和 `gemini-3.8-flash-high` 仅在网关返回或已选中时显示，也可手动输入。
+
+Google 账号授权保存在 CLIProxy 服务器，由 Antigravity 路由处理。如果连接了配置有独立 Anthropic 订阅的其他网关，固定名单仍保留对应直连 Claude 型号的分组排序。具体可用性以网关和账号为准。 [Google Antigravity 模型说明](https://antigravity.google/docs/models) · [Gemini 接入运维记录](gemini-integration-runbook.md)
 
 ## 本地浏览器
 
@@ -280,11 +292,13 @@ miniagent --resume SESSION_ID --goal
 
 Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端命令参考，并非所有条目都会出现在默认菜单。
 
+### 会话、任务与后台进程命令
+
 | 命令 | 行为 |
 | --- | --- |
 | `/help` | 帮助和快捷键 |
-| `/clear` | 保存旧会话、清屏并开始新会话，不改项目文件 |
-| `/new` | 保存旧会话并开始新会话，保留终端滚动记录 |
+| `/clear` | 保存旧会话、停止旧后台任务、清屏并开始新会话，不改项目文件 |
+| `/new` | 保存旧会话、停止旧后台任务并开始新会话，保留终端滚动记录 |
 | `/session [关键词]`、`/sessions` | 搜索当前项目的会话标题和对话正文，选择会话打开 |
 | `/manager [关键词]` | 选择会话、搜索、查看其他工作区、归档、清理与存储统计 |
 | `/view [ID]` | 只读查看，默认 latest |
@@ -295,9 +309,16 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 | `/goal [目标]` | [设置或查看目标](#目标模式)，用 `/goal resume` 恢复，`/goal clear` 清除 |
 | `/jobs` | 查看进程详情；增强终端有运行中的进程时可选择并确认停止 |
 | `/cancel JOB_ID` | 停止指定的后台任务及其子进程 |
+| `/shell` | 在工作区打开本机交互 Shell；用 `exit` 返回，仅限可写的前台终端，不接受参数 |
+| `/sudo [once\|status\|off]` | [Linux 前台授权](terminal.md#linux-管理员授权)，默认 30 分钟。`once` 限一次，`status` 查看，`off` 撤销；任务中仅支持查看和撤销 |
 | `/save` | 保存；`--no-save` 下提示当前不保存 |
 | `/compact [本次压缩要求]` | 立即压缩较早上下文，例如 `/compact 保留设计决策和未通过的测试`。要求只指导本次摘要和保留策略，不会自动启动任务。 |
-| `/model` | 顶部切换来源或编辑网关，列表中选择模型和思考档位。直接切换用 `/model 名称 [档位]`，强制刷新远端列表用 `/model refresh` |
+
+### 模型、接口和权限命令
+
+| 命令 | 行为 |
+| --- | --- |
+| `/model` | 同一来源切模型保留上下文；切换来源或更换地址会停止旧后台任务、清除会话审批规则并新建会话。列表中选择模型和思考档位。直接切换用 `/model 名称 [档位]`，强制刷新远端列表用 `/model refresh` |
 | `/update` | 手动检查并安装 MiniAgent 更新（便携版默认每次交互启动都在后台检查，可用 `--no-update-check` 跳过） |
 | `/api` | 查看或切换 auto、responses、chat |
 | `/thinking` | 查看或切换 auto、full、summary、off |
@@ -305,6 +326,11 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 | `/provider` | 兼容入口，支持 `/provider deepseek` 或 `/provider openai`，保存选择并开始新会话 |
 | `/permissions` | 选择 ask/trust/read-only；`rules` 查看本会话记住的命令，`reset` 清除 |
 | `/search` | 查看或选择 auto、native、bing、exa、off |
+
+### 状态、用量与附件命令
+
+| 命令 | 行为 |
+| --- | --- |
 | `/status` | 查看完整目录、会话 ID 与消息数、接口、能力和输入输出限制。增强终端和 Web 省去底栏已有信息，不写入对话区；普通模式保留模型、权限、保存状态和统计。 |
 | `/usage summary`、`/usage logs` | 精确用量、流量和 Grammar 路由诊断；最近 10 条压缩诊断（兼容 `/logs`） |
 | `/media` | 添加附件、粘贴或截图，兼容 `/image` |
@@ -315,6 +341,8 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 | `/usage turns` | 按任务查看已收到的模型回复次数、输入、缓存命中、输出和推理 token。自动压缩计入对应任务，手动压缩仅计入会话总量。 |
 | `/paste` | 普通输入下进入多行模式，`/end` 提交 |
 | `/quit`、`/exit` | 保存并退出 |
+
+### 工具详情、压缩与运行中排队
 
 安装包默认带上 `prompt-toolkit`：输入 `/` 显示中文命令菜单，方向键选择、Tab 补全、Enter 执行；Alt+Enter 或 Ctrl+J 换行。中文、英文及常见组合字符使用一致的光标与删除规则。原 `/approval` 作为 `/permissions` 的兼容别名保留。
 
@@ -330,6 +358,8 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 
 普通输入可用行末 `\` 续行，或 `/paste`。默认使用 `trust` 模式，文件修改和命令执行无需逐次批准，仍显示修改或命令预览；`--trust` 可显式指定相同模式。需要逐次审批时使用 `--ask` 或 `/permissions ask`。重定向输入不显示交互提示；在 `ask` 模式下，无法交互审批的修改和命令会被拒绝，默认 `trust` 模式仍允许执行。
 
+### 暂停、继续与等待命令
+
 只读分析可以用 `--read-only` 启动，或输入 `/permissions read-only`；该模式不允许文件修改或 Shell 命令，与 `--trust` 互斥。命令审批时按 A 可记住当前完整命令及目录，避免相同命令反复确认；参数或目录变化仍需审批。规则不写入磁盘，新建/恢复会话时清除；`/permissions reset` 可随时清除。只读模式不会自动停止先前已经启动的进程。
 
 模型可以在执行中输出没有工具调用的进度消息，之后继续工作。最终答复会等必需后台任务的终态返回。接口未提供阶段信号时，正常完成的非空正文可直接通过收尾检查，无需额外请求确认。如果模型提前结束并且回合已标记完成，可直接输入补充要求。阶段标记由程序指令管理，用户无需手动输入。只支持非交互式 Shell 子进程，当前不提供 stdin/PTY 或沙箱。
@@ -340,7 +370,7 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 
 交互回合累计等待命令 30 秒后，MiniAgent 提示仍在等待。必需任务退出后，MiniAgent 自动保存结果并接回模型。增强模式下，等待期间可补充指令，原进程继续运行；单独输入「继续」会接着等。若只需要启动，可以说“先启动，我稍后看结果”。单次运行和非交互输入也会等待必需任务退出，等待以命令超时为限。
 
-增强模式使用持续运行的统一全屏界面，记录、输入框、菜单及审批由程序一起绘制；一轮执行结束后直接在原输入框继续，退出时恢复普通终端并写回记录。光标只在编辑输入框时显示，包括执行中的补充输入；菜单和审批期间隐藏。审批始终显示完整命令或 diff。`NO_COLOR=1` 关闭颜色，`--plain` 关闭增强交互。完整按键说明见 [终端交互](terminal.md)。
+增强模式使用持续运行的统一全屏界面，记录、输入框、菜单及审批由程序一起绘制；一轮执行结束后直接在原输入框继续，退出时恢复普通终端，不再回显会话记录。光标只在编辑输入框时显示，包括执行中的补充输入；菜单和审批期间隐藏。审批始终显示完整命令或 diff。`NO_COLOR=1` 关闭颜色，`--plain` 关闭增强交互。完整按键说明见 [终端交互](terminal.md)。
 
 ## 恢复、排错与日志
 
@@ -352,6 +382,8 @@ Web 使用对应的可用操作子集，会话切换走侧栏。以下为终端�
 - `before` 和 `after` 是常规请求的估算量。比较压缩请求本身时，用 `request_estimate` 对照同条记录中服务端返回的 `usage.prompt`。未收到用量时无法计算偏差。`user_tokens` 只估算可见用户正文。
 - `compact_round` 为当前会话自启用计数以来的成功压缩次数。`user_tokens_before`、`user_tokens_after` 和 `user_tokens_saved` 只统计用户可见原文，排除运行提示。`user_pressure` 显示审查力度，`user_states` 汇总本轮各状态条数，`user_excerpted` 和 `user_archived` 分别统计保留节选和退出活跃视图的用户消息数。
 - 日志不记录用户原文、摘要正文、工具参数、请求头或服务端错误正文。完整会话文件仍受文件工具保护。
+
+### 连接错误和流式中断
 
 模型列表和推理连接错误会区分 TLS 意外断开（SSL EOF）、证书验证、DNS、连接拒绝和超时，不输出底层异常中的代理密码或凭据。SSL EOF 表示 TLS 连接被对端或网络中间环节提前关闭，不能据此判断 key 失效或模型无权限；先检查接口服务及网络连接，再重试。自建服务证书必须受系统信任且匹配访问地址；证书失败时需修正服务证书或配置受信任 CA。MiniAgent 的模型请求和模型列表查询默认直连，不读取环境或系统 HTTP/HTTPS 代理配置，包括 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 及其小写形式；无需设置 `NO_PROXY`。此设置不修改进程环境，Shell 子进程仍沿用自身的代理配置。证书校验始终开启。
 
@@ -365,6 +397,8 @@ miniagent -C /path/to/project --resume
 miniagent -C /path/to/project --resume SESSION_ID --no-save
 ```
 
+### 恢复、只读查看与接管
+
 `--resume` 和 `/resume` 默认恢复会话最后保存的来源和模型，使用该来源当前配置的地址和密钥。启动时显式指定的模型优先，指定不同来源则使用新来源的配置。恢复不会更改全局模型偏好。恢复记录显示每次模型请求的实际用量，旧会话仅能展示保存过的统计。
 
 同一会话可以在多个终端和 Web 窗口打开。空闲时无需 `/detach`，可在任一窗口发起下一轮。写入前会检查最新记录；其他窗口正在执行任务或仍有受管进程运行时，不允许同时写入。增强终端和 Web 会同步已保存的消息。Windows（支持 VT 的控制台）、Linux 和 macOS 的增强终端可用 `--resume` 和 `/resume` 接回本机本用户转入后台的原进程，沿用原模型和权限，不重放历史。明确要求不同权限、旧进程不支持或其他前台占用时先只读跟进，结束后自动恢复可写。普通终端在下次提交时重新检查。显式 `--view ID`、`/view` 或 `/detach` 会保持只读。
@@ -372,6 +406,8 @@ miniagent -C /path/to/project --resume SESSION_ID --no-save
 在查看端输入 `/takeover` 可接管空闲会话，或请求 **停止 Ctrl+C 转入后台的任务并接管**。不会抢占其他前台任务。等待超过 5 秒时可稍后重试。原进程退出前会清理受管命令；接管不会撤销已有改动、迁移进程或重放历史命令。旧版本启动的任务不支持交接请求，需等待其释放写锁。
 
 `miniagent --manager` 打开会话菜单。ID 可用最后一段的唯一前缀。标题默认由首条用户消息整理截取。首次提交任务前，打开设置、切换模型、查看状态或直接退出均不创建对话文件。列表和 latest 按最近对话排序，排除空记录和归档会话。可在菜单取消归档或确认删除记录及附件。当前会话、其他进程占用的会话不能删除。
+
+### 生命周期日志与请求重试
 
 生命周期事件独立写入 `logs/lifecycle.jsonl`，单文件约 5 MiB，保留三份轮转备份。日志不包含消息正文、草稿和心跳。关闭会话保存时也关闭这些事件。SSH 增强终端默认 15 秒查询一次终端状态，本机和 SSH 在终端仍连接时保持运行，默认断连等待 30 分钟后退出，见[终端保活](terminal.md#ssh-保活和空闲退出)。
 
@@ -386,6 +422,8 @@ miniagent -C /path/to/project --resume SESSION_ID --no-save
 - **模型正文已完整输出后的尾包抖动**：在收到完整纯文本回复（Responses 已收到非 `commentary` 的 `output_item.done`，或 Chat 已收到 `finish_reason: "stop"` 且无工具调用）后，等待结束确认的读超时自动缩至 10 秒；若期间发生超时或断连，自动保留完整回复并正常收尾，不再等待完整 120 秒后整段丢失。
 - **流式中途中断或包含工具调用时**：不自动重试、不执行不完整工具调用，也不将残缺内容写入会话，但增强终端会保留屏幕上已输出的脱敏内容并标注中断状态。
 
+### 回合限制、上下文和输出预算
+
 默认不限制单个任务的模型请求轮数。启动时可用 `--max-rounds N` 设定上限。上限由执行循环控制，不向模型请求注入剩余轮数提示。目标复核计入用量，但不占工作轮数。达到上限后可用 `/continue` 继续，本次上限重新计数，任务累计轮数与用时顺延递增。
 
 上下文窗口默认 256,000 token，可用 `--context-tokens` 设置，最少 16,384。旧 `--context-chars` 是显式字符预算覆盖，仅用于兼容。
@@ -394,7 +432,7 @@ miniagent -C /path/to/project --resume SESSION_ID --no-save
 
 每次请求预留输出额度与 4,096 token 余量。普通文本请求优先使用接口返回的输入和可回放输出用量，仅估算新增部分。模型、工具或历史前缀变化时重新估算。`/model` 不会自动改变窗口。达到输入预算或压缩预留阈值时自动压缩，通常用一次模型请求提交摘要和保留策略；也可用 `/compact` 手动触发。详细机制见 [架构](architecture.md#压缩)。
 
-修改失败时，错误会显示并交回模型。文本或补丁上下文不匹配时需要重读文件；重复匹配需要提供唯一上下文。长命令日志默认在运行中展示最新输出，结束后展示首尾。模型可按需分页读取保留的日志。工具细节见 [tools.md](tools.md)。
+修改失败时，错误会显示并交回模型。待替换原文不匹配时需要重读文件；重复匹配需要提供唯一上下文。长命令日志默认在运行中展示最新输出，结束后展示首尾。模型可按需分页读取保留的日志。工具细节见 [tools.md](tools.md)。
 
 ## 官方协议参考
 
@@ -442,12 +480,4 @@ miniagent --provider openai --model my-vision-model --vision on --no-save -i err
 
 ## 可选补丁语法约束
 
-`--grammar auto|on|off` 控制本次运行中 Responses 编辑工具的输入格式。`/status` 显示当前客户端选择的编辑格式及回退状态，不代表上游一定执行了语法约束，也不会改变 Agent 工具权限。
-
-- `auto`（默认）：仅对已验证的来源、API 前缀、模型组合启用。目前为内置 OpenAI 兼容中转的 `gpt-6.3-astra`，工具为 `apply_patch`、`create_file` 和 `repair_patch`。其他组合默认 JSON。
-- `on`：在 Responses 路由上尝试以上三个自定义工具，不自动更改协议。自定义网关可用 `--api-mode responses --grammar on` 试用。
-- `off`：强制 JSON。Chat Completions 在任何模式下都使用普通函数。
-
-旧环境变量 `MINIAGENT_PATCH_GRAMMAR_BASE` 仅在 `auto` 下覆盖默认判断：值与当前 API 前缀完全匹配时仅启用 `apply_patch`，否则全部使用 JSON。前缀不含末尾斜杠和 `/responses`；取消变量恢复默认判断。
-
-若生成前收到明确拒绝 custom、grammar 或 Lark 的 HTTP 400 或 422，当前客户端回退到 JSON，不修改用户配置。切换模型或重新创建客户端时重新判断。流式中断不会执行预览或自动换协议重试。模型和中转实际支持情况需单独验证。
+这是旧会话的兼容说明。当前编辑统一使用 `write_file`、`edit_file` 两个 JSON 函数，`--grammar on` 也不会恢复已退役的工具。旧记录可以查看，恢复会话不会重新执行编辑。遇到 `UNKNOWN_TOOL` 应改用[现行文件工具](tools.md#文件修改)。
