@@ -300,9 +300,7 @@ class Application:
         self.interactive = interactive = not task and not args.goal and ui.tty
         selected = self.initial_source() if interactive and not (args.resume or args.manager) else None
         self.initialize(interactive)
-        commands.search(self, "")
-        if not args.resume:
-            ui.mark_startup()
+        commands.startup_notices(self)
         if selected:
             try:
                 self.connect()

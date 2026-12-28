@@ -30,12 +30,17 @@ Windows 命令行入口会将支持重新配置的标准输出和错误流设为
 
 波形只表示活动，不表示进度或速度。普通运行时本机约每 100 毫秒换帧，SSH 约每 200 毫秒换帧。状态不变时不重复写标题，正常退出时清空本次设置的标题，不保证恢复原来的标题。`--plain`、单次命令和重定向输出不设置标题。
 
-如果 VS Code 右侧只显示进程名，在 `settings.json` 中设置 `"terminal.integrated.tabs.title": "${sequence}"`。这会影响该设置范围内的其他终端。只有一个终端时也想保留列表，可另设 `"terminal.integrated.tabs.hideCondition": "never"`。
+**VS Code 右侧终端列表**：在本机 VS Code 默认配置的增强交互终端启动时，如果用户设置中没有 `terminal.integrated.tabs.title`，MiniAgent 会将它设为 `${sequence}` 并提示一次。该设置影响所有使用此配置的终端，不改工作区、PowerShell 或 SSH 主机配置。已有标题设置（包括 `${process}`）保持不变。
+
+在 `/settings` → 终端设置 → VS Code 动态标题中可恢复默认标题或重新启用。恢复只删除 MiniAgent 添加且仍在原位置、格式和值未变的条目。恢复或手动删除后不会再自动添加。
+
+只读、查看、CI、SSH、WSL、检测到远程容器或多配置文件等情况跳过自动配置。如果仍只看到 `python`，请在本机 VS Code 检查当前配置、远程或工作区的标题覆盖项，按需设置 `"terminal.integrated.tabs.title": "${sequence}"`。只有一个终端时也想保留列表，可另设 `"terminal.integrated.tabs.hideCondition": "never"`。
 
 启动前可设置环境变量（例如 PowerShell 中用 `$env:MINIAGENT_ANIMATION = '0'`）：
 
 - `MINIAGENT_ANIMATION=0`：保留静态状态标记，关闭两处动画。
 - `MINIAGENT_ANIMATION=ascii`：字体缺字或方块错位时改用 ASCII 波形。GNU Screen 下为防止标题字符被截成控制字节，标签还会把非 ASCII 文字替换为 `?`。
+- `MINIAGENT_VSCODE_TITLE=0`：不读写 VS Code 设置，仍发送动态标题。不会撤销之前的设置。
 - `MINIAGENT_TERMINAL_TITLE=0`：不改动宿主标题，适用于不希望在标签或窗口列表中展示会话名的场景；不影响主界面波形。
 
 ## SSH 保活和空闲退出

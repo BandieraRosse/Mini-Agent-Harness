@@ -21,10 +21,14 @@ def acquire_lock(workspace, name, *, check_cancelled=None):
     """Return an open lock handle. Closing it (including process exit) releases it."""
     root = prepare_workspace(workspace) if name == "workspace.lock" else ensure_workspace(workspace)
     directory = root / "locks"
-    path = directory / name
+    return acquire_path_lock(directory / name, check_cancelled=check_cancelled)
+
+
+def acquire_path_lock(path, *, check_cancelled=None):
+    """Serialize updates to state shared by multiple MiniAgent processes."""
     if path.resolve() != path or path.is_symlink():
         raise OSError(f"Unsafe MiniAgent lock path: {path}")
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     handle = os.fdopen(fd, "r+b", buffering=0)
     try:
@@ -44,7 +48,7 @@ def acquire_lock(workspace, name, *, check_cancelled=None):
                 if exc.errno not in (errno.EACCES, errno.EAGAIN):
                     raise
                 if check_cancelled is None:
-                    raise LockBusyError(f"Lock in use: {name}") from exc
+                    raise LockBusyError(f"Lock in use: {path.name}") from exc
                 time.sleep(0.05)
     except BaseException:
         handle.close()

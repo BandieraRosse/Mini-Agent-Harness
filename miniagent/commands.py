@@ -63,6 +63,16 @@ def permissions(ui, argument):
     ui.notice(f"权限模式: {argument}")
 
 
+def startup_notices(app):
+    # Restoring a session clears earlier notices, so configure the title here.
+    if app.policy and not app.session.viewer:
+        from .vscode_title import auto_configure
+        auto_configure(app.ui)
+    search(app, "")
+    if not app.args.resume:
+        app.ui.mark_startup()
+
+
 def search(app, argument):
     if argument not in ("", "on", "off", "auto", "native", "bing", "exa"):
         raise ValueError("用法：/search [auto|native|bing|exa|off]")
@@ -96,10 +106,17 @@ def terminal_settings(app):
     key = None
     while True:
         key = ui.choose("终端设置", [("idle_timeout", "断连后退出（分钟）"), ("heartbeat", "SSH 心跳（秒）"),
-                                    ("disconnect", "终端挂断时")], default=key, back=True)
+                                    ("disconnect", "终端挂断时"), ("vscode", "VS Code 动态标题")],
+                        default=key, back=True)
         if not key:
             return
         try:
+            if key == "vscode":
+                if app.session.viewer:
+                    ui.notice("查看会话时不能更改 VS Code 用户设置。")
+                    return
+                from .vscode_title import configure
+                return configure(ui)
             value = _terminal_value(ui, key)
             break
         except MenuBack:
@@ -128,7 +145,7 @@ def settings(app, command, argument):
         ("api", f"API 协议 · {config.api_mode}"),
         ("thinking", f"思考内容显示 · {config.thinking_display}"),
         ("exa", "设置 Exa 搜索密钥"),
-        ("terminal", "终端心跳与断连策略"),
+        ("terminal", "终端设置（心跳、断连与 VS Code 标题）"),
         ("location", "查看配置和密钥文件位置"),
     ]
     action = None

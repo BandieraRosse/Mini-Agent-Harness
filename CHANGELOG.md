@@ -1,5 +1,9 @@
 # 版本记录
 
+## 0.6.37
+
+- 本机 VS Code 默认配置未指定终端标题时，MiniAgent 自动启用[动态会话标题](docs/terminal.md#终端标签和活动波形)，不再需要逐项目配置。用户级设置影响所有终端，可在 `/settings` → 终端设置中恢复。
+
 ## 0.6.36
 
 - 默认兼容网关的 `gpt-6.3-astra` 在 Responses 下可直接接收图片和 PCM WAV、MP3 混合附件。`--image-detail` 可指定图片精度，`--vision off` 关闭媒体输入。
