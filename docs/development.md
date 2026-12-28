@@ -88,7 +88,7 @@ python scripts/dev.py test-changed --base main
 排查偶发失败时可复制慢项列表中的完整名称，或指定一个或多个模块。每轮启动新解释器，默认 5 轮，首个失败轮次结束后保留退出码并停止。常规回归不会自动重试。
 
 ```bash
-python scripts/dev.py test-repeat --count 5 tests.test_terminal_live.LiveTerminalTests.test_ssh_split_and_modified_page_keys
+python scripts/dev.py test-repeat --count 5 tests.test_terminal_selection.TerminalSelectionTests.test_ssh_split_and_modified_page_keys
 make test-repeat ARGS="--count 3 tests.test_goals"
 ```
 
@@ -166,7 +166,7 @@ Windows 排查编码问题时，可在已激活的虚拟环境中用 `python -c 
 
 ## 编辑回放与离线统计
 
-`make dev` 安装仅用于开发的 Lark。可用以下命令运行合成案例及离线统计。
+当前编辑使用 JSON 函数，开发环境无需 Lark。可用以下命令检查现行工具、旧消息兼容和离线统计。
 
 ```bash
 .venv/bin/python -m unittest tests.test_tool_protocol tests.test_patch_recovery tests.test_responses_custom_tools tests.test_turn_lifecycle -q

@@ -224,8 +224,8 @@ class PasteStoreAndVisualJumpTests(unittest.TestCase):
 @unittest.skipUnless(importlib.util.find_spec("prompt_toolkit"), "prompt-toolkit is not installed")
 class LiveComposerTests(unittest.TestCase):
     def _terminal(self):
-        from tests.test_terminal_live import LiveTerminalTests
-        return LiveTerminalTests().terminal()
+        from tests.terminal_case import LiveTerminalCase
+        return LiveTerminalCase().terminal()
 
     def _observe(self, terminal, callback):
         return LiveTerminalTests_observe(terminal, callback)

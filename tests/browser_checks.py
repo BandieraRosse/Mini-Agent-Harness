@@ -177,9 +177,9 @@ class BrowserChecks(StorageCase):
         self.assertIn("Web search · 厂商", tool_rows[0]["text"])
 
     def test_compaction_panels(self):
-        from tests.test_compaction import CompressionTests
+        from tests.compaction_case import CompactionCase
 
-        case = CompressionTests()
+        case = CompactionCase()
         self.addCleanup(case.doCleanups)
         case.setUp()
         case.raw.append(dict(role="user", content="request"))

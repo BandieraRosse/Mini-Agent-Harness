@@ -19,7 +19,9 @@ FAST = (
 # Keep the real worker handoffs away from competing process-heavy suites.
 EXCLUSIVE = {"tests.test_terminal_channel", "tests.test_reattach"}
 # Start the slowest modules first (see test-profile), distributing them across workers.
-HEAVY = ("tests.test_terminal_live", "tests.test_processes", "tests.test_tools", "tests.test_turn_lifecycle")
+HEAVY = ("tests.test_processes", "tests.test_turn_lifecycle", "tests.test_terminal_tasks",
+         "tests.test_terminal_rendering", "tests.test_terminal_selection", "tests.test_terminal_live",
+         "tests.test_terminal_approval", "tests.test_file_discovery")
 DISCOVER = ("discover", "-s", "tests", "-q")
 
 

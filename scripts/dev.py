@@ -10,6 +10,10 @@ INSTALL_INPUTS = ("pyproject.toml", "Makefile", "scripts/dev.py",
                   "scripts/install_terminal.py", "scripts/build_release.py")
 FAST = ("scripts.run_tests",)
 TESTS = (*FAST, "--full")
+TERMINAL = ("terminal_live", "terminal_rendering", "terminal_selection", "terminal_tasks", "terminal_approval")
+API = ("api", "api_transport")
+COMPACTION = ("compaction", "compaction_reports")
+TOOLS = ("tools", "file_edits", "file_discovery")
 # Small, explicit groups for common edits. Unmapped changes use full discovery.
 RELATED = {
     ".gitattributes": ("dev", "release_build"),
@@ -26,27 +30,27 @@ RELATED = {
     "miniagent/settings.py": ("settings", "config", "cli_interaction"),
     "miniagent/model_menu.py": ("settings", "input", "cli_interaction"),
     "miniagent/commands.py": ("cli_interaction", "input", "knowledge"),
-    "miniagent/input.py": ("input", "composer", "terminal_live"),
+    "miniagent/input.py": ("input", "composer", *TERMINAL),
     "miniagent/terminal_channel.py": ("terminal_channel", "reattach"),
     "scripts/profile_tests.py": ("profile_tests",),
     "Makefile": ("dev", "release"),
-    "miniagent/core.py": ("core", "goals", "turn_lifecycle"),
+    "miniagent/core.py": ("core", "observation_projection", "goals", "turn_lifecycle"),
     "miniagent/goals.py": ("goals", "cli", "turn_lifecycle"),
     "miniagent/goal_commands.py": ("goals", "cli", "cli_interaction", "input"),
     "miniagent/events.py": ("cli", "goals"),
     "miniagent/cli.py": ("cli", "cli_interaction", "session_manager", "images"),
-    "miniagent/processes.py": ("processes", "turn_lifecycle", "ui", "terminal_live"),
-    "miniagent/budget.py": ("compaction", "read_snapshots", "core", "usage", "goals"),
-    "miniagent/compaction.py": ("compaction", "goals"),
+    "miniagent/processes.py": ("processes", "turn_lifecycle", "ui", *TERMINAL),
+    "miniagent/budget.py": (*COMPACTION, "read_snapshots", "core", "observation_projection", "usage", "goals"),
+    "miniagent/compaction.py": (*COMPACTION, "goals"),
     "miniagent/sessions.py": ("sessions", "session_manager", "goals", "collaboration"),
     "miniagent/session_journal.py": ("sessions", "session_manager", "goals"),
-    "miniagent/tools/files.py": ("tools", "patch_recovery", "read_snapshots", "writer_locks"),
-    "miniagent/tools/search.py": ("tools", "rg_search", "regex_search"),
-    "miniagent/tools/registry.py": ("tools", "core", "goals", "tool_protocol"),
-    "miniagent/api.py": ("api", "protocol_modes", "responses_custom_tools"),
-    "miniagent/transport.py": ("api", "performance"),
-    "miniagent/ui.py": ("ui", "terminal_live", "activity_display"),
-    "miniagent/terminal_app.py": ("terminal_live", "composer", "input"),
+    "miniagent/tools/files.py": (*TOOLS, "patch_recovery", "read_snapshots", "writer_locks"),
+    "miniagent/tools/search.py": (*TOOLS, "rg_search", "regex_search"),
+    "miniagent/tools/registry.py": (*TOOLS, "core", "observation_projection", "goals", "tool_protocol"),
+    "miniagent/api.py": (*API, "protocol_modes", "responses_custom_tools"),
+    "miniagent/transport.py": (*API, "performance"),
+    "miniagent/ui.py": ("ui", *TERMINAL, "activity_display"),
+    "miniagent/terminal_app.py": (*TERMINAL, "composer", "input"),
     "miniagent/skills.py": ("skills", "skill_admin", "knowledge"),
 }
 
