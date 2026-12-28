@@ -220,6 +220,7 @@ class Config:
     search_mode: str = "auto"
     grammar_mode: str = "auto"
     max_retry_after: int = DEFAULT_MAX_RETRY_AFTER
+    image_detail: str = "auto"
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
@@ -230,6 +231,8 @@ class Config:
             raise ValueError("max_retry_after must be an integer between 0 and 3600")
 
     def _validate_modes(self):
+        if self.image_detail not in ("auto", "high", "original"):
+            raise ValueError("Invalid image detail")
         if self.grammar_mode not in GRAMMAR_MODES:
             raise ValueError("Invalid grammar mode")
         if (self.api_mode not in API_MODES or self.reasoning_effort not in EFFORTS

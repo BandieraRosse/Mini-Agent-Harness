@@ -342,7 +342,8 @@ def image_command(app, argument):
         if argument:
             app.pending_images.clear()
         enabled = "可用" if images.supported(app.config, app.args.vision) else "未启用"
-        app.ui.notice(f"媒体输入{enabled}，待发送 {len(app.pending_images)} 个附件。")
+        audio = images.audio_route(app.config, app.args.vision) or '关闭'
+        app.ui.notice(f"媒体输入{enabled}，音频 {audio}，待发送 {len(app.pending_images)} 个附件。")
         return
     images.require_images(app.config, app.args.vision)
     app.add_images(read_media(app, argument))

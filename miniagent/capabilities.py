@@ -55,7 +55,7 @@ def grammar_status(config, disabled, available=None):
 
 
 def capability_status(agent, vision, *, compact=False, search_visible=False):
-    from .images import supported, allows_audio_video
+    from .images import supported, audio_route, allows_video
     config = agent.client.config
     disabled = getattr(agent.client, 'disabled', ())
     names = {s['function']['name'] for s in agent.tools.schemas}
@@ -65,16 +65,16 @@ def capability_status(agent, vision, *, compact=False, search_visible=False):
         search = config.search_mode
         if config.native_search:
             search = '受审批限制' if agent.client.ask_mode() else '厂商优先'
+    audio = audio_route(config, vision)
+    video = allows_video(config, vision)
     if compact:
-        media = '音视频' if allows_audio_video(config, vision) else ''
-        if supported(config, vision):
-            media = '图片和音视频' if media else '图片'
+        media = '、'.join(name for name, on in [('图片', supported(config, vision)), ('音频', audio), ('视频', video)] if on)
         network = '' if search_visible else f' · 搜索 {search}'
         return f'编辑 {grammar_status(config, disabled, names)}{network} · 媒体 {media or "关闭"}'
     return (f'编辑格式 {grammar_status(config, disabled, names)} · Responses Grammar 路由'
             f'{"已验证" if verified else "未验证"} · 搜索 {search} · '
             f'图片 {"启用" if supported(config, vision) else "关闭"} · '
-            f'音视频 {"允许 Chat" if allows_audio_video(config, vision) else "关闭"} · '
+            f'音频 {audio or "关闭"} · 视频 {"Chat" if video else "关闭"} · '
             '服务端并行声明未知')
 
 
@@ -90,11 +90,22 @@ def replayable(message, config):
     return config.api_base in DEEPSEEK_OFFICIAL_BASES and message.get("deepseek_thinking") is not False
 
 
+def _media_route(config, messages):
+    from .images import audio_route
+    if not config.uses_responses or not config.automatic:
+        return config
+    urls = [url for msg in messages for url in msg.get('input_images', ())]
+    if any(url.startswith('data:video/') for url in urls):
+        if any(msg.get('tool_audio_url') for msg in messages):
+            raise APIError('视频不能与 Responses 音频工具结果混发。')
+        return replace(config, api_mode='chat')
+    if any(url.startswith('data:audio/') for url in urls) and audio_route(config, 'on') == 'Chat':
+        return replace(config, api_mode='chat')
+    return config
+
+
 def route(config, messages, tools, ask):
-    if config.uses_responses and config.automatic and any(
-            url.startswith(("data:audio/", "data:video/"))
-            for msg in messages for url in msg.get("input_images", ())):
-        config = replace(config, api_mode="chat")
+    config = _media_route(config, messages)
     if any(t["function"]["name"] == "web_search" for t in tools or ()):
         if config.is_gemini:
             return config
@@ -129,6 +140,14 @@ def missing_endpoint(error, config, detail):
     return False
 
 
+def _contains_audio(payload):
+    for item in payload.get('input', ()):
+        parts = item.get('content') or item.get('output')
+        if isinstance(parts, list) and any(isinstance(p, dict) and p.get('type') == 'input_audio' for p in parts):
+            return True
+    return False
+
+
 def unsupported(error, payload, config, compacting):
     detail = str(error).lower()
     if OPTION in payload.get("include", ()):
@@ -139,7 +158,7 @@ def unsupported(error, payload, config, compacting):
         if OPTION in detail:
             return None
     if missing_endpoint(error, config, detail):
-        return "chat"
+        return None if _contains_audio(payload) else "chat"
     if compacting and error.status == 400 and "to turn thinking off" in detail and "reasoning" in payload:
         return "reasoning"
     if error.status not in (400, 422) or not any(s in detail for s in (

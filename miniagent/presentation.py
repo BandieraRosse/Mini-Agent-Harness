@@ -190,7 +190,12 @@ def _read_heading(args, result, path):
     return "Read", _short(path), title
 
 
-def _view_image_heading(path, result):
+def _media_heading(name, path, result):
+    if name == 'listen_audio':
+        timing = ''
+        if result.get('duration_seconds'):
+            timing = f" · {result.get('start_seconds', 0):.3g}s + {result['duration_seconds']:.3g}s"
+        return 'Audio', _short(path), timing
     if not result.get("ok"):
         return "Image", _short(path), ""
     dims = f"{result['width']}×{result['height']}" if result.get("width") and result.get("height") else ""
@@ -222,8 +227,8 @@ def _action_heading(record, width, path):
     if name == "update_plan":
         progress = f" · {result.get('completed')}/{result.get('total')}" if result.get("ok") else ""
         return "任务计划", "", progress
-    if name == "view_image":
-        return _view_image_heading(path, result)
+    if name in ('view_image', 'listen_audio'):
+        return _media_heading(name, path, result)
     if name == "list_symbols":
         suffix = f" · {len(result.get('symbols', []))} returned" if result.get("ok") else ""
         return "Symbols", _short(path), suffix

@@ -331,9 +331,12 @@ class PendingQueue:
         with self._lock:
             self._condition.notify_all()
 
-    def media_count(self):
+    def pending_media(self):
         with self._lock:
-            return len(self.media) + sum(len(p.attachments) for p in self._get() if isinstance(p, MediaPrompt))
+            return [*self.media, *(d for p in self._get() if isinstance(p, MediaPrompt) for d in p.attachments)]
+
+    def media_count(self):
+        return len(self.pending_media())
 
     def enqueue_local(self, text, **options):
         with self._lock:

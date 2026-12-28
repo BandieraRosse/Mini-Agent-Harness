@@ -30,11 +30,13 @@ def _block(title, text, *, diff=False, style=""):
     return fragments
 
 
-def _image_details(args, result):
+def _media_details(args, result):
     yield from _block("路径", result.get("path", args.get("path", "")), style="class:path")
     if not result.get("ok"):
         return
     parts = []
+    if result.get('sample_rate'):
+        parts.extend([f"{result['sample_rate']} Hz", f"{result.get('channels')} 声道"])
     if result.get("width") and result.get("height"):
         dims = f"{result['width']}×{result['height']}"
         if result.get("resized") and result.get("source_width") and result.get("source_height"):
@@ -45,13 +47,13 @@ def _image_details(args, result):
         if result.get(key):
             parts.append(fmt.format(result[key]))
     if parts:
-        yield from _block("图像信息", " · ".join(parts))
+        yield from _block('音频信息' if result.get('sample_rate') else '图像信息', ' · '.join(parts))
 
 
 def _tool_details(record, result):
     name, args = record.name, record.args
-    if name == "view_image":
-        yield from _image_details(args, result)
+    if name in ('view_image', 'listen_audio'):
+        yield from _media_details(args, result)
         return
     if name in {"search_corpus", "read_document"}:
         from .rag.documents import citation

@@ -79,7 +79,7 @@ def _review_request(agent, messages, tail):
         if not fits(messages):
             raise goals.GoalPause("目标复核上下文过长，已暂停。请压缩上下文后恢复。")
     request = images.attach(messages, agent.session, config, agent.vision)
-    request = images.attach_tool_images(request, agent.session, config, agent.vision)
+    request = images.attach_tools(request, agent.session, config, agent.vision)
     return [*request, *tail]
 
 

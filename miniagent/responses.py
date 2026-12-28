@@ -56,6 +56,9 @@ def _tool_output_item(message, content, runtime_polls):
         arguments = runtime_polls[call_id]
         return {"type": "message", "role": "user",
                 "content": f"MiniAgent runtime: Automatic poll_command observation for {arguments}:\n" + content}
+    if url := message.get("tool_audio_url"):
+        return {"type": "function_call_output", "call_id": call_id,
+                "output": parts(content, [url], responses=True)}
     if url := message.get("tool_image_url"):
         image_item = {"type": "input_image", "image_url": url}
         if detail := message.get("tool_image_detail"):
@@ -72,7 +75,7 @@ def payload(config, messages, tools, stream, *, allow_grammar=True, prompt_cache
         role = message["role"]
         content = message.get("content")
         if urls := message.get("input_images"):
-            content = parts(content, urls, responses=True)
+            content = parts(content, urls, responses=True, detail=config.image_detail)
         if role == "tool":
             items.append(_tool_output_item(message, content, runtime_polls))
             continue

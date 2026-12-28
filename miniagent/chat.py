@@ -29,7 +29,7 @@ def _flush_tool_images(clean_messages, pending_images):
 
 
 _STRIP_FIELDS = (
-    "tool_image", "tool_ms", "started_ms", "parallel", "summary_seconds", "reply_seconds", "deepseek_thinking",
+    "tool_image", "tool_audio", "tool_ms", "started_ms", "parallel", "summary_seconds", "reply_seconds", "deepseek_thinking",
     "reasoning_source", "search_notes", "search_lead", "reasoning_summary", "native_search",
     "responses_reasoning", "responses_items", "phase_confirmation",
 )
@@ -40,7 +40,9 @@ def _clean_message(message, config):
     tool_image_url = clean.pop("tool_image_url", None)
     tool_image_detail = clean.pop("tool_image_detail", None)
     if urls := clean.pop("input_images", None):
-        clean["content"] = parts(clean["content"], urls, responses=False)
+        clean["content"] = parts(clean["content"], urls, responses=False, detail=config.image_detail)
+    if "tool_audio_url" in clean:
+        raise ValueError("音频工具结果需要 Responses。")
     for field in _STRIP_FIELDS:
         clean.pop(field, None)
     phase = clean.pop("phase", None)

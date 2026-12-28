@@ -92,7 +92,9 @@ def parser(*, web=False):
         _terminal_options(result)
     else:
         result.set_defaults(task=None, prompt=None)
-    result.add_argument("--vision", choices=("auto", "on", "off"), default="auto", help="Media input (audio/video require on and compatible Chat API)")
+    result.add_argument("--vision", choices=("auto", "on", "off"), default="auto", help="Media input (auto enables audio on verified Astra Responses routes)")
+    result.add_argument("--image-detail", choices=("auto", "high", "original"),
+                        help="User image detail (original maps to high on Chat)")
     result.add_argument("--update-plan", action="store_true", help="Enable the update_plan tool for this run")
     result.add_argument("--enable-rag", action="store_true", help="Enable optional RAG / workspace document library features")
     result.add_argument("--search", action=argparse.BooleanOptionalAction,
@@ -284,7 +286,7 @@ class Application:
         self.session = Session(self.workspace, self.config.provider, self.config.model, save=not args.no_save)
 
     def overrides(self, config):
-        fields = ("api_mode", "reasoning_effort", "thinking_display", "search_mode", "grammar_mode")
+        fields = ("api_mode", "reasoning_effort", "thinking_display", "search_mode", "grammar_mode", "image_detail")
         values = {key: getattr(self.args, key) for key in fields if getattr(self.args, key)}
         return replace(config, max_tokens=self.args.max_output_tokens, **values)
 
@@ -491,7 +493,7 @@ class Application:
         config = self.preferences.config(provider=provider, model=model, timeout=args.timeout,
                                          base_url=args.base_url if initial else None)
         return self.overrides(config) if initial else replace(config, max_tokens=args.max_output_tokens,
-                                                             grammar_mode=self.config.grammar_mode)
+            grammar_mode=self.config.grammar_mode, image_detail=self.config.image_detail)
 
     def load(self, name, *, initial=False, view=False, takeover=False):
         if view and not initial and any(not j["complete"] for j in self.processes.list_jobs()):

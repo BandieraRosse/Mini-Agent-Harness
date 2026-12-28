@@ -83,9 +83,10 @@ class Agent:
     def _request_size(self, messages, *, tokens=False):
         schemas = self.tools.schemas
         size = request_size(messages, schemas, self.client.config, chars=not tokens and self.context_chars is not None)
-        if self.context_chars is None and not images.reserve(self.session):
+        media = images.reserve(self.session)
+        if self.context_chars is None and not media:
             size = self.calibration.adjust(size, messages, self.client.config, schemas)
-        return size + images.reserve(self.session)
+        return size + media
 
     def _preview_count(self, until, start):
         return max(0, until - start) + bool(self.session.data["summary"])
@@ -447,7 +448,7 @@ class Agent:
     def _append_user(self, prompt, refs=None):
         if isinstance(prompt, MediaPrompt):
             images.require_media(self.client.config, self.vision, prompt.attachments)
-            refs = images.snapshot(self.session, self.client.config, prompt.attachments)
+            refs = images.snapshot(self.session, self.client.config, prompt.attachments, followup=True)
             prompt = str(prompt)
         if refs:
             index = len(self.session.messages) + 1
@@ -510,7 +511,7 @@ class Agent:
         if images.active_id(self.session) is not None and self._request_size(messages) > self.input_budget:
             raise ValueError("附件超过当前任务预算，请减少附件数量或增加上下文窗口。")
         request = images.attach(messages, self.session, self.client.config, self.vision)
-        return images.attach_tool_images(request, self.session, self.client.config, self.vision)
+        return images.attach_tools(request, self.session, self.client.config, self.vision)
 
     def _request_reply(self, pending_jobs, number, messages):
         goal = goals.active(self.session)

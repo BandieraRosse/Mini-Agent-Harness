@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import write_private
-from .images import validate_refs, validate_tool_image
+from .images import validate_refs, validate_tool_audio, validate_tool_image
 from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .lifecycle import log_event
@@ -683,8 +683,12 @@ def _validate_totals(totals):
 
 def validate_attachments(messages):
     for message in messages:
-        if "input_images" in message or "tool_image_url" in message:
-            raise ValueError("Wire-format images cannot be restored from history")
+        if {"input_images", "tool_image_url", "tool_audio_url"}.intersection(message):
+            raise ValueError("Wire-format media cannot be restored from history")
+        if "tool_audio" in message:
+            if message["role"] != "tool" or "tool_image" in message:
+                raise ValueError("Audio requires a separate tool message")
+            validate_tool_audio(message["tool_audio"])
         if "images" in message:
             if message["role"] != "user":
                 raise ValueError("Images require a user message")

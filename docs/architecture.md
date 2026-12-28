@@ -343,11 +343,15 @@ python -m compileall -q miniagent agent.py
 
 ## 图片与请求预算
 
-`capture.py` 只响应显式的本地交互命令。`images.py` 管理附件上限、来源能力、SHA-256 快照与协议内容块。会话正文保留文字和附件编号，用户消息的 `images` 保存有序摘要和接口摘要，回合的 `image_id` 指向最新一条含附件的用户消息，`earlier_image_ids` 记录本轮较早的附件消息。运行中本地追加消息由 `MediaPrompt` 携带附件，撤回时还原到本地草稿，执行线程取队后再写快照。归档路径由程序在会话目录内生成，读取时检查摘要。续跑不会跨接口自动转发图片。
+`capture.py` 只响应显式的本地交互命令。`images.py` 管理附件上限、来源能力、SHA-256 快照与协议内容块。会话正文保留文字和附件编号，用户消息的 `images` 保存有序摘要和接口摘要，回合的 `image_id` 指向最新一条含附件的用户消息，`earlier_image_ids` 记录本轮较早的附件消息。运行中本地追加消息由 `MediaPrompt` 携带附件，撤回时还原到本地草稿，执行线程取队后再写快照。归档路径由程序在会话目录内生成，读取时检查摘要。续跑不会跨接口自动转发媒体。
 
-每个活动用户附件预留 4096 个估算 token，旧字符窗口按同样数值预留字符；模型主动调用 `view_image` 加载的图片按 32×32 patch 网格估算 token（下限 256、上限 10,000），并仅对处于当前活跃上下文窗口（`active_messages`）内的工具图片计入预留和随请求发送。实际用量由服务端决定。`view_image` 按内容 SHA-256 存入会话 `.media/` 目录自动去重复用，仅在历史记录中保留轻量元数据与摘要，不在会话文件或日志中写入 Base64，且跨接口（`api_base` 变更）fail-closed 不自动转发。压缩请求只使用文本和标记，归档快照不随压缩删除；一旦某条 `view_image` 结果被压缩归档移出活跃窗口，后续请求不再附带该图。
+新用户附件在快照时记录逐项预算 `estimates` 和音频合计 `audio_tokens`。用户图片与 `view_image` 按 32×32 patch 网格估算 token（下限 256、上限 10,000），旧记录、未知尺寸和视频每项按 4096 预留；旧字符窗口按同样数值预留字符。只有活跃窗口（`active_messages`）内的工具媒体参与预算和请求。实际用量由服务端决定。`view_image` 按内容 SHA-256 存入会话 `.media/` 目录自动去重复用，仅在历史记录中保留轻量元数据与摘要，不在会话文件或日志中写入 Base64，且跨接口（`api_base` 变更）fail-closed 不自动转发。压缩请求只使用文本和标记，归档快照不随压缩删除；一旦某条 `view_image` 结果被压缩归档移出活跃窗口，后续请求不再附带该图。
 
-常规请求在完成预算检查后才按需编码图片：Responses API 将 `view_image` 图片作为 `input_image` 嵌入对应 `function_call_output.output`；Chat Completions 在工具结果组之后追加一条 `user` 图像消息（`detail="original"` 自动映射为 `high`）。原用户消息已被裁剪时追加带编号的图片消息，避免拆开工具调用组。
+`audio.py` 按 PCM 帧数或 MP3 各帧的采样数和采样率计算时长，按每秒 10 个 token 向上取整。每次请求的音频预算上限为 12,000 个 token，用户附件优先，其余从最新 `listen_audio` 结果往前取连续最多 4 段。超过容量、切换接口或模型不支持时，工具结果在请求中标明音频未附带，不改写历史。压缩只处理文本，已移出窗口的音频不再发送。用户主动附加的音频不支持时直接拒绝，不静默丢弃。
+
+常规请求在完成预算检查后才按需编码媒体。Responses 使用 `input_audio` 的 `audio_url` 传递用户和工具音频，工具结果保持 `call_id` 配对；含音频的 Responses 请求被拒绝时不自动降级 Chat。Chat 只支持用户音频的 `input_audio.data` 和 `format`。
+
+图片方面，Responses API 将 `view_image` 图片作为 `input_image` 嵌入对应 `function_call_output.output`；Chat Completions 在工具结果组之后追加一条 `user` 图像消息（`detail="original"` 自动映射为 `high`）。原用户消息已被裁剪时追加带编号的图片消息，避免拆开工具调用组。
 
 ## 工具可靠性实施计划
 

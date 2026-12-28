@@ -89,7 +89,11 @@ class ImageTests(StorageCase):
             agent.run("look", attachments=[png()])
         self.session.close()
         self.session = self.open_session().load("latest")
-        self.assertEqual(images.reserve(self.session), 4096)
+        self.assertEqual(images.reserve(self.session), 256)
+        refs = self.session.messages[0]['images']
+        estimates = refs.pop('estimates')
+        self.assertEqual(images.reserve(self.session), 4096)  # legacy snapshot
+        refs['estimates'] = estimates
         agent = self.agent(APIError("compression failed"), completion())
         agent.compact(force=True)
         self.assertTrue(agent.run())

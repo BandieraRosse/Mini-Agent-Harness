@@ -26,6 +26,7 @@ from .shell import ShellTools
 from .web import WebTools
 from ..rag import CORPUS_TOOLS
 from .vision import VisionTools
+from .audio import AudioTools
 from .messaging import MessagingTools
 
 
@@ -194,6 +195,10 @@ SCHEMAS = [
              "max_tokens": {"type": "integer", "minimum": 128, "maximum": READ_FILE_EXPLICIT_MAX_TOKENS,
                             "description": f"Estimated body cap (default {READ_FILE_DEFAULT_MAX_TOKENS}); raise for a known larger region."},
              "column": {"type": "integer", "minimum": 0, "description": "Start char on first line"}}, ["path"]),
+    _schema('listen_audio', 'Listen to a local PCM WAV (optional time range) or whole MP3. Up to 4 MiB / 20 min per clip.',
+            {'path': _string('Audio file path'),
+             'start_seconds': {'type': 'number', 'minimum': 0, 'maximum': 4294967295},
+             'duration_seconds': {'type': 'number', 'minimum': 0.1, 'maximum': 1200}}, ['path']),
     _schema("view_image", "Inspect a local PNG, JPEG or WebP image.",
             {"path": {"type": "string"},
              "detail": {"type": "string", "enum": ["high", "original"],
@@ -231,12 +236,12 @@ SCHEMAS = [
 ]
 
 
-class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, MessagingTools):
+class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, AudioTools, MessagingTools):
     tool_schemas = SCHEMAS
     profile = None
     rag_enabled = False
     update_plan_enabled = False
-    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "read_tool_result", "read_history", "read_skill"})
+    parallel_safe = frozenset({"list_directory", "find_files", "search_text", "read_file", "view_image", "listen_audio", "read_tool_result", "read_history", "read_skill"})
 
     def __init__(self, workspace: Path, process_manager: Any,
                  approve: Callable[[str, str], bool], redact: Callable[[str], str], permission_mode=None, *, skills=None):
@@ -271,6 +276,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, Me
             return False
         if name in ("list_sessions", "send_message"):
             return self.messaging_allowed(name)
+        if name == 'listen_audio':
+            return self.audio_enabled
         if name == "view_image":
             return self.vision_enabled
         if name in ("web_search", "web_fetch"):
@@ -424,6 +431,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, Me
             return
         if name in ("list_sessions", "send_message") and not getattr(self.session, "enabled", False):
             raise ToolError("Session messaging requires saved sessions.", "PERMISSION_DENIED")
+        if name == 'listen_audio':
+            raise ToolError('Audio inspection requires an enabled Agent and compatible Responses model.', 'PERMISSION_DENIED')
         if name == "update_plan" or not self.permitted(name):
             raise ToolError("Tool unavailable for this Agent or workspace.", "PERMISSION_DENIED")
         if name in ("web_search", "web_fetch"):

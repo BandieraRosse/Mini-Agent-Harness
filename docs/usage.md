@@ -454,12 +454,22 @@ Windows（支持 VT 的控制台）、Linux 和 macOS 的增强终端可用 `--r
 
 ## 图片输入
 
-`--media`、`--image` 和 `-i` 共用附件队列，交互命令 `/media` 与 `/image` 相同。可混合添加最多 4 个附件，每个最多 4 MiB。图片之外支持按文件头识别 WAV、MP3、MP4 和 WebM。音视频只在显式指定 `--vision on`、来源为 `openai` 且使用 Chat Completions 时发送。请先确认模型和网关接受 `input_audio` 或 `video_url`。自动模式遇到音视频会为该请求选择 Chat。强制 Responses 时拒绝音视频。程序不转码、不提取帧、不做语音识别，理解能力由模型提供。
+`--media`、`--image` 和 `-i` 共用附件队列，交互命令 `/media` 与 `/image` 相同。图片和录音可以一起发送，每轮最多 4 个用户附件，每个最多 4 MiB。`--image-detail auto` 默认由服务端决定清晰度；也可以选 `high` 或 `original`，后者在 Chat 下映射为 `high`。
+
+### 音频输入
+
+内置 OpenAI 兼容网关的 `gpt-6.3-astra` 使用 Responses 时，默认可以直接提交 PCM WAV 或 MP3，不需要转写。用 `/media` 查看当前音频通道。单次请求音频合计最多约 20 分钟。
 
 ```bash
-miniagent --provider openai --model my-audio-model --vision on --media sample.wav "整理这段录音"
+miniagent --provider openai --model gpt-6.3-astra --image-detail original -i ui.png --media demo.wav "结合截图和录音检查提示音"
+miniagent --provider openai --model gpt-6.3-astra "用 listen_audio 听取 long.wav 从第 120 秒开始的 10 秒，检查是否有爆音"
 ```
 
+- 在支持音频的 Responses 路由上，模型还可以调用 [`listen_audio`](tools.md) 主动听取本地文件。长 PCM WAV 可按秒截取，只发送选中片段。MP3 仅支持整段。`--vision off` 关闭所有媒体输入和媒体工具。
+- 其他 OpenAI 兼容接口须先确认网关支持。用 `--vision on --api-mode responses` 启用带 `audio_url` 的 `input_audio` 内容块和音频工具；用 `--vision on --api-mode chat` 仅发送用户附件。未验证路由的自动协议配合 `--vision on` 时，音频沿用 Chat。不要把模型名称当作网关能力保证。
+- MP4、WebM 视频仍须 `--vision on` 和兼容 `video_url` 的 Chat 接口。自动协议遇到视频将为该请求选 Chat，强制 Responses 拒绝视频。不自动提取帧、转写或录音。
+
+### 添加和复用图片
 
 工作区图片可通过 `-i` 或 `--image` 添加多次。路径相对于 `-C` 指定的目录，沿用文件工具的路径保护。每条任务最多 4 张，每张最多 4 MiB。程序按文件标记识别 PNG、JPEG、WebP，不解码或转码。
 
@@ -472,18 +482,18 @@ miniagent --provider openai --model my-vision-model --vision on --no-save -i err
 
 | 命令 | 操作 |
 | --- | --- |
-| `/image` | 查看图片能力开关和待发送数 |
+| `/image` | 查看媒体开关、音频通道和待发送数 |
 | `/image ui/main.png` | 添加工作区文件 |
 | `/image paste` | 获取本机剪贴板中的图片 |
 | `/image screenshot` | 在本机桌面选择截图区域 |
 | `/image clear` | 清空待发送列表 |
 | `/image #1` | 再次附加当前会话中标记为「附件 #1」的整组媒体 |
 
-空闲时的待发送列表供下一条新任务使用，`/continue` 沿用原任务的图片。增强终端运行中可使用 `/media 路径`、`/media paste`、`/media screenshot` 或 `/media #编号`，随下一条本窗口追加消息发送。同一轮的初始消息和追加消息合计最多 4 个附件。新建、清空、切换来源或恢复会话会清空待发送列表。任务结束后再次提问如需原图，请按编号重新附加。
+空闲时的待发送列表供下一条新任务使用，`/continue` 沿用原任务的附件。增强终端运行中可使用 `/media 路径`、`/media paste`、`/media screenshot` 或 `/media #编号`，随下一条本窗口追加消息发送。同一轮的初始消息和追加消息合计最多 4 个附件。新建、清空、切换来源或恢复会话会清空待发送列表。任务结束后再次提问如需原附件，请按编号重新附加。
 
-`--vision auto` 按模型名称选择。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini 候选、`gemini-4-*`、`gemini-helium*`、`claude-opus-5-5*`、`claude-sonnet-5-5*` 及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
+`--vision auto` 按模型名称选择图片能力。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini 候选、`gemini-4-*`、`gemini-helium*`、`claude-opus-5-5*`、`claude-sonnet-5-5*` 及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
 
-**注意隐私。** 提交任务后，媒体原件及元数据会发送到所选模型接口，同一任务中的后续工作请求也会携带附件。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在 当前存储分区的 `sessions/<会话编号>.media/`，不加密。手动清理会话时请一并删除对应附件目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。
+**注意隐私。** 用户附件原件及元数据会发送到所选模型接口，同一任务中的后续工作请求也会携带附件。工具加载的图片和音频片段在活跃历史中可能跨轮再次发送。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在当前存储分区的 `sessions/<会话编号>.media/`，不加密。手动清理会话时请一并删除对应附件目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。
 
 ## 可选补丁语法约束
 

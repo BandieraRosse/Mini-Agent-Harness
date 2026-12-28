@@ -1,14 +1,18 @@
 """Explicit user attachments. Only validated snapshots reach a model request."""
 import base64
 import hashlib
+import io
 import os
 import re
 import tempfile
 from pathlib import Path
 
-from .config import GPT_MODELS, GEMINI_MODELS, CLIPROXY_SONNET_MODEL, CLIPROXY_OPUS_MODEL
+from . import audio
+from .config import GPT_MODELS, GEMINI_MODELS, CLIPROXY_SONNET_MODEL, CLIPROXY_OPUS_MODEL, PROVIDERS
 
-MAX_BYTES = 4 * 1024 * 1024
+VERIFIED_AUDIO = {('openai', PROVIDERS['openai'][0], 'gpt-6.3-astra')}
+
+MAX_BYTES = audio.MAX_BYTES
 MAX_IMAGES = 4
 TOKENS_PER_IMAGE = 4096
 
@@ -56,15 +60,26 @@ def _av_mime(data):
     raise ValueError("请使用 PNG、JPEG、WebP、WAV、MP3、MP4 或 WebM。")
 
 
-def allows_audio_video(config, mode):
-    return mode == "on" and config.provider == "openai" and (not config.uses_responses or config.automatic)
+def audio_route(config, mode):
+    if mode == 'off' or getattr(config, 'provider', None) != 'openai':
+        return None
+    verified = (config.provider, config.api_base, config.model) in VERIFIED_AUDIO
+    if config.uses_responses and (verified or (mode == 'on' and not config.automatic)):
+        return 'Responses'
+    return 'Chat' if mode == 'on' else None
+
+
+def allows_video(config, mode):
+    return mode == 'on' and config.provider == 'openai' and (not config.uses_responses or config.automatic)
 
 
 def require_media(config, mode, batch):
     require_images(config, mode)
-    if any(not mime(data).startswith("image/") for data in batch):
-        if not allows_audio_video(config, mode):
-            raise ValueError("音视频需要支持该格式的 OpenAI 兼容 Chat 接口，并显式指定 --vision on。")
+    kinds = {mime(data).split('/')[0] for data in batch}
+    if 'video' in kinds and not allows_video(config, mode):
+        raise ValueError('视频需要兼容 Chat 接口并指定 --vision on。')
+    if 'audio' in kinds and not audio_route(config, mode):
+        raise ValueError('音频需要已验证的 Astra Responses 接口，或确认接口兼容后指定 --vision on。')
 
 
 def read_image(path):
@@ -116,12 +131,28 @@ def validate_batch(session, images):
             raise ValueError("媒体包含已知密钥，请先移除。")
 
 
-def snapshot(session, config, images):
+def _estimate(data):
+    kind = mime(data)
+    if kind.startswith('audio/'):
+        return audio.clip(io.BytesIO(data))[1]['estimated_tokens']
+    if kind.startswith('image/'):
+        from .tools.vision import parse_dimensions, patch_tokens
+        if dims := parse_dimensions(data, kind):
+            return patch_tokens(*dims)
+    return TOKENS_PER_IMAGE
+
+
+def snapshot(session, config, images, *, followup=False):
     validate_batch(session, images)
-    refs = []
-    for data in images:
-        refs.append(_store_bytes(session, data))
-    return {"hashes": refs, "destination": _destination(config)}
+    estimates = [_estimate(data) for data in images]
+    sound = sum(n for data, n in zip(images, estimates) if mime(data).startswith('audio/'))
+    if sound > (_remaining_audio(session) if followup else audio.MAX_TOKENS):
+        raise ValueError('一次请求的音频总预算为 20 分钟。')
+    refs = {'hashes': [_store_bytes(session, data) for data in images], 'destination': _destination(config),
+            'estimates': estimates, 'audio_tokens': sound}
+    if any(mime(data).startswith('video/') for data in images):
+        refs['video'] = True
+    return refs
 
 
 def _store_bytes(session, data):
@@ -136,23 +167,34 @@ def _store_bytes(session, data):
     return digest
 
 
-def snapshot_one(session, config, data, *, max_bytes=MAX_BYTES):
+def snapshot_one(session, config, data, *, max_bytes=MAX_BYTES, kind='image'):
     media_type = mime(data, max_bytes=max_bytes)
-    if not media_type.startswith("image/"):
-        raise ValueError("仅支持 PNG、JPEG 或 WebP 图片。")
+    if not media_type.startswith(kind + '/'):
+        raise ValueError('工具媒体类型不匹配。')
     if any(secret.encode() in data for secret in session.redact.secrets if len(secret) >= 8):
         raise ValueError("媒体包含已知密钥，请先移除。")
     digest = _store_bytes(session, data)
     return {"hash": digest, "destination": _destination(config)}
 
 
-def validate_tool_image(ref):
+def _validate_tool_ref(ref):
     if not isinstance(ref, dict):
-        raise ValueError("工具图片记录无效。")
-    for key in ("hash", "destination"):
+        raise ValueError('工具媒体记录无效。')
+    for key in ('hash', 'destination'):
         value = ref.get(key)
-        if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
-            raise ValueError("工具图片摘要无效。")
+        if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{64}', value):
+            raise ValueError('工具媒体摘要无效。')
+
+
+def validate_tool_audio(ref):
+    _validate_tool_ref(ref)
+    if set(ref) != {'hash', 'destination', 'mime', 'estimated_tokens'} or ref['mime'] not in ('audio/wav', 'audio/mpeg'):
+        raise ValueError('工具音频记录无效。')
+    _validate_estimates([ref['estimated_tokens']], 1)
+
+
+def validate_tool_image(ref):
+    _validate_tool_ref(ref)
     media_type = ref.get("mime")
     if media_type is not None and (not isinstance(media_type, str) or not media_type.startswith("image/")):
         raise ValueError("工具图片类型无效。")
@@ -163,26 +205,39 @@ def validate_tool_image(ref):
 
 def load_digest(session, digest, config=None, destination=None, *, max_bytes=MAX_BYTES):
     if config and destination not in _destinations(config):
-        raise ValueError("媒体所属接口已变化，请重新查看图片。")
+        raise ValueError("媒体所属接口已变化，请重新读取媒体。")
     data = session.image_memory.get(digest)
     if data is None:
         path = _path(session, digest)
         if not path.is_file() or path.is_symlink():
-            raise ValueError("媒体归档缺失，请重新查看图片。")
+            raise ValueError("媒体归档缺失，请重新读取媒体。")
         with path.open("rb") as stream:
             data = stream.read(max_bytes + 1)
         mime(data, max_bytes=max_bytes)
     if hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError("媒体归档已损坏，请重新查看图片。")
+        raise ValueError("媒体归档已损坏，请重新读取媒体。")
     return data
 
 
+def _validate_estimates(values, count):
+    if not isinstance(values, list) or len(values) != count or any(
+            type(n) is not int or not 1 <= n <= audio.MAX_SECONDS * audio.TOKENS_PER_SECOND for n in values):
+        raise ValueError('媒体预算无效。')
+
+
 def validate_refs(refs):
-    if not isinstance(refs, dict) or set(refs) != {"hashes", "destination"}:
+    if not isinstance(refs, dict) or set(refs) - {'estimates', 'audio_tokens', 'video'} != {"hashes", "destination"}:
         raise ValueError("媒体记录无效。")
+    if 'video' in refs and refs['video'] is not True:
+        raise ValueError('视频标记无效。')
     hashes = refs["hashes"]
     if not isinstance(hashes, list) or not 1 <= len(hashes) <= MAX_IMAGES:
         raise ValueError("媒体数量无效。")
+    if 'estimates' in refs:
+        _validate_estimates(refs['estimates'], len(hashes))
+    sound = refs.get('audio_tokens', 0)
+    if type(sound) is not int or not 0 <= sound <= sum(refs.get('estimates', ())):
+        raise ValueError('音频预算无效。')
     for digest in [*hashes, refs["destination"]]:
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError("媒体摘要无效。")
@@ -245,8 +300,70 @@ def active_count(session):
     return total
 
 
+def _remaining_audio(session):
+    return audio.MAX_TOKENS - sum(session.messages[i - 1]['images'].get('audio_tokens', 0) for i in active_ids(session))
+
+
+def active_video(session):
+    return any(session.messages[i - 1]['images'].get('video') for i in active_ids(session))
+
+
+def _audio_window(session):
+    remaining = _remaining_audio(session)
+    if remaining < 0:
+        raise ValueError('本轮音频超过 20 分钟，请缩短后重新提交。')
+    if active_video(session):  # A video routes the entire request to Chat.
+        return {}
+    active = session.active_messages() if hasattr(session, 'active_messages') else session.messages
+    clips = {}
+    for item in reversed(active):
+        if item.get('role') != 'tool' or not (ref := item.get('tool_audio')):
+            continue
+        validate_tool_audio(ref)
+        remaining -= ref['estimated_tokens']
+        if remaining < 0 or len(clips) >= MAX_IMAGES:
+            break
+        clips[item['tool_call_id']] = ref
+    return clips
+
+
 def reserve(session):
-    return reserve_tool_images(session) + active_count(session) * TOKENS_PER_IMAGE
+    active_count(session)
+    total = reserve_tool_images(session)
+    for index in active_ids(session):
+        refs = session.messages[index - 1]['images']
+        total += sum(refs['estimates']) if 'estimates' in refs else len(refs['hashes']) * TOKENS_PER_IMAGE
+    return total + sum(ref['estimated_tokens'] for ref in _audio_window(session).values())
+
+
+def _url(data, kind):
+    return f'data:{kind};base64,' + base64.b64encode(data).decode('ascii')
+
+
+def _audio_observation(item, ref, session, config):
+    if not ref:
+        return {**item, 'content': item['content'] + '\nAudio omitted (capability or context limit).'}
+    data = load_digest(session, ref['hash'], config, ref['destination'])
+    if mime(data) != ref['mime'] or _estimate(data) != ref['estimated_tokens']:
+        raise ValueError('工具音频元数据不匹配。')
+    return {**item, 'tool_audio_url': _url(data, ref['mime'])}
+
+
+def attach_tools(messages, session, config, mode):
+    messages = attach_tool_images(messages, session, config, mode)
+    active = session.active_messages() if hasattr(session, 'active_messages') else session.messages
+    ids = {m['tool_call_id'] for m in active if m.get('role') == 'tool' and m.get('tool_audio')}
+    if not ids:
+        return messages
+    clips = _audio_window(session) if audio_route(config, mode) == 'Responses' else {}
+    result = list(messages)
+    for pos, item in enumerate(messages):
+        if item.get('role') == 'tool' and (key := item.get('tool_call_id')) in ids:
+            ref = clips.get(key)
+            if ref and ref['destination'] not in _destinations(config):
+                ref = None
+            result[pos] = _audio_observation(item, ref, session, config)
+    return result
 
 
 def attach_tool_images(messages, session, config, mode, *, max_bytes=20 * 1024 * 1024):
@@ -269,7 +386,9 @@ def attach_tool_images(messages, session, config, mode, *, max_bytes=20 * 1024 *
             media_type = mime(data, max_bytes=max_bytes)
         except ValueError:
             continue
-        url = f"data:{media_type};base64," + base64.b64encode(data).decode("ascii")
+        if not media_type.startswith('image/'):
+            continue
+        url = _url(data, media_type)
         if result is None:
             result = list(messages)
         result[position] = {**item, "tool_image_url": url, "tool_image_detail": ref.get("detail", "high")}
@@ -285,11 +404,10 @@ def attach(messages, session, config, mode):
 def _attach_one(messages, session, config, mode, index):
     batch = archived(session, index, config)
     require_media(config, mode, batch)
-    urls = [f"data:{mime(data)};base64," + base64.b64encode(data).decode("ascii")
-            for data in batch]
+    urls = [_url(data, mime(data)) for data in batch]
     original = session.messages[index - 1]["content"]
     for position, item in enumerate(messages):
-        if item["role"] == "user" and item.get("content") == original:
+        if item["role"] == "user" and item.get("content") == original and 'input_images' not in item:
             result = list(messages)
             result[position] = {**item, "input_images": urls}
             return result
@@ -297,19 +415,29 @@ def _attach_one(messages, session, config, mode, index):
     return [*messages, {"role": "user", "content": f"Media for user message #{index}.", "input_images": urls}]
 
 
-def parts(text, urls, *, responses):
-    if responses:
-        if any(not url.startswith("data:image/") for url in urls):
-            raise ValueError("Responses 仅支持图片附件。")
-        return [{"type": "input_text", "text": text},
-                *({"type": "input_image", "image_url": url} for url in urls)]
-    return [{"type": "text", "text": text},
-            *(_chat_part(url) for url in urls)]
+def parts(text, urls, *, responses, detail='auto'):
+    encode = _response_part if responses else _chat_part
+    return [{'type': 'input_text' if responses else 'text', 'text': text},
+            *(encode(url, detail) for url in urls)]
 
 
-def _chat_part(url):
+def _response_part(url, detail):
+    if url.startswith('data:audio/'):
+        return {'type': 'input_audio', 'audio_url': url}
+    if not url.startswith('data:image/'):
+        raise ValueError('Responses 不支持视频附件。')
+    part = {'type': 'input_image', 'image_url': url}
+    if detail != 'auto':
+        part['detail'] = detail
+    return part
+
+
+def _chat_part(url, detail):
     if url.startswith("data:audio/"):
         fmt = "wav" if url.startswith("data:audio/wav;") else "mp3"
         return {"type": "input_audio", "input_audio": {"format": fmt, "data": url.split(",", 1)[1]}}
     field = "video_url" if url.startswith("data:video/") else "image_url"
-    return {"type": field, field: {"url": url}}
+    item = {'url': url}
+    if field == 'image_url' and detail != 'auto':
+        item['detail'] = 'high'
+    return {'type': field, field: item}

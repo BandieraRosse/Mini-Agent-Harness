@@ -43,12 +43,12 @@ def track_job(data, name, result):
 
 
 def observation(call_id, result, elapsed, start_offset, parallel):
-    image = result.pop("tool_image", None) if isinstance(result, dict) else None
+    media = {key: result.pop(key) for key in ("tool_image", "tool_audio")
+             if isinstance(result, dict) and isinstance(result.get(key), dict)}
     entry = {"role": "tool", "tool_call_id": call_id, "started_ms": round(start_offset * 1000),
              "tool_ms": round(elapsed * 1000), "parallel": parallel,
              "content": json.dumps(result, ensure_ascii=False)}
-    if isinstance(image, dict):
-        entry["tool_image"] = image
+    entry.update(media)
     return entry
 
 

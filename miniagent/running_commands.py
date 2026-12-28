@@ -96,6 +96,11 @@ def _switch(app, argument):
         if not images.supported(config, app.args.vision):
             if images.reserve(app.session) or app.ui._pending_queue.media_count():
                 raise ValueError('当前上下文含媒体，不能切换到不支持媒体的模型。')
+        if images.audio_route(app.config, app.args.vision) != images.audio_route(config, app.args.vision):
+            if pending := app.ui._pending_queue.pending_media():
+                images.require_media(config, app.args.vision, pending)
+            for index in images.active_ids(app.session):
+                images.require_media(config, app.args.vision, images.archived(app.session, index, config))
         _configure(app, lambda: app.change_model(argument))
     finally:
         action.switching_model = False

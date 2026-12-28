@@ -13,6 +13,7 @@ from miniagent.sessions import Session
 from miniagent.tools import ToolRegistry
 from tests.storage_case import StorageCase
 from tests.test_images import png
+from tests.test_audio import wav
 
 
 class WorkspaceTests(StorageCase):
@@ -76,7 +77,7 @@ class WorkspaceTests(StorageCase):
         self.assertFalse((self.root / "sessions").exists())
 
     def test_mixed_media_wire_and_policy(self):
-        audio = b"RIFF0000WAVEfmt "
+        audio = wav()
         video = b"0000ftypisom0000"
         config = Config(provider="openai", model="custom")
         batch = [png(), audio, video]
