@@ -10,7 +10,7 @@ from time import perf_counter
 
 FAST = (
     "tests.test_goals", "tests.test_tool_protocol", "tests.test_read_snapshots", "tests.test_config",
-    "tests.test_dev", "tests.test_release", "tests.test_responses_custom_tools", "tests.test_run_tests",
+    "tests.test_dev", "tests.test_audit", "tests.test_release", "tests.test_responses_custom_tools", "tests.test_run_tests",
     "tests.test_core.AgentTests.test_interrupt_repairs_current_and_remaining_calls_and_resume_does_not_replay",
     "tests.test_core.AgentTests.test_duplicate_call_ids_rejected_without_action",
     "tests.test_core.AgentTests.test_automatic_compaction_respects_experiment_overrides_and_clears_projection",

@@ -34,8 +34,9 @@ jobs:
         run: python -m pip install ".[terminal,dev]"
       - name: Check static quality
         run: |
-          python -m ruff check miniagent scripts tests agent.py
+          python -m ruff check miniagent scripts tests experiments agent.py
           python scripts/check_complexity.py
+          python -m scripts.audit --changed
       - name: Run fast commit checks
         if: github.event_name != 'workflow_dispatch'
         run: python -m scripts.run_tests

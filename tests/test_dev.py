@@ -74,7 +74,7 @@ class DevTasks(unittest.TestCase):
         self.assertEqual(dev.main([*self.args, "check"]), 7)
         self.assertEqual(self.commands(), [
             [str(self.python), "scripts/check_complexity.py"],
-            [str(self.python), "-m", "ruff", "check", "miniagent", "scripts", "tests", "agent.py"],
+            [str(self.python), "-m", "ruff", "check", "miniagent", "scripts", "tests", "experiments", "agent.py"],
         ])
 
     def test_fast_defaults_full_opt_in_and_coverage_preserves_discovery(self):
@@ -84,12 +84,20 @@ class DevTasks(unittest.TestCase):
             self.assertEqual(dev.main([*self.args, task, "--jobs", "1"]), 0)
             flags = ["--full"] if task.endswith("-full") else []
             self.assertEqual(self.commands()[-1], [str(self.python), "-m", "scripts.run_tests", *flags, "--jobs", "1"])
-            self.assertEqual(len(self.commands()), 3 if task.startswith("check") else 1)
+            self.assertEqual(len(self.commands()), 4 if task.startswith("check") else 1)
+            if task.startswith("check"):
+                self.assertEqual(self.commands()[2][1:], ["-m", "scripts.audit", "--changed"])
         self.assertEqual(dev.main([*self.args, "coverage"]), 0)
         self.assertEqual(self.commands()[-2:], [
             [str(self.python), "-m", "coverage", "run", "-m", "unittest", "discover", "-s", "tests", "-q"],
             [str(self.python), "-m", "coverage", "report"],
         ])
+
+    def test_audit_commands(self):
+        self.existing_env()
+        for args in (["audit"], ["audit", "--changed"], ["check-docs"]):
+            self.assertEqual(dev.main([*self.args, *args]), 0)
+            self.assertEqual(self.commands()[-1][1:], ["-m", "scripts." + args[0].replace("-", "_"), *args[1:]])
 
     def test_browser_checks_are_opt_in(self):
         self.existing_env()

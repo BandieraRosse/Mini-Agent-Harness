@@ -19,7 +19,10 @@ RELATED = {
     ".gitattributes": ("dev", "release_build"),
     ".githooks/pre-commit": ("dev", "run_tests"),
     ".github/workflows/tests.yml": ("dev", "run_tests"),
-    "scripts/dev.py": ("dev", "run_tests"),
+    "scripts/dev.py": ("dev", "run_tests", "audit"),
+    "scripts/audit.py": ("dev", "audit"),
+    "scripts/check_docs.py": ("audit",),
+    "scripts/check_complexity.py": ("audit",),
     "scripts/run_tests.py": ("dev", "run_tests"),
     "scripts/release.py": ("release",),
     "scripts/build_release.py": ("release_build", "release"),
@@ -80,7 +83,7 @@ def select_tests(paths):
     return module_tests(sorted(modules))
 
 
-def changed_tests(base=None):
+def changed_paths(base=None):
     paths = set()
     try:
         revision = "HEAD"
@@ -92,8 +95,13 @@ def changed_tests(base=None):
             output = subprocess.check_output(["git", *args], cwd=ROOT)
             paths.update(os.fsdecode(path) for path in output.split(b"\0") if path)
     except (OSError, subprocess.CalledProcessError):
-        return TESTS
-    return select_tests(paths)
+        return None
+    return paths
+
+
+def changed_tests(base=None):
+    paths = changed_paths(base)
+    return TESTS if paths is None else select_tests(paths)
 
 
 def run_selected(python, task, args):
@@ -131,9 +139,13 @@ def repeat(python, parser, args):
 
 
 COMPLEXITY = ("scripts/check_complexity.py",)
-STATIC = [COMPLEXITY, ("-m", "ruff", "check", "miniagent", "scripts", "tests", "agent.py")]
+AUDIT = ("-m", "scripts.audit")
+STATIC = [COMPLEXITY, ("-m", "ruff", "check", "miniagent", "scripts", "tests", "experiments", "agent.py"),
+          (*AUDIT, "--changed")]
 TASKS = {
     "complexity": [COMPLEXITY],
+    "check-docs": [("-m", "scripts.check_docs")],
+    "audit": [AUDIT],
     "test": [("-m", *FAST)],
     "test-profile": [("-m", "scripts.profile_tests")],
     "test-fast": [("-m", *FAST)],
@@ -172,7 +184,7 @@ def main(argv=None):
     parser.add_argument("args", nargs=argparse.REMAINDER, help="arguments for run or test selection")
     options = parser.parse_args(argv)
     task = options.task
-    if options.args and task not in ("run", *selected):
+    if options.args and task not in ("run", "audit", *selected):
         parser.error(f"{task} does not accept additional arguments")
     venv = ROOT / Path(options.venv).expanduser()
     python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -189,7 +201,7 @@ def main(argv=None):
             run_selected(python, task, options.args)
         else:
             for command in TASKS.get(task, ()):
-                execute(python, *command)
+                execute(python, *command, *options.args)
     except subprocess.CalledProcessError as error:
         return error.returncode
     except OSError as error:
