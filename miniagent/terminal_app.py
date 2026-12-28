@@ -34,6 +34,7 @@ from .terminal_layout import (FrameState, InputTabs, TranscriptActivity, _copy_t
                               draw_transcript_bar, fold_rows, follow_frame, highlight_range, pinned_user, root_layout,
                               wrap_transcript_incremental)
 from .session_picker import register_picker_keys
+from .terminal_mouse import mouse_position, wheel_direction, within_window
 from .transcript import format_duration
 
 
@@ -115,6 +116,35 @@ def _composer_pane(terminal, composer, activity, show_follow_control, last, get_
     return (ConditionalContainer(progress, filter=not_choosing & Condition(lambda: bool(frame.activity()))),
             ConditionalContainer(pending, filter=not_choosing & Condition(frame.has_pending)),
             ConditionalContainer(follow_frame(composer, activity, show_follow_control, last), filter=not_choosing))
+
+
+def _cancel_request(terminal, buffer, key, pastes, task_menu, finish):
+    request = terminal._request
+    if terminal._busy and terminal._cancel:
+        task_menu.handle_key(buffer, key == 'c-c')
+        pastes.prune(buffer.text)
+    elif request and request['kind'] == 'read':
+        if terminal.detailed and key == 'escape':
+            terminal.toggle_details()
+        elif key == 'c-c' and not buffer.text:
+            finish(error=EOFError())
+        else:
+            pastes.clear()
+            buffer.reset()
+            terminal._changed()
+    elif request:
+        if request.get('back') and key == 'escape':
+            finish(error=MenuBack())
+        else:
+            finish(error=KeyboardInterrupt() if request['kind'] == 'ask' else None)
+
+
+def _queue_hint(terminal, withdrawable, following):
+    queued = f' · 已排队 {len(terminal._pending_inputs)} 条' if terminal._pending_inputs else ''
+    if withdrawable():
+        queued += ' · Shift+← 撤回'
+    follow_hint = ' · Enter 立即发送' if withdrawable() else (' · Enter 追加指令' if following() else '')
+    return queued + follow_hint
 
 
 def build_app(terminal, styles):
@@ -460,75 +490,42 @@ def build_app(terminal, styles):
         scroll_target = move_menu if 'panel' in (task_menu.request() or {}) else scroll_by
         scroll_target(-3 if event.key_sequence[-1].key == Keys.ScrollUp else 3)
 
+    def drag_outside(app, position, y, released):
+        """Extend a transcript selection beyond its viewport until release."""
+        nonlocal drag_task
+        edge = -1 if y < position.ypos else 1 if y >= position.ypos + position.height else 0
+        selection['edge'] = edge
+        if not edge:
+            return False
+        extend_edge(edge)
+        if released:
+            selection.update(dragging=False, edge=0)
+        elif drag_task is None or drag_task.done():
+            drag_task = app.create_background_task(drag_scroll())
+        return True
+
     mouse_bindings = load_mouse_bindings()
 
     @bindings.add(Keys.Vt100MouseEvent, eager=True)
     @bindings.add(Keys.WindowsMouseEvent, eager=True)
     def positioned_mouse(event):
-        nonlocal drag_task
         key = event.key_sequence[-1].key
-        direction = None
-        if key == Keys.WindowsMouseEvent:
-            event_type = event.data.split(';')[1]
-            if event_type == MouseEventType.SCROLL_UP.value:
-                direction = -3
-            elif event_type == MouseEventType.SCROLL_DOWN.value:
-                direction = 3
-        else:
-            # Wheel buttons 64/65, with Shift/Alt/Ctrl bits removed. Support
-            # X10, urxvt and SGR packets; their coordinate encodings differ.
-            data = event.data[2:]
-            if data.startswith('M'):
-                button = ord(data[1]) - 32
-            else:
-                button = int(data.lstrip('<').split(';')[0])
-                if not data.startswith('<'):
-                    button -= 32
-            button &= ~28
-            if button in {64, 65} and (data.startswith('M') or data.endswith('M')):
-                direction = -3 if button == 64 else 3
+        direction = wheel_direction(key, event.data)
         over_menu = direction is not None and choosing()
         if over_menu or selection['dragging']:
-            data = event.data[2:]
-            if key == Keys.WindowsMouseEvent:
-                pieces = event.data.split(';')
-                x, y = int(pieces[2]), int(pieces[3])
-                released = pieces[1] == MouseEventType.MOUSE_UP.value
-                output = event.app.output
-                if hasattr(output, 'get_win32_screen_buffer_info'):
-                    screen_info = output.get_win32_screen_buffer_info()
-                    y -= screen_info.dwCursorPosition.Y - event.app.renderer._cursor_pos.y
-            elif data.startswith('M'):
-                button, x, y = (ord(c) - 32 for c in data[1:])
-                released = button & 3 == 3
-            else:
-                button, x, y = map(int, data.lstrip('<')[:-1].split(';'))
-                released = data.endswith('m') or (not data.startswith('<') and button & 3 == 3)
-            if key == Keys.Vt100MouseEvent:
-                x -= 1
-                y -= 1 + event.app.renderer.rows_above_layout
+            x, y, released = mouse_position(key, event)
             positions = event.app.renderer._last_screen.visible_windows_to_write_positions
         if direction is not None:
             position = positions.get(menu_window) if over_menu else None
-            if (position and position.xpos <= x < position.xpos + position.width
-                    and position.ypos <= y < position.ypos + position.height):
+            if position and within_window(position, x, y):
                 move_menu(direction)
             else:
                 scroll_by(direction)
             return None
-        # Continue a transcript drag beyond its viewport to extend the selection.
         if selection['dragging']:
             position = positions.get(body)
-            if position:
-                edge = -1 if y < position.ypos else 1 if y >= position.ypos + position.height else 0
-                selection['edge'] = edge
-                if edge:
-                    extend_edge(edge)
-                    if released:
-                        selection.update(dragging=False, edge=0)
-                    elif drag_task is None or drag_task.done():
-                        drag_task = event.app.create_background_task(drag_scroll())
-                    return None
+            if position and drag_outside(event.app, position, y, released):
+                return None
         return mouse_bindings.get_bindings_for_keys((key,))[0].handler(event)
 
     @bindings.add('c-home', eager=True)
@@ -570,24 +567,7 @@ def build_app(terminal, styles):
         if handle_composer_selection_key(event, buffer, secret=secret(), pastes=pastes):
             return
         clear_selection()
-        request = terminal._request
-        if terminal._busy and terminal._cancel:
-            task_menu.handle_key(buffer, key == 'c-c')
-            pastes.prune(buffer.text)
-        elif request and request['kind'] == 'read':
-            if terminal.detailed and key == 'escape':
-                terminal.toggle_details()
-            elif key == 'c-c' and not buffer.text:
-                finish(error=EOFError())
-            else:
-                pastes.clear()
-                buffer.reset()
-                terminal._changed()
-        elif request:
-            if request.get('back') and key == 'escape':
-                finish(error=MenuBack())
-            else:
-                finish(error=KeyboardInterrupt() if request['kind'] == 'ask' else None)
+        _cancel_request(terminal, buffer, key, pastes, task_menu, finish)
 
     @bindings.add('c-d', eager=True)
     def eof(event):
@@ -666,11 +646,8 @@ def build_app(terminal, styles):
         state = footer_state(terminal)
         rendered_seconds, rendered_task_seconds = _timing_state(terminal)
         state += _timing_suffix(rendered_seconds, rendered_task_seconds)
-        queued = f' · 已排队 {len(terminal._pending_inputs)} 条' if terminal._pending_inputs else ''
-        if withdrawable():
-            queued += ' · Shift+← 撤回'
-        follow_hint = ' · Enter 立即发送' if withdrawable() else (' · Enter 追加指令' if following() else '')
-        return f' {state}{queued}{follow_hint} · {cancel_hint(terminal, buffer)} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
+        queued = _queue_hint(terminal, withdrawable, following)
+        return f' {state}{queued} · {cancel_hint(terminal, buffer)} · Ctrl+T 摘要/详情 · PgUp/PgDn 翻页 · Ctrl+End 跟随'
 
     def columns():
         return app.output.get_size().columns

@@ -8,6 +8,24 @@ from tests.terminal_case import LiveTerminalCase
 
 
 class TerminalSelectionTests(LiveTerminalCase):
+    def test_wheel_encodings_and_layout_relative_release(self):
+        from types import SimpleNamespace as NS
+        from prompt_toolkit.keys import Keys
+        from prompt_toolkit.mouse_events import MouseEventType
+        from miniagent.terminal_mouse import mouse_position, wheel_direction
+
+        vt = Keys.Vt100MouseEvent
+        for packet in ('\x1b[M`%&', '\x1b[96;5;6M', '\x1b[<80;5;6M'):
+            self.assertEqual(wheel_direction(vt, packet), -3)
+        self.assertEqual(wheel_direction(vt, '\x1b[<65;5;6M'), 3)
+        event = NS(data='\x1b[<0;5;6m', app=NS(renderer=NS(rows_above_layout=2)))
+        self.assertIsNone(wheel_direction(vt, event.data))
+        self.assertEqual(mouse_position(vt, event), (4, 3, True))
+        event.data = f'LEFT;{MouseEventType.MOUSE_UP.value};4;8'
+        event.app.renderer._cursor_pos = NS(y=2)
+        event.app.output = NS(get_win32_screen_buffer_info=lambda: NS(dwCursorPosition=NS(Y=7)))
+        self.assertEqual(mouse_position(Keys.WindowsMouseEvent, event), (4, 3, True))
+
     def test_mouse_copy_includes_line_end_and_preserves_wrapped_unicode(self):
         for source, reverse, last_only in (
             ('last!', False, False), ('last!', True, False), ('last!', False, True),
