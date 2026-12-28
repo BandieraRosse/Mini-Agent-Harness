@@ -25,6 +25,11 @@ import time
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
+if __package__:
+    from .discovery import Discovery
+else:
+    from discovery import Discovery
+
 
 REVIEW = ("Review your patch against the original issue before handing it back. Inspect the actual diff "
           "and identify the most plausible way the fix could still fail. Try to disprove it with a "
@@ -290,7 +295,11 @@ def evaluate(args, suite, images, config, key, tasks):
                     row = reference(suite, box, statement, config, key, args)
                 else:
                     prompt = suite.TASK_PROMPT_TEMPLATE.format(problem_statement=statement)
-                    row = run_agent(box, prompt, config, key, args, snapshot=snapshot if args.review else None)
+                    probe = Discovery() if getattr(args, "discovery", False) else None
+                    row = run_agent(box, prompt, config, key, args, snapshot=snapshot if args.review else None,
+                                    probe=probe)
+                    if probe is not None:
+                        row["discovery"] = probe.events
                 patch = prediction(box, base)
                 if args.review:
                     initial, draft = drafts[0] if drafts else (row, patch)
@@ -342,6 +351,7 @@ def options():
     parser.add_argument("--context-tokens", type=int, help="Override MiniAgent's estimated context window")
     parser.add_argument("--ids", nargs="+")
     parser.add_argument("--grade", action="store_true")
+    parser.add_argument("--discovery", action="store_true", help="Measure first-replay tool sizes in ordinary mode")
     parser.add_argument("--goal", action="store_true", help="Exercise the opt-in goal loop")
     parser.add_argument("--review", action="store_true", help="Review once in the same session, saving both patches")
     parser.add_argument("--resume-after", type=int, metavar="N",
@@ -355,6 +365,8 @@ def options():
 
 
 def validate(parser, args):
+    if getattr(args, 'discovery', False) and (args.review or args.goal or args.reference):
+        parser.error("--discovery requires ordinary MiniAgent mode")
     if args.review and (args.reference or args.goal):
         parser.error("review requires ordinary MiniAgent mode")
     if args.resume_after is not None and not (args.goal and 0 < args.resume_after < args.steps):
@@ -371,6 +383,8 @@ def save_manifest(args, commit, config, images, template):
     manifest = dict(commit=commit, model=config.model, effort=args.effort, api=args.api, steps=args.steps,
                     timeout=args.timeout, instances=list(images), max_tokens=config.max_tokens,
                     prompt_sha256=hashlib.sha256(template.encode()).hexdigest())
+    if getattr(args, 'discovery', False):
+        manifest['discovery'] = True
     if args.goal:
         manifest["goal"] = True
     if args.context_tokens:

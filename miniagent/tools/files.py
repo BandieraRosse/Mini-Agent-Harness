@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import difflib
 import errno
+import json
 import os
 from pathlib import Path
 import re
@@ -10,7 +11,7 @@ import stat
 import tempfile
 import uuid
 
-from ..budget import token_units
+from ..budget import estimate_tokens, token_units
 from ..locks import acquire_lock
 from ..security import protected_path as _protected
 from .. import config
@@ -24,13 +25,11 @@ from .edits import apply_edits, validate_edits
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_OUTPUT_CHARS = 24_000
-READ_FILE_DEFAULT_LIMIT = 250
+READ_FILE_DEFAULT_LIMIT = 48
 READ_FILE_MAX_LIMIT = 2000
-READ_FILE_DEFAULT_MAX_TOKENS = 4_000
-READ_FILE_DEFAULT_MAX_CHARS = 12_000
-READ_FILE_EXPLICIT_MAX_TOKENS = 8_000
-READ_FILE_EXPLICIT_MAX_CHARS = 24_000
-READ_FILE_MAX_OUTPUT_CHARS = READ_FILE_DEFAULT_MAX_CHARS
+READ_FILE_DEFAULT_MAX_TOKENS = 1_200
+READ_FILE_EXPLICIT_MAX_TOKENS = 4_000
+READ_FILE_MAX_OUTPUT_CHARS = READ_FILE_DEFAULT_MAX_TOKENS * 3
 _MD_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
 _MD_FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _MAX_REMAINING_HEADINGS = 20
@@ -79,23 +78,29 @@ def _bounded_text(value: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     return value[:limit] + "\n[truncated]"
 
 
-def _fit_line_fragment(text: str, max_chars: int, max_units: int) -> str:
+def _dense_cost(text: str) -> int:
+    # A second, conservative estimate for packed data, numbered rows and mixed IDs.
+    # Discount only common ASCII runs; alternating letters/digits can cost one token each.
+    return len(re.sub(r"[a-z]{2}|[0-9]{2}| {2,8}", "x", text).encode("utf-8"))
+
+
+def _fit_line_fragment(text: str, max_chars: int, max_units: int, measure=token_units) -> str:
     if max_chars <= 0 or max_units <= 0 or not text:
         return ""
     candidate = text[:max_chars]
-    if token_units(candidate) <= max_units:
+    if measure(candidate) <= max_units:
         return candidate
     lo, hi = 0, len(candidate)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if token_units(candidate[:mid]) <= max_units:
+        if measure(candidate[:mid]) <= max_units:
             lo = mid
         else:
             hi = mid - 1
     return candidate[:lo]
 
 
-def _remaining_markdown_headings(lines: list[str], start_index: int) -> list[str]:
+def _remaining_markdown_headings(lines: list[str], start_index: int, budget: int) -> list[str]:
     in_fence = False
     for prior in lines[:start_index]:
         if _MD_FENCE_RE.match(prior):
@@ -114,7 +119,11 @@ def _remaining_markdown_headings(lines: list[str], start_index: int) -> list[str
         title = match.group(2).strip()
         if len(title) > 80:
             title = title[:77] + "..."
-        headings.append(f"{lineno}: {match.group(1)} {title}")
+        heading = f"{lineno}: {match.group(1)} {title}"
+        budget -= _dense_cost(json.dumps([heading], ensure_ascii=False))
+        if budget < 0:
+            break
+        headings.append(heading)
         if len(headings) >= _MAX_REMAINING_HEADINGS:
             break
     return headings
@@ -216,7 +225,8 @@ class FileTools:
         data, text, _ = self._read_with_stat(path)
         return data, text
 
-    def _read_file(self, path: str, offset: int = 1, limit: int | None = None, column: int = 0) -> dict:
+    def _read_file(self, path: str, offset: int = 1, limit: int | None = None, column: int = 0,
+                   max_tokens: int = READ_FILE_DEFAULT_MAX_TOKENS) -> dict:
         target = self._path(path, read_only=True)
         _, content, mtime_ns = self._read_with_stat(target)
         # Redact before paging so a key split across two pages cannot be reconstructed.
@@ -227,23 +237,37 @@ class FileTools:
         index = offset - 1
         if column and (index >= len(lines) or column >= len(lines[index].rstrip("\r\n"))):
             raise ToolError("column exceeds the selected line.")
-        explicit = limit is not None
-        max_lines = limit if explicit else READ_FILE_DEFAULT_LIMIT
-        char_cap = READ_FILE_EXPLICIT_MAX_CHARS if explicit else READ_FILE_DEFAULT_MAX_CHARS
-        unit_cap = (READ_FILE_EXPLICIT_MAX_TOKENS if explicit else READ_FILE_DEFAULT_MAX_TOKENS) * 6
-        output, index, next_column, reason = self._slice_lines(lines, index, max_lines, column, char_cap, unit_cap)
+        # Reserve the projected JSON header (including the escaped path) even on a full-size read.
+        relative = self._relative(target)
+        available = READ_FILE_EXPLICIT_MAX_TOKENS - 160 - _dense_cost(json.dumps(relative, ensure_ascii=False))
+        if available < 16:
+            raise ToolError("Path too long for a bounded read.")
+        body, index, next_column, reason = self._read_page(
+            lines, index, limit or READ_FILE_DEFAULT_LIMIT, column, min(max_tokens, available), available)
         truncated = index < len(lines)
-        result = {"ok": True, "path": self._relative(target),
-                  "content": "\n".join(output), "total_lines": len(lines), "offset": offset,
+        result = {"ok": True, "path": relative,
+                  "content": body, "total_lines": len(lines), "offset": offset,
                   "next_offset": index + 1, "next_column": next_column, "truncated": truncated,
                   "mtime_ns": mtime_ns}
         if truncated:
-            result['cut_reason'] = reason or ('requested_lines' if explicit else 'default_lines')
+            result['cut_reason'] = reason or ('requested_lines' if limit else 'default_lines')
         if truncated and next_column == 0 and target.suffix.lower() in {".md", ".markdown"}:
-            headings = _remaining_markdown_headings(lines, index)
+            remaining = available - max(estimate_tokens(body), _dense_cost(body))
+            headings = _remaining_markdown_headings(lines, index, min(200, remaining))
             if headings:
                 result["remaining_headings"] = headings
         return result
+
+    def _read_page(self, lines, index, max_lines, column, max_tokens, available):
+        output, end, next_column, reason = self._slice_lines(
+            lines, index, max_lines, column, max_tokens * 3, max_tokens * 6)
+        body = "\n".join(output)
+        if len(body.encode("utf-8")) <= available or _dense_cost(body) <= available:
+            return body, end, next_column, reason
+        # Re-slice, rather than trim the returned text and leave a gap at the next offset.
+        cap = len(_fit_line_fragment(body, len(body), available, _dense_cost))
+        output, end, next_column, _ = self._slice_lines(lines, index, max_lines, column, cap, max_tokens * 6)
+        return "\n".join(output), end, next_column, "tokens"
 
     @staticmethod
     def _slice_lines(lines: list[str], index: int, max_lines: int, column: int,

@@ -14,26 +14,51 @@ import threading
 from ..budget import token_units
 from ..tool_errors import ToolError
 from .files import (
-    MAX_FILE_BYTES, MAX_OUTPUT_CHARS, _bounded_text, _credential_directories,
+    MAX_FILE_BYTES, MAX_OUTPUT_CHARS, _fit_line_fragment, _credential_directories,
     _in_credential_directory, _protected,
 )
 
 
-SEARCH_DEFAULT_LIMIT = 50
+SEARCH_DEFAULT_LIMIT = 20
+SEARCH_DEFAULT_TOKENS = 1_500
 SEARCH_MAX_OUTPUT_CHARS = 14_000
 SEARCH_MAX_OUTPUT_TOKENS = 3_500
-SEARCH_MAX_OUTPUT_UNITS = SEARCH_MAX_OUTPUT_TOKENS * 6
 SEARCH_TOP_FILES_LIMIT = 8
+
+
+def search_excerpt(number, line, column, redact):
+    """Use the same redacted, match-centred slice in rg and Python. None denotes context."""
+    text = redact(line)
+    budget = 100 if column is None else 160
+    result = {"line": number, "text": text, "line_truncated": False}
+    if len(text) <= budget * 3 and token_units(text) <= budget * 6:
+        return result
+    # Column refers to read_file's redacted text. Never slice the raw line for display.
+    focus = column or 0
+    if focus and text != line:
+        prefix = redact(line[:focus])
+        focus = len(prefix) if text.startswith(prefix) else 0
+    before = text[max(0, focus - 144):focus][::-1]
+    start = focus - len(_fit_line_fragment(before, 144, 48 * 6))
+    if start:
+        result["column"] = start
+    result.update(text=_fit_line_fragment(text[start:start + budget * 3], budget * 3, budget * 6),
+                  line_truncated=True)
+    return result
 
 
 def search_item_cost(item, *, files_only: bool) -> tuple[int, int]:
     if files_only:
         return len(item), token_units(item) + 2
-    chars = len(item["path"]) + len(item["text"])
-    units = token_units(item["path"]) + token_units(item["text"]) + 6
-    for row in item.get("context", ()):
+    chars = len(item["path"])
+    units = token_units(item["path"]) + 2
+    if "column" in item:
+        units += token_units(f"[column {item['column']}] …")
+    for row in (item, *item.get("context", ())):
         chars += len(row["text"])
-        units += token_units(row["text"]) + 4
+        units += token_units(row["text"]) + 2 * (len(str(row["line"])) + 3)
+        if row.get("line_truncated"):
+            units += token_units(" [truncated]")
     return chars, units
 
 
@@ -47,7 +72,8 @@ def summarize_top_files(matches: list, *, truncated: bool, files_only: bool) -> 
     if len(counts) == 1 and next(iter(counts.values())) < 10:
         return None
     top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:SEARCH_TOP_FILES_LIMIT]
-    return dict(top)
+    summary = dict(top)
+    return summary if token_units(json.dumps(summary, ensure_ascii=False)) <= 200 * 6 else None
 
 
 @dataclass(frozen=True)
@@ -277,8 +303,11 @@ def _safe_env() -> dict[str, str]:
     }
 
 
-def _common_rg_args(ignored_dirs: set[str]) -> list[str]:
-    args = ["--hidden", "--no-require-git", "--color", "never", "-g", "!.git", "-g", "!.git/**"]
+def _common_rg_args(ignored_dirs: set[str], root: Path) -> list[str]:
+    args = ["--hidden", "--color", "never", "-g", "!.git", "-g", "!.git/**"]
+    # In a nested checkout --no-require-git lets outer ignores hide the entire project.
+    if not (root / ".git").exists():
+        args.append("--no-require-git")
     for name in sorted(ignored_dirs):
         if name != ".git":
             args.extend(["-g", f"!{name}", "-g", f"!{name}/**"])
@@ -358,7 +387,7 @@ def rg_find_files(ctx: RgContext, base: Path, pattern: str, offset: int, limit: 
     outside = not base.is_relative_to(ctx.workspace)
     run_root = base if outside else ctx.workspace
     target = "." if outside or base == ctx.workspace else base.relative_to(ctx.workspace).as_posix()
-    command = [ctx.rg.path, "--files", "--sort", "path", *_common_rg_args(ctx.ignored_dirs), "--", target]
+    command = [ctx.rg.path, "--files", "--sort", "path", *_common_rg_args(ctx.ignored_dirs, run_root), "--", target]
     proc = subprocess.Popen(
         command, cwd=run_root, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_safe_env(),
@@ -403,12 +432,14 @@ def _rg_text(field: dict) -> str | None:
     return None
 
 
-def _build_rg_search_command(ctx: RgContext, target: str, terms: list[str], params, regex: bool,
+def _build_rg_search_command(ctx: RgContext, root: Path, target: str, terms: list[str], params, regex: bool,
                              *, use_pcre2: bool = False) -> list[str]:
+    # The collector buffers through 'end' for context. Keep one extra hit to prove more pages.
+    count = 1 if params.files_only else min(MAX_FILE_BYTES, params.offset + params.limit + 1)
     command = [
-        ctx.rg.path, "--json", "--sort", "path",
+        ctx.rg.path, "--json", "--sort", "path", "--max-count", str(count),
         "--max-filesize", str(MAX_FILE_BYTES),
-        *_common_rg_args(ctx.ignored_dirs),
+        *_common_rg_args(ctx.ignored_dirs, root),
     ]
     if not params.case_sensitive:
         command.append("-i")
@@ -442,7 +473,7 @@ class _RgMatchCollector:
         self.more = False
         self.file_rel: str | None = None
         self.skip_file = True
-        self.file_hits: list[tuple[int, str]] = []
+        self.file_hits: list[tuple[int, str, int]] = []
         self.file_context: dict[int, str] = {}
 
     def on_event(self, event: dict) -> bool:
@@ -479,11 +510,15 @@ class _RgMatchCollector:
         if text is None or not isinstance(line_no, int):
             self.skip_file = True
             return False
-        self.file_hits.append((line_no, text))
-        self.file_context[line_no] = text
         if self.params.files_only:
             self.skip_file = True
             return self._emit_file_only()
+        submatches = data.get("submatches")
+        byte = submatches[0]["start"] if submatches else 0
+        column = byte if text.isascii() else len(text.encode("utf-8")[:byte].decode("utf-8", "ignore"))
+        self.file_hits.append((line_no, text, column))
+        if self.params.context_lines:
+            self.file_context[line_no] = text
         return False
 
     def _context(self, data: dict) -> None:
@@ -499,7 +534,7 @@ class _RgMatchCollector:
             return False
         size, units = search_item_cost(self.file_rel, files_only=True)
         if len(self.matches) >= self.params.limit or (
-            self.matches and (self.chars + size > SEARCH_MAX_OUTPUT_CHARS or self.units + units > SEARCH_MAX_OUTPUT_UNITS)
+            self.matches and (self.chars + size > SEARCH_MAX_OUTPUT_CHARS or self.units + units > self.params.max_units)
         ):
             self.more = True
             return True
@@ -508,32 +543,28 @@ class _RgMatchCollector:
         self.units += units
         return False
 
-    def _excerpt(self, line_no: int, line_text: str) -> dict:
-        text = self.ctx.redact(line_text)
-        return {"line": line_no, "text": _bounded_text(text, 1000), "line_truncated": len(text) > 1000}
-
     def _end(self) -> bool:
         if self.params.files_only or self.skip_file or not self.file_hits or self.file_rel is None:
             return False
         ctx_radius = self.params.context_lines
-        for line_no, line_text in self.file_hits:
+        for line_no, line_text, column in self.file_hits:
             self.count += 1
             if self.count <= self.params.offset:
                 continue
             if len(self.matches) >= self.params.limit:
                 self.more = True
                 return True
-            item = {"path": self.file_rel, **self._excerpt(line_no, line_text)}
+            item = {"path": self.file_rel, **search_excerpt(line_no, line_text, column, self.ctx.redact)}
             if ctx_radius:
                 ctx = [
-                    self._excerpt(n, self.file_context[n])
+                    search_excerpt(n, self.file_context[n], None, self.ctx.redact)
                     for n in range(max(1, line_no - ctx_radius), line_no + ctx_radius + 1)
                     if n != line_no and n in self.file_context
                 ]
                 item["context"] = ctx
             size, units = search_item_cost(item, files_only=False)
             if self.matches and (
-                self.chars + size > SEARCH_MAX_OUTPUT_CHARS or self.units + units > SEARCH_MAX_OUTPUT_UNITS
+                self.chars + size > SEARCH_MAX_OUTPUT_CHARS or self.units + units > self.params.max_units
             ):
                 self.more = True
                 return True
@@ -604,13 +635,13 @@ def rg_search_text(ctx: RgContext, base: Path, params, terms: list[str], *,
             "skipped_files": 0, "skipped_directories": 0, "engine": "rg",
         }
     collector = _RgMatchCollector(params, ctx, run_root=run_root, outside=outside)
-    command = _build_rg_search_command(ctx, target, terms, params, regex, use_pcre2=False)
+    command = _build_rg_search_command(ctx, run_root, target, terms, params, regex, use_pcre2=False)
     code, stderr = _run_rg_json(ctx, run_root, command, collector)
     if code == 2 and not collector.more and regex and _needs_pcre2(stderr):
         if not ctx.rg.pcre2:
             return None
         collector = _RgMatchCollector(params, ctx, run_root=run_root, outside=outside)
-        command = _build_rg_search_command(ctx, target, terms, params, regex, use_pcre2=True)
+        command = _build_rg_search_command(ctx, run_root, target, terms, params, regex, use_pcre2=True)
         code, stderr = _run_rg_json(ctx, run_root, command, collector)
     _check_rg_error(code, stderr, regex=regex, more=collector.more)
     result = {

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from miniagent.budget import model_observation, parse_observation
+from miniagent.budget import estimate_tokens, model_observation, parse_observation
 from miniagent.presentation import ToolRecord, tool_fragments
 from miniagent.tools import ToolRegistry, rg_search
 from tests.storage_case import StorageCase
@@ -80,6 +80,22 @@ class RgSearchTests(StorageCase):
             self.assertEqual(hits["engine"], "py")
             self.assertEqual(hits["files"], ["keep/ok.generated.inc", "src/game.c"])
 
+    def test_nested_checkout_honors_its_own_ignores_even_when_scoped(self):
+        if not rg_search.detect_rg():
+            self.skipTest("ripgrep is not installed on this machine")
+        self.write(".gitignore", "sub/\n")
+        self.write("sub/.gitignore", "hidden.txt\n")
+        self.write("sub/src/hidden.txt", "needle")
+        self.write("sub/src/visible.txt", "needle")
+        (self.root / "sub/.git").mkdir()
+        registry = ToolRegistry(self.root / "sub", SimpleNamespace(cancel_event=self.cancel), self.fail, str)
+        for path in (".", "src"):
+            with self.subTest(path=path):
+                files = registry.execute("find_files", dict(path=path, pattern="*.txt"))
+                self.assertEqual(files["files"], ["src/visible.txt"])
+                result = registry.execute("search_text", dict(path=path, query="needle"))
+                self.assertEqual([m["path"] for m in result["matches"]], ["src/visible.txt"])
+
     def test_rg_backend_live_if_available(self):
         info = rg_search.detect_rg()
         if info is None:
@@ -106,6 +122,68 @@ class RgSearchTests(StorageCase):
         # Invalid regex raises INVALID_REGEX.
         bad = self.registry.execute("search_text", {"query": "[", "regex": True})
         self.assertEqual(bad["error_code"], "INVALID_REGEX")
+
+    def test_long_hit_projects_a_readable_redacted_column_on_both_engines(self):
+        line = "SECRET" + "🙂汉ß" * 450 + "target42 SECRET" + "尾" * 600
+        self.write("a.txt", "head\r\n".encode() + line.encode() + b"\r\n")
+        redacted = line.replace("SECRET", "[redacted]")
+        for engine in (None, rg_search.detect_rg()):
+            for terms in ({"query": "target42"}, {"queries": ["尾", "target42"]},
+                          {"query": r"target\d+", "regex": True},
+                          {"query": "TARGET42", "case_sensitive": False}):
+                with self.subTest(rg=bool(engine), terms=terms), \
+                        mock.patch("miniagent.tools.search.detect_rg", return_value=engine):
+                    result = self.registry.execute("search_text", terms)
+                    self.assertEqual(result["engine"], "rg" if engine else "py")
+                    hit, = result["matches"]
+                    self.assertEqual(hit["line"], 2)
+                    self.assertTrue(hit["line_truncated"])
+                    self.assertIn("target42 [redacted]", hit["text"])
+                    self.assertTrue(redacted.startswith(hit["text"], hit["column"]))
+                    self.assertLessEqual(estimate_tokens(hit["text"]), 160)
+                    read = self.registry.execute("read_file", dict(path="a.txt", offset=2, column=hit["column"]))
+                    self.assertTrue(read["content"].startswith("2: " + hit["text"]))
+                    msg = dict(role="tool", tool_call_id="s", content=json.dumps(result))
+                    projected = model_observation(msg, "search_text")["content"]
+                    self.assertIn(f"2: [column {hit['column']}]", projected)
+                    self.assertNotIn("SECRET", projected)
+
+    def test_adjacent_hits_take_precedence_over_shorter_context(self):
+        self.write("mixed", "x" * 500 + "\n" + ("hit" + "x" * 400 + "\n") * 2)
+        result = self.registry.execute("search_text", dict(query="hit", context_lines=1))
+        msg = dict(role="tool", tool_call_id="s", content=json.dumps(result))
+        _, body = parse_observation(model_observation(msg, "search_text")["content"])
+        self.assertEqual(body.count("[truncated]"), 1)
+        self.assertEqual(body.count("hit" + "x" * 400), 2)
+
+    def test_large_limit_cannot_bypass_search_budget_or_lose_page_boundaries(self):
+        self.write("dense.md", ("首" * 1100 + "needle\n") * 27)
+        for engine in (None, rg_search.detect_rg()):
+            with self.subTest(rg=bool(engine)), mock.patch("miniagent.tools.search.detect_rg", return_value=engine):
+                lines = []
+                while len(lines) < 27:
+                    result = self.registry.execute("search_text", dict(query="needle", limit=200, offset=len(lines)))
+                    self.assertTrue(result["matches"])
+                    lines.extend(hit["line"] for hit in result["matches"])
+                    self.assertEqual(result["next_offset"], len(lines))
+                    self.assertEqual(result["truncated"], len(lines) < 27)
+                    if result["truncated"]:
+                        self.assertEqual(result["cut_reason"], "output_budget")
+                    msg = dict(role="tool", tool_call_id="s", content=json.dumps(result))
+                    self.assertLessEqual(estimate_tokens(model_observation(msg, "search_text")["content"]), 1600)
+                self.assertEqual(lines, list(range(1, 28)))
+
+    def test_dense_file_keeps_context_and_has_more_across_pages(self):
+        self.write("repeat.txt", "hit\n" * 99 + "end\n")
+        for offset in (0, 20, 79, 80, 99):
+            args = dict(query="hit", offset=offset, context_lines=2)
+            with self.subTest(offset=offset):
+                actual = self.registry.execute("search_text", args)
+                with mock.patch("miniagent.tools.search.detect_rg", return_value=None):
+                    expected = self.registry.execute("search_text", args)
+                self.assertEqual(actual["matches"], expected["matches"])
+                self.assertEqual(actual["next_offset"], min(99, offset + 20))
+                self.assertEqual(actual["truncated"], offset < 79)
 
     def test_presentation_and_budget_for_search_engine(self):
         for engine, label in (("rg", "rg (ripgrep)"), ("py", "Python")):

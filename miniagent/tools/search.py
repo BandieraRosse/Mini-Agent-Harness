@@ -11,13 +11,13 @@ from ..tool_errors import ToolError
 
 
 from .files import (
-    _bounded_text, _protected, _credential_directories, _in_credential_directory,
+    _protected, _credential_directories, _in_credential_directory,
     MAX_OUTPUT_CHARS, _REPARSE_NAME_SURROGATE,
 )
 from .rg_search import (
     GitIgnore, RgContext, SEARCH_DEFAULT_LIMIT, SEARCH_MAX_OUTPUT_CHARS,
-    SEARCH_MAX_OUTPUT_UNITS, detect_rg, rg_find_files, rg_search_text,
-    search_item_cost, summarize_top_files,
+    SEARCH_DEFAULT_TOKENS, SEARCH_MAX_OUTPUT_TOKENS, detect_rg, rg_find_files, rg_search_text,
+    search_excerpt, search_item_cost, summarize_top_files,
 )
 
 
@@ -86,9 +86,9 @@ def _literal_matching_lines(content: str, needle: str):
         line_start = max(start, content.rfind("\n", start, found) + 1)
         line_end = content.find("\n", found)
         if line_end == -1:
-            yield number, content[line_start:]
+            yield number, content[line_start:], found - line_start
             return
-        yield number, content[line_start:line_end].removesuffix("\r")
+        yield number, content[line_start:line_end].removesuffix("\r"), found - line_start
         start = line_end + 1
 
 
@@ -115,6 +115,10 @@ class _SearchOptions:
     context_lines: int = 0
     files_only: bool = False
 
+    @property
+    def max_units(self):
+        return 6 * (SEARCH_MAX_OUTPUT_TOKENS if self.files_only else SEARCH_DEFAULT_TOKENS)
+
 
 @dataclass
 class _SearchPage:
@@ -130,10 +134,10 @@ class _SearchPage:
         files_only = self.options.files_only
         skip = 0 if files_only else max(0, self.options.offset - self.count)
         cap = 1 if files_only else self.options.limit - len(self.matches) + 1
-        skipped, numbers = worker.request(content, skip, cap, file=True)
+        skipped, hits = worker.request(content, skip, cap, file=True)
         self.count += skipped
-        lines = content.splitlines() if numbers else []
-        return lines, ((n, lines[n - 1]) for n in numbers)
+        lines = content.splitlines() if hits else []
+        return lines, ((n, lines[n - 1], column) for n, column in hits)
 
 
 class SearchTools:
@@ -363,7 +367,7 @@ class SearchTools:
         params = page.options
         lines, matching_lines = hits
         excerpts = {}
-        for number, line in matching_lines:
+        for number, line, column in matching_lines:
             check()
             page.count += 1
             if page.count <= params.offset:
@@ -376,9 +380,11 @@ class SearchTools:
                 relative = self._relative(entry)
             item = relative
             if not params.files_only:
-                item = self._search_excerpt(relative, number, line, lines, params.context_lines, excerpts)
+                item = {"path": relative, **search_excerpt(number, line, column, self.redact)}
+                if params.context_lines:
+                    item["context"] = self._context_rows(lines, number, params.context_lines, excerpts)
             size, units = search_item_cost(item, files_only=params.files_only)
-            if page.matches and (page.chars + size > SEARCH_MAX_OUTPUT_CHARS or page.units + units > SEARCH_MAX_OUTPUT_UNITS):
+            if page.matches and (page.chars + size > SEARCH_MAX_OUTPUT_CHARS or page.units + units > params.max_units):
                 return True
             page.matches.append(item)
             page.chars += size
@@ -397,24 +403,31 @@ class SearchTools:
         lines = content.splitlines()
         return lines, self._matching_lines(lines, needles, case_sensitive)
 
-    def _search_excerpt(self, relative, number, line, lines, context_lines, excerpts):
-        def excerpt_for(index, line):
+    def _context_rows(self, lines, number, radius, excerpts):
+        rows = []
+        for index in range(max(0, number - 1 - radius), min(len(lines), number + radius)):
+            if index == number - 1:
+                continue
             if index not in excerpts:
-                text = self.redact(line)
-                excerpts[index] = {"line": index + 1, "text": _bounded_text(text, 1000),
-                                   "line_truncated": len(text) > 1000}
-            return excerpts[index]
-
-        item = {"path": relative, **excerpt_for(number - 1, line)}
-        if context_lines:
-            item["context"] = [excerpt_for(index, lines[index])
-                               for index in range(max(0, number - 1 - context_lines), min(len(lines), number + context_lines))
-                               if index != number - 1]
-        return item
+                excerpts[index] = search_excerpt(index + 1, lines[index], None, self.redact)
+            rows.append(excerpts[index])
+        return rows
 
     def _matching_lines(self, lines: list[str], needles: set[str], case_sensitive: bool):
         for number, line in enumerate(lines, 1):
             self._check_cancelled()
             haystack = line if case_sensitive else line.casefold()
-            if any(needle in haystack for needle in needles):
-                yield number, line
+            start = min((i for needle in needles if (i := haystack.find(needle)) >= 0), default=None)
+            if start is not None:
+                if len(haystack) != len(line):
+                    start = _unfold_column(line, start)
+                yield number, line, start
+
+
+def _unfold_column(line, start):
+    """Translate the first casefolded hit back to the original character, e.g. ß → ss."""
+    for i, char in enumerate(line):
+        start -= len(char.casefold())
+        if start < 0:
+            return i
+    return len(line)

@@ -144,17 +144,23 @@ class ToolTests(StorageCase):
         self.assertFalse(second["truncated"])
         self.assertEqual(first["content"][3:] + second["content"][3:], content)
 
-    def test_read_file_default_window_is_250_lines_and_allows_2000(self):
+    def test_read_file_default_window_is_48_lines_and_allows_2000(self):
         self.write("many_lines.txt", "".join(f"line-{i}\n" for i in range(1, 701)))
         first = self.call("read_file", path="many_lines.txt")
         self.assertTrue(first["ok"])
         self.assertTrue(first["truncated"])
-        self.assertEqual(READ_FILE_DEFAULT_LIMIT, 250)
+        self.assertEqual(READ_FILE_DEFAULT_LIMIT, 48)
         self.assertEqual(len(first["content"].splitlines()), READ_FILE_DEFAULT_LIMIT)
         self.assertEqual(first["next_offset"], READ_FILE_DEFAULT_LIMIT + 1)
-        full = self.call("read_file", path="many_lines.txt", limit=2000)
-        self.assertFalse(full["truncated"])
-        self.assertEqual(len(full["content"].splitlines()), 700)
+        bounded = self.call("read_file", path="many_lines.txt", limit=2000)
+        self.assertTrue(bounded["truncated"])
+        full = self.call("read_file", path="many_lines.txt", limit=2000, max_tokens=4000)
+        self.assertGreater(full["next_offset"], bounded["next_offset"])
+        self.assertEqual(full["cut_reason"], "tokens")
+        rest = self.call("read_file", path="many_lines.txt", limit=2000, offset=full["next_offset"], max_tokens=4000)
+        self.assertFalse(rest["truncated"])
+        self.assertEqual((full["content"] + "\n" + rest["content"]).splitlines(),
+                         [f"{i}: line-{i}" for i in range(1, 701)])
         self.assertEqual(self.call("read_file", path="many_lines.txt", limit=2001)["error_code"], "INVALID_ARGUMENT")
 
     def test_read_file_token_budget_caps_cjk_and_lists_remaining_markdown_headings(self):
@@ -180,7 +186,7 @@ class ToolTests(StorageCase):
         self.assertTrue(any("## 3. 故障排查" in h for h in headings))
         self.assertFalse(any("fenced_comment_not_heading" in h for h in headings))
 
-        explicit_md = self.call("read_file", path="docs.md", limit=250)
+        explicit_md = self.call("read_file", path="docs.md", limit=250, max_tokens=4000)
         self.assertTrue(explicit_md["ok"])
         self.assertGreater(len(explicit_md["content"].splitlines()), len(default_md["content"].splitlines()))
         self.assertLessEqual(estimate_tokens(explicit_md["content"]), READ_FILE_EXPLICIT_MAX_TOKENS + 20)
@@ -189,10 +195,50 @@ class ToolTests(StorageCase):
         self.assertTrue(default_py["truncated"])
         self.assertNotIn("remaining_headings", default_py)
 
+    def test_read_file_limits_are_independent_and_paginate_redacted_unicode(self):
+        from miniagent.budget import estimate_tokens, model_observation
+        self.write("long.md", "汉字🙂SECRET" * 950 + "\n" + ("## " + "章" * 80 + "\n") * 30)
+        for invalid in (True, 127, 4001, "512"):
+            bad = self.call("read_file", path="long.md", max_tokens=invalid)
+            self.assertEqual(bad["error_code"], "INVALID_ARGUMENT")
+        pieces = []
+        column = 0
+        for size in (128, 1200, 4000):
+            page = self.call("read_file", path="long.md", limit=1, column=column, max_tokens=size)
+            self.assertEqual(page["next_offset"], 1)
+            self.assertGreater(page["next_column"], column)
+            column = page["next_column"]
+            pieces.append(page["content"][3:])
+            self.assertLessEqual(estimate_tokens(page["content"]), size)
+            msg = dict(role="tool", tool_call_id="r", content=json.dumps(page))
+            self.assertLessEqual(estimate_tokens(model_observation(msg, "read_file")["content"]), 4000)
+        self.assertEqual("".join(pieces), ("汉字🙂[redacted]" * 950)[:column])
+        self.write("headings.md", "汉" * 1250 + "\n" + ("## " + "节" * 80 + "\n") * 30)
+        page = self.call("read_file", path="headings.md", max_tokens=4000, limit=1)
+        msg = dict(role="tool", tool_call_id="r", content=json.dumps(page))
+        self.assertEqual(page["next_offset"], 2)
+        self.assertLessEqual(estimate_tokens(model_observation(msg, "read_file")["content"]), 4000)
+
+    def test_dense_ascii_read_has_a_second_guard_and_no_paging_gap(self):
+        text = "a0" * 5200
+        self.write("packed", text)
+        column = 0
+        parts = []
+        while column < len(text):
+            page = self.call("read_file", path="packed", column=column, max_tokens=4000)
+            self.assertLess(len(page["content"]), 4000)
+            parts.append(page["content"][3:])
+            if not page["truncated"]:
+                break
+            self.assertEqual(page["cut_reason"], "tokens")
+            self.assertGreater(page["next_column"], column)
+            column = page["next_column"]
+        self.assertEqual("".join(parts), text)
+
     def test_search_text_token_budget_default_limit_and_top_files(self):
         from contextlib import nullcontext
         from miniagent.budget import estimate_tokens
-        from miniagent.tools.rg_search import SEARCH_DEFAULT_LIMIT, SEARCH_MAX_OUTPUT_TOKENS
+        from miniagent.tools.rg_search import SEARCH_DEFAULT_LIMIT, SEARCH_DEFAULT_TOKENS
         self.write("many_ascii.py", "".join(f"hit_token_{i}\n" for i in range(70)))
         dense = "中文命中行内容用于测试搜索令牌预算上限避免单次返回过多上下文内容" * 4
         self.write("doc_a.md", "".join(f"{dense} {i}\n" for i in range(40)))
@@ -210,7 +256,7 @@ class ToolTests(StorageCase):
                 self.assertTrue(cjk_res["truncated"])
                 self.assertLess(len(cjk_res["matches"]), SEARCH_DEFAULT_LIMIT)
                 returned_text = "\n".join(f"{m['path']}:{m['text']}" for m in cjk_res["matches"])
-                self.assertLessEqual(estimate_tokens(returned_text), SEARCH_MAX_OUTPUT_TOKENS + 100)
+                self.assertLessEqual(estimate_tokens(returned_text), SEARCH_DEFAULT_TOKENS + 100)
                 self.assertIn("top_files", cjk_res)
                 self.assertEqual(sum(cjk_res["top_files"].values()), len(cjk_res["matches"]))
 

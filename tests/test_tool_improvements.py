@@ -192,8 +192,8 @@ class EditAndPagingTests(ToolCase):
         result = self.call('read_file', **args)
         self.assertEqual(result['cut_reason'], 'tokens')
         self.assertGreater(result['next_column'], 0)
-        with patch('miniagent.tools.files.READ_FILE_DEFAULT_MAX_CHARS', 20):
-            self.assertEqual(self.call('read_file', **args)['cut_reason'], 'chars')
+        self.path.write_bytes(b'x' * 9000)
+        self.assertEqual(self.call('read_file', **args)['cut_reason'], 'chars')
 
 
 class SearchTests(ToolCase):

@@ -91,7 +91,8 @@
     - 落地：
       - `normalize_arguments()` 对可选目录/过滤参数空串（`path`/`cwd`/`pattern`/`include_glob`）回落默认值，对 `search_text` 的超界 `context_lines`/`limit` 温和钳制至上限，并宽容处理 `pattern` 别名、字符串化 JSON `queries` 与空 `query` 搭配 `queries`，保持必填路径、正则单 `query` 约束与安全边界不变；
       - 结合实测（359 次真实大仓库工具调用中 `list_symbols` 调用 0 次）与主流 Harness 趋势，彻底退役 `list_symbols` 的 schema 与执行实现（删除 `miniagent/tools/symbols.py`），核心纯编码工具收拢至 **9 个**；按旧会话最小兼容准则，仅在 `budget.py`、`presentation.py`、`tool_groups.py` 保留历史只读展示与观察投影兼容。
-19. **原生跨平台“定位—切片”工作流与 Token 感知预算升级（已完成）**
+19. **原生跨平台“定位—切片”工作流与 Token 感知预算升级（历史方案）**
+    - 下列参数为当时的实现。0.6.28 起读取默认 48 行、1,200 估算 token，单次上限 4,000；搜索默认 20 条、约 1,500 估算 token。见[当前工具规则](tools.md)与[同题对照](goal-harness-experiment.md)。
     - 位置：`miniagent/tools/files.py`、`miniagent/tools/rg_search.py`、`miniagent/tools/search.py`、`miniagent/budget.py`、`miniagent/tools/registry.py`、`miniagent/prompts/instructions.md`、`docs/tools.md`
     - 落地：
       - `read_file` 引入基于 `token_units()` 的 CJK 感知双预算（默认 250 行 / 4,000 est_tok / 12,000 字符；显式 `limit` 放宽至 8,000 est_tok / 24,000 字符），多行文件严格按整行边界截断；长 Markdown 截断时自动附带未读区段的 `remaining_headings`（最多 20 条，跳过代码块）便于直接跳转目标章节；

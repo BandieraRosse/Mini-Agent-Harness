@@ -163,6 +163,30 @@ class VerifiedReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "without a review"):
             report.collect(self.run)
 
+    def test_discovery_only_counts_first_replay_and_never_exports_text(self):
+        from types import SimpleNamespace
+        from experiments.discovery import Discovery
+        from miniagent.budget import estimate_tokens
+        from tests.test_core import call
+
+        probe = Discovery()
+        probe.configure(SimpleNamespace(schemas=[dict(function=dict(name="read_file"))]), [])
+        probe.request([])
+        args = json.dumps(dict(path="sensitive", limit=1, max_tokens=1500))
+        result = dict(ok=True, path="sensitive", content="1: sensitive", truncated=True, cut_reason="tokens")
+        raw = dict(role="tool", tool_call_id="r", content=json.dumps(result))
+        probe.observe([call("r", args, "read_file")], [raw])
+        probe.request([{**raw, "content": "projected sensitive"}])
+        probe.request([raw])
+        probe.observe([call("t", args, "read_file")], [{**raw, "tool_call_id": "t"}])
+        first, pending = probe.events
+        self.assertEqual(first["tokens"], estimate_tokens("projected sensitive"))
+        self.assertTrue(first["budget"])
+        self.assertEqual(first["max_tokens"], 1500)
+        self.assertEqual((first["repeat"], pending["repeat"]), (0, 1))
+        self.assertNotIn("tokens", pending)
+        self.assertNotIn("sensitive", json.dumps(probe.events))
+
     def test_metrics_count_only_observed_calls_and_do_not_include_command_text(self):
         from tests.test_core import call
         messages = [

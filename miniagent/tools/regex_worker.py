@@ -16,18 +16,19 @@ if __package__:
 
 
 def _matches(pattern, content, skip, limit):
-    numbers = []
+    hits = []
     skipped = 0
     for number, line in enumerate(content.splitlines(), 1):
-        if not pattern.search(line):
+        match = pattern.search(line)
+        if not match:
             continue
         if skipped < skip:
             skipped += 1
             continue
-        numbers.append(number)
-        if len(numbers) == limit:
+        hits.append((number, match.start()))
+        if len(hits) == limit:
             break
-    return skipped, numbers
+    return skipped, hits
 
 
 def _serve():

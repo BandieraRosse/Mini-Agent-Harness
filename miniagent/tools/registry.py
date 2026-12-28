@@ -17,7 +17,10 @@ from ..change_tracker import ChangeTracker
 from ..skills import CatalogWindow
 
 
-from .files import MAX_FILE_BYTES, READ_FILE_DEFAULT_LIMIT, READ_FILE_MAX_LIMIT, FileTools, _bounded_text, _protected
+from .files import (
+    MAX_FILE_BYTES, READ_FILE_DEFAULT_LIMIT, READ_FILE_MAX_LIMIT, READ_FILE_DEFAULT_MAX_TOKENS,
+    READ_FILE_EXPLICIT_MAX_TOKENS, FileTools, _bounded_text, _protected,
+)
 from .search import SEARCH_DEFAULT_LIMIT, SearchTools
 from .shell import ShellTools
 from .web import WebTools
@@ -171,7 +174,7 @@ SCHEMAS = [
              "path": _string("Dir, default '.'"),
              "offset": {"type": "integer", "minimum": 0},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
-    _schema("search_text", "Search text in a file or dir (case-sensitive; default 50 matches, token-bounded). Pass query or queries; regex uses query only.",
+    _schema("search_text", f"Locate lines in a file or dir. Case-sensitive, {SEARCH_DEFAULT_LIMIT} hits by default. Use query or queries; regex uses query only.",
             {"regex": {"type": "boolean", "description": "Python re per line (default false)"},
              "query": _string("Literal or regex"), "path": _string("File or dir, default '.'"),
              "queries": {"type": "array", "items": {"type": "string", "maxLength": 4096},
@@ -183,11 +186,13 @@ SCHEMAS = [
              "files_only": {"type": "boolean", "description": "Paths only"},
              "offset": {"type": "integer", "minimum": 0},
              "limit": {"type": "integer", "minimum": 1, "maximum": 200}}, []),
-    _schema("read_file", "Read line-numbered UTF-8 text (relative, absolute, ~/ or ..; .miniagent/logs/compact.log allowed). Page via next_offset/next_column.",
+    _schema("read_file", "Read a UTF-8 line range (relative, absolute, ~/ or ..; .miniagent/logs/compact.log allowed). Page via next_offset/next_column.",
             {"path": {"type": "string"},
              "offset": {"type": "integer", "minimum": 1, "description": "1-based start line"},
              "limit": {"type": "integer", "minimum": 1, "maximum": READ_FILE_MAX_LIMIT,
-                       "description": f"Max lines (default {READ_FILE_DEFAULT_LIMIT}; token-bounded, bound known regions)"},
+                       "description": f"Max lines (default {READ_FILE_DEFAULT_LIMIT}; typically 30-60 code or 15-25 doc lines)."},
+             "max_tokens": {"type": "integer", "minimum": 128, "maximum": READ_FILE_EXPLICIT_MAX_TOKENS,
+                            "description": f"Estimated body cap (default {READ_FILE_DEFAULT_MAX_TOKENS}); raise for a known larger region."},
              "column": {"type": "integer", "minimum": 0, "description": "Start char on first line"}}, ["path"]),
     _schema("view_image", "Inspect a local PNG, JPEG or WebP image.",
             {"path": {"type": "string"},

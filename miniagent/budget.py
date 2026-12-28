@@ -21,13 +21,19 @@ def _group_matches(matches):
     files = {}
     for match in matches:
         lines, context, truncated = files.setdefault(match["path"], ({}, {}, set()))
-        lines[match["line"]] = match["text"]
+        start = match.get("column", 0)
+        prefix = f"[column {start}] …" if start else ""
+        lines[match["line"]] = prefix + match["text"]
         for row in (match, *match.get("context", ())):
             number = row["line"]
             if row is not match:
+                if number in lines:
+                    continue
                 context[number] = row["text"]
             if row.get("line_truncated"):
                 truncated.add(number)
+            else:
+                truncated.discard(number)
     groups = []
     for path, (lines, context, truncated) in files.items():
         group = {"path": path, "lines": list(lines.items())}
