@@ -24,7 +24,8 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
 from .terminal_runtime import ensure_app, request_input
-from .activity import activity_label, bind_activity, footer_state
+from .activity import bind_activity, footer_state
+from .terminal_signals import TerminalSignals
 from .compact_display import CompactMessage
 from .composer import (PasteStore, handle_composer_selection_key, paste_highlight_processor,
                        pending_preview_fragments, register_composer_bindings, selection_footer)
@@ -41,6 +42,13 @@ __all__ = ["build_app", "ensure_app", "request_input"]
 
 
 class UnifiedApplication(Application):
+    def bind_status(self, terminal, signals, refresh_status):
+        self.signals = signals
+        self.refresh_status = refresh_status
+        bind_activity(terminal, self.invalidate)
+        if terminal.policy:
+            terminal.policy.bind(self)
+
     async def _poll_output_size(self):
         # The default poller samples its baseline after the first sleep. A
         # resize before that sample can be missed indefinitely in an idle UI.
@@ -49,12 +57,15 @@ class UnifiedApplication(Application):
         interval = self.terminal_size_polling_interval
         if interval is None:
             return
-        while True:
-            await asyncio.sleep(interval)
-            self.refresh_status()
-            rendered_size = self.renderer._last_size
-            if rendered_size is not None and self.output.get_size() != rendered_size:
-                self._on_resize()
+        try:
+            while True:
+                self.refresh_status()
+                await asyncio.sleep(interval)
+                rendered_size = self.renderer._last_size
+                if rendered_size is not None and self.output.get_size() != rendered_size:
+                    self._on_resize()
+        finally:
+            self.signals.clear()
 
 
 def _composer(terminal, buffer, editing, available, secret, pastes, on_mouse_down):
@@ -119,13 +130,11 @@ def _menu_pane(terminal, menu_window, frame):
 
 def _composer_pane(terminal, composer, activity, show_follow_control, last, get_columns, frame):
     not_choosing = ~Condition(frame.choosing)
-    progress = Window(FormattedTextControl(
-        lambda: ([('class:reconnect', ' ! ' + frame.activity())] if frame.reconnecting()
-                 else [('class:compact', ' • ' + frame.activity())])),
-        height=1, wrap_lines=False)
+    progress = Window(FormattedTextControl(lambda: frame.activity().fragments(get_columns())),
+                      height=1, wrap_lines=False)
     pending = Window(FormattedTextControl(lambda: pending_preview_fragments(terminal, get_columns())),
                      height=Dimension(max=6), dont_extend_height=True, wrap_lines=False)
-    return (ConditionalContainer(progress, filter=not_choosing & Condition(lambda: bool(frame.activity()))),
+    return (ConditionalContainer(progress, filter=not_choosing & Condition(lambda: bool(frame.activity().text))),
             ConditionalContainer(pending, filter=not_choosing & Condition(frame.has_pending)),
             ConditionalContainer(follow_frame(composer, activity, show_follow_control, last), filter=not_choosing))
 
@@ -592,7 +601,8 @@ def build_app(terminal, styles):
 
     register_approval(bindings, terminal, approving, lambda: shown_approval)
 
-    frame = FrameState(terminal, task_menu, activity_label)
+    signals = TerminalSignals(terminal, terminal.editor.app.output)
+    frame = FrameState(terminal, task_menu, signals.activity)
 
     menu_window = _menu_window(task_menu, frame, lambda: app.output.get_size().rows)
     policy = terminal.policy
@@ -611,7 +621,8 @@ def build_app(terminal, styles):
         if terminal.inbox:
             terminal.inbox.preview()
         counting = terminal._pending_queue.remaining() > 0 or terminal.live_card is not None
-        label = (activity_label(terminal), terminal.sudo.label if terminal.sudo else '')
+        line = signals.tick(terminal)
+        label = (None if choosing() else line, terminal.sudo.label if terminal.sudo else '')
         if counting or countdown_active or label != last_label:
             app.invalidate()
         last_label = label
@@ -648,10 +659,7 @@ def build_app(terminal, styles):
                       min_redraw_interval=0.03, terminal_size_polling_interval=0.1,
                       input=terminal.editor.app.input, output=terminal.editor.app.output)
     frame.bind(app, lambda: highlight_command(buffer))
-    bind_activity(terminal, app.invalidate)
-    if policy:
-        policy.bind(app)
-    app.refresh_status = refresh_status
+    app.bind_status(terminal, signals, refresh_status)
     terminal._input_buffer = buffer
     app.transcript_window, app.composer_window, app.menu_window = body, composer, menu_window
     app.transcript_selection, app.paste_store = selection, pastes

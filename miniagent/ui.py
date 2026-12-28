@@ -32,6 +32,7 @@ STYLES = {
     'input': 'bg:#34373d #e5e7eb', 'input.paste': 'bg:#34373d ansicyan', 'input.prompt': 'ansicyan bold',
     'pending.title': 'ansiyellow', 'pending': '#a1a8b3',
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
+    'wave': '#64d4ff bold', 'wave.tool': '#5bdcba bold',
     'compact': '#8da8cc bold', 'reconnect': '#e5c07b bold', 'usage': 'ansibrightblack', 'stats': 'ansicyan',
     'update.box': 'bg:#34373d #e5e7eb', 'update.border': 'bg:#34373d #6b7888', 'update.title': 'bg:#34373d #9adcec bold', 'update.version': 'bg:#34373d #e5e7eb bold',
     'update.stage': 'bg:#34373d #e5e7eb bold', 'update.accent': 'bg:#34373d #7dcfff bold', 'update.bar.fill': 'bg:#34373d #7dcfff', 'update.bar.done': 'bg:#34373d #a6e3a1',
@@ -61,6 +62,7 @@ class Terminal(LiveTranscript):
     detached = exit_requested = False
     release = attachment = running_command = policy = sync_viewer = inbox = live_card = None
     draft = ""
+    _task_result = None
 
     def __init__(self, redact, *, approval='trust', plain=False, attachment=None):
         self.redact, self.approval = redact, approval
@@ -151,7 +153,7 @@ class Terminal(LiveTranscript):
     def set_header(self, workspace, provider, model, *, save, session_title=None):
         initial = self._header is None
         saving = '开启' if save else '关闭'
-        self._header = provider, model, workspace, session_title or '新会话', saving
+        self._header = provider, model, workspace, session_title or '', saving
         if self.editor is None and initial:
             self.print(f'MiniAgent {__version__} · {provider}/{model}', '36')
             self.notice(f'目录: {workspace} | 权限: {self.approval} | 保存: {saving}')
@@ -170,14 +172,13 @@ class Terminal(LiveTranscript):
             return []
         from .terminal_layout import session_line
         provider, model, workspace, title, saving = self._header
-        if self.inbox and self.inbox.status:
-            title = self.inbox.status + " · " + title
         directory = os.path.basename(os.path.normpath(workspace)) or str(workspace)
         fields = [self._safe(' '.join(value.split())) for value in
-                  (f'{provider}/{model}', directory, title, self.approval)]
+                  (f'{provider}/{model}', directory, title or '新会话', self.approval)]
         if self.sudo and self.sudo.label:
             fields[-1] += ' ' + self.sudo.label
-        return session_line(columns, *fields, saving, self.policy.label if self.policy else '')
+        return session_line(columns, fields, saving, self.policy.label if self.policy else '',
+                            self.inbox.status if self.inbox else '')
 
     @staticmethod
     def _input_lexer():
@@ -380,8 +381,19 @@ class Terminal(LiveTranscript):
         if self.editor is None:
             return action()
         from .terminal_app import ensure_app
-        return self.interactive_action(action, client, processes, allow_input,
-                                       lambda: ensure_app(self, STYLES if self.color else {}))
+        if allow_input:
+            self._task_result = None
+        try:
+            result = self.interactive_action(action, client, processes, allow_input,
+                                             lambda: ensure_app(self, STYLES if self.color else {}))
+        except Exception:
+            if allow_input:
+                self._task_result = (False, monotonic())
+            raise
+        # A paused turn or a round limit returns False, not a completed task.
+        if allow_input and result is True:
+            self._task_result = (True, monotonic())
+        return result
 
     def interactive_action(self, action, client, processes, allow_input, start_ui):
         event = ActionEvent(client)
@@ -470,6 +482,7 @@ class Terminal(LiveTranscript):
             self.discard_tool_stream()
             self.events.clear()
             self._history_generation += 1
+            self._task_result = None
             self._job_records.clear()
             self.current_tool = None
             self._scroll_line = None

@@ -1,0 +1,230 @@
+"""Terminal labels are UI state, not session names or transcript output."""
+from contextlib import ExitStack
+import io
+import os
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.output.vt100 import Vt100_Output
+from prompt_toolkit.utils import get_cwidth
+
+from miniagent.lifecycle import TerminalPolicy
+from miniagent.security import Redactor
+from miniagent.terminal_link import TerminalLink
+from miniagent.terminal_signals import TerminalSignals
+from miniagent.tools.messaging import SessionChannel
+from miniagent.ui import Terminal
+from tests.terminal_case import LiveTerminalCase
+
+
+DISPLAY_ENV = dict(MINIAGENT_ANIMATION='1', MINIAGENT_TERMINAL_TITLE='1', TERM='xterm', STY='')
+
+
+class SignalTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.dict(os.environ, DISPLAY_ENV))
+        stack.enter_context(patch('miniagent.terminal_signals.ssh_terminal', return_value=False))
+        self.clock = stack.enter_context(patch('miniagent.terminal_signals.monotonic', return_value=0))
+        self.ui = Terminal(Redactor('private-value'), plain=True)
+        self.ui.editor = object()
+        self.ui.policy = SimpleNamespace(label='')
+        self.output = Mock()
+        self.output.encoding.return_value = 'utf-8'
+        self.signals = TerminalSignals(self.ui, self.output)
+        self.rename('登录')
+
+    def rename(self, name):
+        self.ui.set_header('work', 'provider', 'model', save=True, session_title=name)
+
+    def tick(self, now=0):
+        self.clock.return_value = now
+        return self.signals.tick(self.ui)
+
+    def title(self):
+        return self.output.set_title.call_args.args[0]
+
+    def test_session_title_unread_and_peer_activity_are_independent(self):
+        self.rename(None)
+        self.tick()
+        self.assertEqual(self.title(), 'MiniAgent')
+        self.rename('手动改名')
+        self.ui.inbox = SessionChannel(None, self.ui, None)
+        self.ui.inbox.activity = SimpleNamespace(active_count=2)
+        self.ui.inbox.unread = 1
+        status = self.ui.session_status(120)
+        self.assertEqual(dict(status)['class:session-title'], '手动改名')
+        text = ''.join(part for _, part in status)
+        self.assertNotIn('协作', text)
+        self.assertIn('✉ 1', text)
+        self.tick()
+        self.assertEqual(self.title(), 'M 手动改名')
+        self.tick(25)
+        self.assertEqual(self.output.set_title.call_count, 2)
+        self.signals.clear()
+        self.signals.clear()
+        self.output.clear_title.assert_called_once_with()
+
+    def test_wave_width_phase_and_shared_clock(self):
+        self.ui._busy = True
+        self.ui.thinking = True
+        frames = set()
+        for index in range(10):
+            line = self.tick(index / 10)
+            frames.add(line.wave)
+            self.assertEqual(line.text, '正在思考')
+            self.assertEqual(get_cwidth(line.fragments(60)[0][1].strip()), 5)
+            self.assertEqual(get_cwidth(line.fragments(59)[0][1].strip()), 3)
+            self.assertEqual(self.title(), f'M{line.wave[:3]} 登录')
+        self.assertEqual(len(frames), 10)
+        self.assertEqual(self.tick(1), self.tick(0))
+        self.ui.current_tool = SimpleNamespace(name='poll_command')
+        self.assertEqual(self.tick(0).style, 'class:wave.tool')
+        self.assertEqual(self.tick(0).wave, self.tick(.2).wave)
+        self.assertNotEqual(self.tick(0).wave, self.tick(.3).wave)
+        self.assertEqual(self.ui.events, [])
+
+    def test_approval_confirmation_reconnect_and_stopping_override_wave(self):
+        self.ui._busy = True
+        self.ui.activity.reconnect(2, 3)
+        self.assertEqual(self.tick().style, 'class:reconnect')
+        self.assertEqual(self.title(), 'M~ 登录')
+        self.ui._approval = {'event': threading.Event()}
+        self.assertFalse(self.tick().text)
+        self.assertEqual(self.title(), 'M! 登录')
+        self.ui._approval = None
+        self.ui._pending_queue.waiting = True
+        self.assertEqual(self.tick().wave, '?')
+        self.assertEqual(self.title(), 'M? 登录')
+        self.ui._stopping = True
+        self.assertFalse(self.tick().text)
+        self.assertEqual(self.title(), 'M 登录')
+        self.ui._busy = self.ui._stopping = False
+        self.ui._request = {'kind': 'ask', 'label': 'private-value'}
+        self.tick()
+        self.assertEqual(self.title(), 'M? 登录')
+
+    @patch('miniagent.terminal_app.ensure_app')
+    @patch('miniagent.ui.monotonic', return_value=10)
+    def test_only_completed_tasks_get_a_brief_checkmark(self, clock, ensure):
+        self.ui.run_action(lambda: True, allow_input=True)
+        self.tick(11)
+        self.assertEqual(self.title(), 'M✓ 登录')
+        self.tick(12)
+        self.assertEqual(self.title(), 'M 登录')
+        self.ui.run_action(lambda: False, allow_input=True)
+        self.tick(11)
+        self.assertEqual(self.title(), 'M 登录')
+        with self.assertRaises(ValueError):
+            self.ui.run_action(Mock(side_effect=ValueError), allow_input=True)
+        self.tick(40)
+        self.assertEqual(self.title(), 'M× 登录')
+        self.ui.restore([])
+        self.rename('另一个会话')
+        self.tick(41)
+        self.assertEqual(self.title(), 'M 另一个会话')
+        with self.assertRaises(KeyboardInterrupt):
+            self.ui.run_action(Mock(side_effect=KeyboardInterrupt), allow_input=True)
+        self.tick(11)
+        self.assertEqual(self.title(), 'M 另一个会话')
+
+    def test_real_vt_output_sanitizes_and_clears_once(self):
+        stream = io.StringIO()
+        output = Vt100_Output(stream, lambda: Size(24, 80))
+        self.signals = TerminalSignals(self.ui, output)
+        self.rename('登录\n\x1b]2;fake\x07\u202eprivate-value\x9c\t修复')
+        self.tick()
+        self.tick()
+        self.signals.clear()
+        self.assertEqual(stream.getvalue(), '\x1b]2;M 登录 [REDACTED] 修复\x07\x1b]2;\x07')
+
+    def test_screen_titles_are_ascii_even_when_the_activity_is_unicode(self):
+        with patch.dict(os.environ, STY='screen'):
+            self.signals = TerminalSignals(self.ui, self.output)
+        self.ui._busy = True
+        self.rename('测\u0107试')
+        self.assertFalse(self.tick().wave.isascii())
+        self.assertTrue(self.title().isascii())
+
+    def test_no_title_on_noninteractive_output_or_opt_out(self):
+        self.ui.policy = None
+        self.signals = TerminalSignals(self.ui, self.output)
+        self.tick()
+        self.signals.clear()
+        self.ui.policy = SimpleNamespace(label='')
+        self.ui._busy = True
+        with patch.dict(os.environ, MINIAGENT_TERMINAL_TITLE='0'):
+            self.signals = TerminalSignals(self.ui, self.output)
+            self.assertNotEqual(self.tick().wave, self.tick(.1).wave)
+            self.signals.clear()
+        self.output.set_title.assert_not_called()
+        self.output.clear_title.assert_not_called()
+
+    def test_static_ascii_ssh_and_unsupported_outputs(self):
+        self.ui._busy = True
+        with patch.dict(os.environ, MINIAGENT_ANIMATION='0'):
+            self.signals = TerminalSignals(self.ui, self.output)
+            self.assertEqual(self.tick().wave, self.tick(.2).wave)
+            self.output.set_title.assert_called_once_with('M... 登录')
+        self.output.encoding.return_value = 'ascii'
+        self.output.set_title.side_effect = OSError
+        with patch('miniagent.terminal_signals.ssh_terminal', return_value=True):
+            self.signals = TerminalSignals(self.ui, self.output)
+        self.assertTrue(self.tick().wave.isascii())
+        self.assertEqual(self.tick().wave, self.tick(.1).wave)
+        self.assertNotEqual(self.tick().wave, self.tick(.2).wave)
+        self.assertEqual(self.output.set_title.call_count, 2)
+
+
+class LiveSignalsTests(LiveTerminalCase):
+    @patch.dict(os.environ, DISPLAY_ENV)
+    def test_worker_display_receives_title_and_activity_then_cleanup(self):
+        channel = Mock()
+        link = TerminalLink(channel, [[24, 90, True], 'DEPTH_8_BIT', False])
+        ui = Terminal(Redactor(), attachment=link)
+        self.addCleanup(ui.close)
+        ui.policy = TerminalPolicy(SimpleNamespace(ui=ui, processes=None), 0, 0, 'save')
+        ui.set_header('project', 'p', 'model', save=True, session_title='终端测试')
+        drawn = threading.Event()
+
+        def capture(kind, data):
+            if kind == 'draw' and ' 终端测试\x07' in data:
+                drawn.set()
+
+        channel.send.side_effect = capture
+        ui.thinking = True
+        self.assertTrue(ui.run_action(lambda: drawn.wait(2), allow_input=True))
+        ui.close()
+        stream = ''.join(call.args[1] for call in channel.send.call_args_list)
+        self.assertRegex(stream, r'\x1b\]2;M[▁-▇]{3} 终端测试\x07')
+        self.assertRegex(stream, r'[▁-▇]{5}')
+        self.assertIn('正在思考', stream)
+        self.assertEqual(stream.count('\x1b]2;\x07'), 1)
+
+    def test_busy_idle_and_clear_in_running_application(self):
+        with self.terminal() as env, patch.dict(os.environ, DISPLAY_ENV):
+            ui = env.ui
+            ui.policy = TerminalPolicy(SimpleNamespace(processes=None), 0, 0, 'save')
+            ui.set_header('work', 'p', 'model', save=True, session_title='动态')
+            output = ui.editor.app.output
+            frames = set()
+            animated = threading.Event()
+            completed = threading.Event()
+
+            def observe(title):
+                if title == 'M✓ 动态':
+                    completed.set()
+                elif title.endswith(' 动态') and len(title.split()[0]) == 4:
+                    frames.add(title)
+                    if len(frames) >= 2:
+                        animated.set()
+
+            with patch.object(output, 'set_title', side_effect=observe), patch.object(output, 'clear_title') as clear:
+                self.assertTrue(ui.run_action(lambda: animated.wait(2), allow_input=True))
+                self.assertTrue(completed.wait(2))
+                ui.close()
+                clear.assert_called_once_with()

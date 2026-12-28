@@ -41,7 +41,6 @@ class FrameState:
             header = self.terminal._header is not None
             self._snapshot = {
                 'activity': self.get_activity(self.terminal),
-                'reconnecting': getattr(self.terminal.activity, 'reconnecting', False),
                 'has_pending': self.terminal.has_pending_inputs(),
                 'live_card': getattr(self.terminal, 'live_card', None),
                 'menu_request': request,
@@ -62,11 +61,6 @@ class FrameState:
 
     def activity(self):
         return self._snapshot['activity'] if self._snapshot is not None else self.get_activity(self.terminal)
-
-    def reconnecting(self):
-        if self._snapshot is not None:
-            return self._snapshot['reconnecting']
-        return getattr(self.terminal.activity, 'reconnecting', False)
 
     def has_pending(self):
         return self._snapshot['has_pending'] if self._snapshot is not None else self.terminal.has_pending_inputs()
@@ -185,13 +179,16 @@ def usage_line(totals, columns):
     return _fit_line(total.removesuffix(' tokens'), columns)
 
 
-def session_line(columns, model, directory, title, approval, saving, heartbeat):
+def session_line(columns, fields, saving, heartbeat, unread):
     """Share spare cells between variable fields, reserving permission visibility."""
+    model, directory, title, approval = fields
     compact = columns < 74
     sep = ' · ' if not compact else ' '
     suffix = approval if compact else f'权限: {approval} · 保存: {saving}'
     if heartbeat:
         suffix += sep + (heartbeat[-1:] if compact else heartbeat)
+    if unread:
+        suffix += sep + unread
     available = columns - get_cwidth(suffix) - 3 * len(sep)
     if available < 6:
         return [('class:heading', _fit_line(suffix, columns))]

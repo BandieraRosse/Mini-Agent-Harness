@@ -10,7 +10,8 @@ INSTALL_INPUTS = ("pyproject.toml", "Makefile", "scripts/dev.py",
                   "scripts/install_terminal.py", "scripts/build_release.py")
 FAST = ("scripts.run_tests",)
 TESTS = (*FAST, "--full")
-TERMINAL = ("terminal_live", "terminal_rendering", "terminal_selection", "terminal_tasks", "terminal_approval")
+TERMINAL = ("terminal_live", "terminal_rendering", "terminal_selection", "terminal_tasks", "terminal_approval",
+            "terminal_signals")
 API = ("api", "api_transport")
 COMPACTION = ("compaction", "compaction_reports")
 TOOLS = ("tools", "file_edits", "file_discovery")
@@ -59,6 +60,7 @@ RELATED = {
     "miniagent/tool_details.py": ("presentation", "ui", "rg_search", "view_image", "web_tools"),
     "miniagent/presentation.py": ("presentation", "ui", *TERMINAL, "rg_search", "view_image", "web_tools"),
     "miniagent/terminal_app.py": (*TERMINAL, "composer", "input"),
+    "miniagent/terminal_signals.py": (*TERMINAL, "activity_display", "terminal_channel"),
     "miniagent/skills.py": ("skills", "skill_admin", "knowledge"),
 }
 

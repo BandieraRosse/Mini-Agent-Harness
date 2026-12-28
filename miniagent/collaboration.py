@@ -109,7 +109,7 @@ class Collaboration:
         self.notified = notified if notified is not None else {}
         self.background_checked = False
         self.failed = False
-        self.sent = self.active_count = 0
+        self.sent = 0
 
     def publish(self, running=True):
         try:
@@ -185,10 +185,8 @@ class Collaboration:
 
     def inject(self, messages, fits):
         items, updates = [], {}
-        self.active_count = 0
         now = time.time()
         for peer in peers(self.session):
-            self.active_count += int(peer["running"])
             if len(items) < 3 and (item := self._notice(peer, updates, now)):
                 items.append(item)
         if not items:

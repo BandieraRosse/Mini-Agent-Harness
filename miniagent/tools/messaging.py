@@ -20,10 +20,7 @@ class SessionChannel(Inbox):
 
     @property
     def status(self):
-        activity = self.activity
-        count = activity.active_count if activity else 0
-        parts = [f"✉ {self.unread}" if self.unread else "", f"协作 {count}" if count else ""]
-        return " · ".join(filter(None, parts))
+        return f"✉ {self.unread}" if self.unread else ""
 
     def start(self):
         self.received = 0
