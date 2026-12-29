@@ -55,6 +55,8 @@ RELATED = {
     "miniagent/api.py": (*API, "protocol_modes", "responses_custom_tools"),
     "miniagent/transport.py": (*API, "performance"),
     "miniagent/ui.py": ("ui", *TERMINAL, "activity_display"),
+    "miniagent/markdown_display.py": ("markdown_display", "inline_markup", "terminal_rendering"),
+    "miniagent/math_display.py": ("markdown_display", "terminal_rendering"),
     "miniagent/terminal_mouse.py": (*TERMINAL, "composer"),
     "miniagent/terminal_stream.py": ("ui", *TERMINAL, "activity_display", "inline_markup"),
     "miniagent/tool_details.py": ("presentation", "ui", "rg_search", "view_image", "web_tools"),

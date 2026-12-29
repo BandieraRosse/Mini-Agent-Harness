@@ -5,6 +5,7 @@ callers keep the original Markdown for sessions and plain output.
 """
 import re
 
+from .math_display import math_block
 from .tables import table
 
 
@@ -83,7 +84,7 @@ def markdown_fragments(source, width=100):
         raw = lines[index]
         line = raw.removesuffix("\n")
         match = _FENCE.fullmatch(line)
-        if not fence and (block := _table(lines, index, width)):
+        if not fence and (block := math_block(lines, index) or _table(lines, index, width)):
             index, fragments = block
             yield from fragments
             continue

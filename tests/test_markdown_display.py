@@ -1,6 +1,7 @@
 import unittest
 
 from miniagent.markdown_display import markdown_fragments
+from miniagent.transcript import TextRecord
 
 
 class MarkdownDisplayTests(unittest.TestCase):
@@ -40,6 +41,55 @@ class MarkdownDisplayTests(unittest.TestCase):
         self.assertEqual(''.join(t for _, t in fenced), source)
         narrow = ''.join(t for _, t in markdown_fragments(source, 10))
         self.assertIn('项目  机型', narrow)
+
+    def test_display_math_with_chinese_labels_and_split_fraction(self):
+        total = r'''T_{\text{Dune}}(N)=
+T_{\text{进入}}
++T_{\text{特权操作}}(N)
++T_{\text{同步}}
++T_{\text{退出}}'''
+        speedup = r'''\text{Speedup}(N)=
+\frac{T_{\text{Linux}}(N)}
+{T_{\text{Dune}}(N)}'''
+        for start, end in [(r'\[', r'\]'), ('[', ']'), ('$$', '$$')]:
+            source = f'{start}\n{total}\n{end}\n\n比较：\n{start}\n{speedup}\n{end}   '
+            parts = list(markdown_fragments(source))
+            self.assertEqual(''.join(t for _, t in parts),
+                             'T_Dune(N) = T_进入 + T_特权操作(N) + T_同步 + T_退出\n\n比较：\n'
+                             'Speedup(N) = T_Linux(N) / T_Dune(N)')
+            self.assertEqual(sum(style == 'class:md.math' for style, _ in parts), 2)
+
+    def test_math_groups_and_literal_labels(self):
+        for source, expected in [
+            (r'\[\frac{a+b}{\frac{c}{d}}\]', '(a + b) / (c / d)'),
+            (r'$$x/\frac{1}{2}$$', 'x/(1 / 2)'),
+            (r'\[T_{\text{C++}} = \sqrt{x^{2}+y_i}\]', 'T_(C++) = √(x^2 + y_i)'),
+        ]:
+            self.assertEqual(list(markdown_fragments(source)), [('class:md.math', expected)])
+
+    def test_math_does_not_capture_code_ordinary_brackets_or_currency(self):
+        formula = r'\[\frac{a}{b}\]'
+        for source in (f'```tex\n{formula}\n```', f'`{formula}`', '    ' + formula):
+            self.assertEqual(list(markdown_fragments(source))[0][0], 'class:md.code')
+            self.assertEqual(''.join(t for _, t in markdown_fragments(source)).strip(), formula)
+        source = '[\n1, 2\n]\n[\n**正文**\n]\n\\[literal\\]\n$5 + $10\n'
+        self.assertEqual(''.join(t for _, t in markdown_fragments(source)),
+                         '[\n1, 2\n]\n[\n正文\n]\n[literal]\n$5 + $10\n')
+
+    def test_unknown_or_invalid_math_falls_back_to_source(self):
+        for body in (r'\frac{a}', r'\frac{a}{b}}', r'\frac{}{b}', r'\unknown{a} *b*',
+                     r'\sqrt{' * 50 + 'x' + '}' * 50):
+            source = '\\[\n' + body + '\n\\]\n'
+            self.assertEqual(''.join(t for _, t in markdown_fragments(source)), source)
+
+    def test_math_waits_for_closing_line_and_does_not_mutate_source(self):
+        source = '\\[\n' + r'\frac{a}{b}' + '\n\\]'
+        record = TextRecord(source, markdown=True)
+        self.assertEqual(''.join(t for _, t in record.render(enhanced=True, live=True)), source)
+        record.update_reply(source + '\n')
+        self.assertEqual(list(record.render(enhanced=True, live=True)), [('class:md.math', 'a / b\n')])
+        self.assertEqual(''.join(t for _, t in record.render(enhanced=False)), source + '\n')
+        self.assertEqual(record.text, source + '\n')
 
     def test_fences_escapes_and_unclosed_markers(self):
         source = '```python\n\t**literal**\n```\n\\**escaped** and **open\n``a ` b``\n'
