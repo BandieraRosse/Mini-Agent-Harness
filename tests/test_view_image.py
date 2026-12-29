@@ -4,9 +4,9 @@ import struct
 import tempfile
 import zlib
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from miniagent import chat, images, responses
+from miniagent import chat, images, media_window, responses
 from miniagent.config import Config
 from miniagent.core import Agent
 from miniagent.presentation import ToolRecord, tool_fragments
@@ -14,6 +14,7 @@ from miniagent.processes import ProcessManager
 from miniagent.security import Redactor
 from miniagent.sessions import Session
 from miniagent.tools import ToolRegistry
+from miniagent.tools.dispatch import observation
 from miniagent.tools.vision import MAX_DECODED_PIXELS, MAX_VIEW_BYTES, parse_dimensions, patch_tokens, prepare_view_image
 from tests.storage_case import StorageCase
 from tests.test_core import call, completion
@@ -104,7 +105,7 @@ class ViewImageTests(StorageCase):
         agent = Agent(client, self.session, tools, [], self.ui)
         self.assertTrue(agent.run("inspect screenshot"))
 
-        # Second request carries the first tool image; third carries only the new observation.
+        # Re-inspecting the same snapshot at a new detail supersedes the old view.
         second_msgs = client.complete.call_args_list[1].args[0]
         tool_msg = next(m for m in second_msgs if m.get("role") == "tool" and m.get("tool_call_id") == "c1")
         self.assertTrue(tool_msg["tool_image_url"].startswith("data:image/png;base64,"))
@@ -144,6 +145,7 @@ class ViewImageTests(StorageCase):
 
     def _check_image_history(self, third, cfg):
         old, new = [m for m in third if m['role'] == 'tool']
+        self.assertEqual(json.loads(old['content'])['media_status'], 'previously_attached')
         self.assertEqual(json.loads(old['content'])['reason'], 'previously_sent')
         self.assertNotIn('tool_image_url', old)
         self.assertEqual(new['tool_image_detail'], 'high')
@@ -163,6 +165,79 @@ class ViewImageTests(StorageCase):
         self.assertEqual(images.reserve_tool_images(self.session), 0)
         attached_after = images.attach_tool_images(self.session.active_messages(), self.session, cfg, "auto")
         self.assertFalse(any("tool_image_url" in m for m in attached_after))
+
+    def _views(self, *indices):
+        calls = []
+        for i in indices:
+            path = f'{i}.png'
+            (self.root / path).write_bytes(make_png(64 + i, 48))
+            calls.append(call(f'i{i}', json.dumps({'path': path}), 'view_image'))
+        return calls
+
+    def test_comparison_slides_over_three_image_batches_then_stops(self):
+        cfg = Config(provider='openai', model='gpt-5.4')
+        client = Mock(config=cfg)
+        batches = [self._views(i, i + 1, i + 2) for i in range(0, 12, 3)]
+        client.complete.side_effect = [*(completion(None, batch) for batch in batches),
+                                       completion(None, [call('list', '{}', 'list_directory')]), completion()]
+        self.assertTrue(Agent(client, self.session, self._tools(cfg), [], self.ui).run('compare'))
+        requests = [c.args[0] for c in client.complete.call_args_list]
+        visible = [[m['tool_call_id'] for m in request if 'tool_image_url' in m] for request in requests]
+        ids = [f'i{i}' for i in range(12)]
+        self.assertEqual(visible, [[], ids[:3], ids[:6], ids[:9], ids[3:], []])
+        payload = responses.payload(cfg, requests[3], [], False)
+        outputs = [o['output'] for o in payload['input'] if o['type'] == 'function_call_output']
+        self.assertEqual([o[1]['type'] for o in outputs], ['input_image'] * 9)
+        replies = [m for m in self.session.messages if m['role'] == 'assistant']
+        for reply, expected in zip(replies, visible):
+            self.assertCountEqual(reply.get('image_receipt', ()), expected)
+        self.assertNotIn('base64', str(self.session.messages))
+        self.assertNotIn('media_status', str(self.session.messages))
+
+    def _append_batch(self, tools, calls, receipt=None):
+        reply = completion(None, calls)['choices'][0]['message']
+        if receipt:
+            receipt.record_media(reply)
+        self.session.messages.append(reply)
+        for c in calls:
+            fn = c['function']
+            result = tools.execute(fn['name'], json.loads(fn['arguments']))
+            self.session.messages.append(observation(c['id'], result, 0, 0, False))
+
+    def test_comparison_preserves_new_images_and_never_revives_skipped_ones(self):
+        cfg = Config(provider='openai', model='gpt-5.4')
+        tools = self._tools(cfg)
+        self._append_batch(tools, self._views(1, 2, 3))
+        with patch.object(media_window, 'MAX_TOOL_IMAGES', 2):
+            first = images.window(self.session, config=cfg)
+            self.assertEqual(first.omitted['i1'], 'image_limit')
+            self._append_batch(tools, self._views(4), first)
+            second = images.window(self.session, config=cfg)
+            self.assertEqual(list(second.selected), ['i4', 'i3'])
+        self._append_batch(tools, self._views(5), second)
+        third = images.window(self.session, config=cfg)
+        self.assertEqual(list(third.selected), ['i5', 'i4', 'i3'])
+        self.assertEqual(third.omitted, {'i1': 'history_only', 'i2': 'previously_sent'})
+        self.assertEqual(third.budget()[0], 3 * 256)
+
+    def test_comparison_requires_fresh_image_and_uninterrupted_same_destination(self):
+        cfg = Config(provider='openai', model='gpt-5.4')
+        tools = self._tools(cfg)
+        raw = self.session.messages
+        self._append_batch(tools, self._views(1))
+        self._append_batch(tools, self._views(2), images.window(self.session, config=cfg))
+        window = images.window(self.session, config=cfg)
+        self.assertEqual(list(window.selected), ['i2', 'i1'])
+        self.assertEqual(images.window(self.session, config=cfg, include_pending=False).selected, {})
+        self.assertEqual(images.window(self.session, config=cfg, messages=raw[2:]).selected.keys(), {'i2'})
+        other = Config(provider='openai', model='gpt-5.4', base_url='https://other.invalid/v1')
+        self.assertEqual(images.window(self.session, config=other).selected, {})
+        raw.append({'role': 'user', 'content': 'follow-up'})
+        self.assertEqual(list(images.window(self.session, config=cfg).selected), ['i2'])
+        raw.pop()
+        images._path(self.session, raw[-1]['tool_image']['hash']).unlink()
+        self.assertNotIn('tool_image_url', str(window.attach(raw, self.session, cfg)))
+        self.assertEqual(window.omitted, {'i2': 'snapshot_unavailable', 'i1': 'previously_sent'})
 
     def test_view_image_rejects_invalid_targets_and_detail(self):
         cfg = Config(provider="openai", model="gpt-5.4")

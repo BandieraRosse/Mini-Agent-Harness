@@ -4,6 +4,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import uuid
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -208,6 +209,7 @@ class Session:
         self.workspace = Path(workspace).resolve()
         self.enabled = save
         self.image_memory = {}
+        self.media_write_lock = threading.Lock()
         self.redact = redact or Redactor()
         self._pending_appends = 0
         self._writer = None

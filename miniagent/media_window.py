@@ -3,6 +3,7 @@ import hashlib
 import json
 import stat
 from functools import partial
+from itertools import islice
 
 from . import audio, images
 
@@ -11,6 +12,7 @@ from . import audio, images
 MAX_BASE64_BYTES = 32 * 1024 * 1024
 MAX_MEDIA_TOKENS = 24_000
 MAX_TOOL_IMAGES = 12
+MAX_COMPARISON_BATCHES = 3
 MAX_TOOL_CLIPS = 8
 
 _ACTIONS = {
@@ -22,7 +24,7 @@ _ACTIONS = {
     'token_limit': 'Use a shorter clip or smaller image, or reduce active media.',
     'transfer_limit': 'Use a smaller file or shorter clip, or reduce active media.',
     'duplicate': 'Use the attached observation identified by attached_to.',
-    'previously_sent': 'Use prior findings; re-read only for missing details.',
+    'previously_sent': 'Attached earlier, not repeated here. Use prior findings; re-read only for missing details.',
     'history_only': 'No recorded delivery. Re-read only if needed.',
     'auxiliary_request': 'Use the text only for this request.',
 }
@@ -69,8 +71,7 @@ def _media_omissions(session, candidates, include_pending):
         return {}
     if not include_pending:
         return dict.fromkeys(keys, 'auxiliary_request')
-    # Only the new batch is eligible. A previous omission must not turn into
-    # an automatic upload when the route changes or capacity becomes available.
+    # Select new observations first. Only confirmed images can later fill spare capacity.
     boundary = max(images.last_work_reply(session), (session.data.get('active_turn') or {}).get('start', 0))
     pending = {m['tool_call_id'] for m in session.messages[boundary:] if 'tool_audio' in m or 'tool_image' in m}
     old = keys - pending
@@ -78,6 +79,34 @@ def _media_omissions(session, candidates, include_pending):
         return {}
     sent = {key for m in session.messages for field in ('audio_receipt', 'image_receipt') for key in m.get(field, ())}
     return {key: 'previously_sent' if key in sent else 'history_only' for key in old}
+
+
+def _image_batches(session):
+    """Walk consecutive image-only calls; follow-ups and other work end the comparison."""
+    start = (session.data.get('active_turn') or {}).get('start', 0)
+    for index in range(len(session.messages) - 1, start - 1, -1):
+        item = session.messages[index]
+        if item['role'] == 'tool':
+            continue
+        calls = item.get('tool_calls')
+        if not calls or any(c['function']['name'] != 'view_image' for c in calls):
+            return
+        yield item
+
+
+def _comparison_ids(session):
+    batches = _image_batches(session)
+    latest = next(batches, {})
+    # Intersect with the last receipt, not the union of history. Once an image
+    # falls out of a request it must not silently reappear when capacity returns.
+    delivered = set(latest.get('image_receipt', ()))
+    keys = set()
+    for batch in islice(batches, MAX_COMPARISON_BATCHES - 1):
+        previous = delivered.intersection(c['id'] for c in batch['tool_calls'])
+        if not previous:
+            break
+        keys.update(previous)
+    return keys
 
 
 def plan(session, mode='auto', config=None, messages=None, *, images_only=False, include_pending=True):
@@ -106,6 +135,8 @@ def plan(session, mode='auto', config=None, messages=None, *, images_only=False,
                 window.consider(key, kind, ref, size_of)
         except (ValueError, OSError):
             window.omitted[key] = 'snapshot_unavailable'
+    if window.selected and enabled['image']:
+        window.extend_comparison(candidates, _comparison_ids(session), size_of)
     return window
 
 
@@ -126,6 +157,27 @@ class Window:
         self.omitted = {}
         self.seen = {}
         self.duplicates = {}
+        self.comparison = set()
+
+    def extend_comparison(self, candidates, keys, size_of):
+        if not keys:
+            return
+        seen = {ref['hash'] for kind, ref, _, _ in self.selected.values() if kind == 'image'}
+        for key, kind, ref in candidates:
+            if kind != 'image' or key not in keys or self.omitted.get(key) != 'previously_sent':
+                continue
+            if ref['hash'] in seen:
+                continue  # A fresh view at another detail also supersedes the old snapshot.
+            try:
+                self.consider(key, kind, ref, size_of)
+            except (ValueError, OSError):
+                continue
+            if key in self.selected:
+                self.comparison.add(key)
+                seen.add(ref['hash'])
+                del self.omitted[key]
+            else:
+                self.omitted[key] = 'previously_sent'
 
     def consider(self, key, kind, ref, size_of):
         identity = (kind, ref['hash'], ref.get('detail', 'high'))
@@ -174,16 +226,22 @@ class Window:
                             next_action=_ACTIONS['duplicate'])
             key = target
         if reason := self.omitted.get(key):
-            return dict(media_status='omitted', reason=reason, next_action=_ACTIONS[reason])
+            status = 'previously_attached' if reason == 'previously_sent' else 'omitted'
+            return dict(media_status=status, reason=reason, next_action=_ACTIONS[reason])
 
     def attach(self, messages, session, config, *, max_bytes=20 * 1024 * 1024):
         attachments = {}
         for key, (kind, ref, _, size) in list(self.selected.items()):
+            # New images are inserted first. Never send history alone if they failed to load.
+            if key in self.comparison and not attachments:
+                del self.selected[key]
+                self.omitted[key] = 'previously_sent'
+                continue
             try:
                 attachments[key] = _attachment(session, config, kind, ref, size, max_bytes)
             except (ValueError, OSError):
                 del self.selected[key]
-                self.omitted[key] = 'snapshot_unavailable'
+                self.omitted[key] = 'previously_sent' if key in self.comparison else 'snapshot_unavailable'
         return self.project(messages, attachments)
 
     def record_media(self, reply):

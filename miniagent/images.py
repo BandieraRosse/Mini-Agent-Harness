@@ -172,10 +172,13 @@ def snapshot(session, config, images, *, followup=False):
 def _store_bytes(session, data):
     digest = hashlib.sha256(data).hexdigest()
     if session.enabled:
-        session._ensure_writer()
-        path = _path(session, digest)
-        if not path.exists():
-            _save(path, data)
+        # On Windows a concurrent first mkdir can change resolve() mid-check.
+        # Serialize only archive writes, including same-digest check and replace.
+        with session.media_write_lock:
+            session._ensure_writer()
+            path = _path(session, digest)
+            if not path.exists():
+                _save(path, data)
     else:
         session.image_memory[digest] = data
     return digest

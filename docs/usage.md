@@ -501,7 +501,7 @@ miniagent --provider openai --model my-vision-model --vision on --no-save -i err
 
 `--vision auto` 按模型名称选择图片能力。DeepSeek 默认仅为 Flash 开启，OpenAI 兼容来源为内置 GPT、Gemini 候选、`gemini-4-*`、`gemini-helium*`、`claude-opus-5-5*`、`claude-sonnet-5-5*` 及 GPT-4o、4.1、5、6 系列开启。实际能力取决于网关部署。确认其他模型支持后可指定 `--vision on`，禁用用 `--vision off`。接口拒绝图片时显示错误，不自动删图重发。格式见 [DeepSeek Responses](https://api-docs.deepseek.com/api/create-response/)、[DeepSeek Chat](https://api-docs.deepseek.com/api/create-chat-completion/) 和 [OpenAI 图片输入](https://developers.openai.com/api/docs/guides/images-vision)。
 
-**注意隐私。** 用户附件原件及元数据会发送到所选模型接口。用户图片和 `view_image` 结果与音频一样，只随下一次工作请求发送，失败重试可能重传。压缩和目标复核不带图片。后续请求只能使用文字记录，不能假设服务端保留画面；复查时可用 `/media #编号` 重新附加，或让模型按需重读文件。视频仍会随同一任务的后续请求发送。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在当前存储分区的 `sessions/<会话编号>.media/`，不加密。手动清理会话时请一并删除对应附件目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。
+**注意隐私。** 用户附件原件及元数据会发送到所选模型接口。用户直接提交的图片与音频只随下一次工作请求发送。模型连续分批只用 `view_image` 看图时，为便于对比，同一工具图片最多可随连续 3 次工作请求发送，受[媒体预算](tools.md#媒体读取与本次附带)限制。失败重试可能重传。压缩和目标复核不带图片。图片退出窗口后不能假设服务端保留画面；复查时可用 `/media #编号` 重新附加，或让模型按需重读文件。视频仍会随同一任务的后续请求发送。请先遮盖敏感内容，程序不对像素做文字识别或脱敏。默认快照保存在当前存储分区的 `sessions/<会话编号>.media/`，不加密。手动清理会话时请一并删除对应附件目录。使用 `--no-save` 可避免持久化本次附件，截图和剪贴板工具可能短暂使用临时文件。不要将 `.miniagent/` 加入版本控制。
 
 ## 可选补丁语法约束
 

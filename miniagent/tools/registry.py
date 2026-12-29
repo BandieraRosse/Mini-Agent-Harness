@@ -199,7 +199,8 @@ SCHEMAS = [
             {'path': _string('Audio file path'),
              'start_seconds': {'type': 'number', 'minimum': 0, 'maximum': 4294967295},
              'duration_seconds': {'type': 'number', 'minimum': 0.1, 'maximum': 1200}}, ['path']),
-    _schema("view_image", "Inspect a local PNG, JPEG or WebP image. Visible for one reply only; record needed details before moving on.",
+    _schema("view_image", "Inspect a local PNG, JPEG or WebP. Batch related images together. Only consecutive image-only batches "
+            "may retain the last two batches within budget. Record findings before other work; previously_attached is not a failure.",
             {"path": {"type": "string"},
              "detail": {"type": "string", "enum": ["high", "original"],
                         "description": "high (default) or original"}}, ["path"]),
