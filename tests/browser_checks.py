@@ -107,6 +107,10 @@ class BrowserChecks(StorageCase):
         row = web.ui.record(TextRecord('- [x] done', markdown=True))
         self.assertEqual(row['text'], '- [x] done')
         self.assertEqual(''.join(t for _, t in row['fragments']), '☑ done')
+        source = r'\[\begin{aligned}x&=2^2\\&=4\end{aligned}\]'
+        row = web.ui.record(TextRecord(source, markdown=True))
+        self.assertEqual(row['text'], source)
+        self.assertEqual(row['fragments'], [('class:md.math', 'x = 2²\n  = 4')])
 
     def test_browser_keeps_final_output_of_merged_terminal_wait(self):
         ui = BrowserUI("ask")

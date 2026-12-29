@@ -43,7 +43,8 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 | `miniagent/presentation.py`、`tool_details.py` | 工具状态与摘要；展开详情、搜索行与 diff 颜色 |
 | `miniagent/transcript.py` | 独立于输入循环渲染历史记录 |
 | `miniagent/terminal_layout.py` | 记录片段到可点击行与可选区的映射 |
-| `miniagent/markdown_display.py` | 终端回复的受限 Markdown 渲染 |
+| `miniagent/markdown_display.py` | 终端与浏览器回复共用的格式解析入口。围栏外按 `BLOCK_FORMATS` 顺序匹配；新增块处理器接收 `(lines, index, width)`，返回 `None` 交给下一项，或返回 `(下一行索引, 样式片段)`。未命中再解析单行 Markdown。 |
+| `miniagent/math_display.py`、`math_layout.py` | 前者识别公式边界并解析线性表达式；后者按 `_ENVIRONMENTS` 白名单布局独立公式，单元格复用表达式解析，失败整块保留原文。 |
 | `miniagent/tables.py` | 按显示列度量的终端表格 |
 | `miniagent/model_menu.py` | 内置 CLIProxy 网关的固定模型 ID 与菜单顺序 |
 | `miniagent/input.py` | 命令注册表与补全、中英混合输入的字符边界 |

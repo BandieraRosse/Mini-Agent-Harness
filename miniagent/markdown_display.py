@@ -3,6 +3,7 @@
 Unsupported syntax stays visible. These fragments represent presentation only;
 callers keep the original Markdown for sessions and plain output.
 """
+from collections.abc import Callable, Iterable, Sequence
 import re
 
 from .math_display import math_block, render_math
@@ -86,8 +87,23 @@ def _table(lines, index, width):
     return end, table(rows, width, alignment)
 
 
-def markdown_fragments(source, width=100, *, markdown_mode='basic'):
-    """Render basic block syntax and single-line inline markup."""
+# A block parser declines with None or owns the complete range [index, next_index).
+# Keep the chain immutable: rendering one session must not alter another's rules.
+BlockFormat = Callable[[Sequence[str], int, int], tuple[int, Iterable[tuple[str, str]]] | None]
+BLOCK_FORMATS: tuple[BlockFormat, ...] = (math_block, _table)
+
+
+def _block(formats, lines, index, width):
+    for parse in formats:
+        result = parse(lines, index, width)
+        if result is not None:
+            if not index < result[0] <= len(lines):
+                raise ValueError('Block parser must consume a non-empty range of source lines')
+            return result
+
+
+def markdown_fragments(source, width=100, *, markdown_mode='basic', block_formats=BLOCK_FORMATS):
+    """Run ordered block formats outside fences; unmatched lines use inline Markdown."""
     fence = None
     diff = False
     lines = source.splitlines(keepends=True)
@@ -96,7 +112,7 @@ def markdown_fragments(source, width=100, *, markdown_mode='basic'):
         raw = lines[index]
         line = raw.removesuffix("\n")
         match = _FENCE.fullmatch(line)
-        if not fence and (block := math_block(lines, index) or _table(lines, index, width)):
+        if not fence and not match and (block := _block(block_formats, lines, index, width)):
             index, fragments = block
             yield from fragments
             continue

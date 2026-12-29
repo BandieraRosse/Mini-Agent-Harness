@@ -1,11 +1,20 @@
 """Linearize a small subset of inline and display math without running TeX."""
 import re
 
+from .math_layout import render_display
 
+
+_MAX_LENGTH = 4096
 _PAIRS = {r'\[': r'\]', '$$': '$$', '[': ']'}
-_COMMAND = re.compile(r'\\(?:text|mathrm|frac|sqrt)\s*\{')
+_COMMAND = re.compile(r'\\(?:(?:text|mathrm|frac|sqrt|operatorname|boxed)\s*\{|begin\{aligned\})')
+_WRAPPERS = {r'\mathbf', r'\mathit', r'\mathrm', r'\boxed'}
+_SCRIPTS = {
+    '^': str.maketrans('0123456789+-', '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻'),
+    '_': str.maketrans('0123456789+-', '₀₁₂₃₄₅₆₇₈₉₊₋'),
+}
 # Text labels are opaque: C++ is not a pair of additions.
-_TOKEN = re.compile(r'\\(?:text|mathrm) *\{[^{}\\]+\}|\\(?:left[(\[]|right[)\]])|\\[A-Za-z]+|\\[,;:! ]|.')
+_TOKEN = re.compile(r'\\(?:text|mathrm|operatorname) *\{(?:[^{}\\]|\\%)+\}|'
+                    r'\\(?:left[(\[]|right[)\]])|\\[A-Za-z]+|\\[,;:! %]|.')
 _SYMBOLS = {
     'alpha': 'α', 'beta': 'β', 'gamma': 'γ', 'delta': 'δ', 'epsilon': 'ε', 'zeta': 'ζ',
     'eta': 'η', 'theta': 'θ', 'iota': 'ι', 'kappa': 'κ', 'lambda': 'λ', 'mu': 'μ',
@@ -17,6 +26,7 @@ _SYMBOLS = {
     'times': ' × ', 'cdot': ' · ', 'pm': ' ± ', 'le': ' ≤ ', 'leq': ' ≤ ', 'ge': ' ≥ ',
     'geq': ' ≥ ', 'ne': ' ≠ ', 'neq': ' ≠ ', 'approx': ' ≈ ', 'in': ' ∈ ', 'notin': ' ∉ ',
     'to': ' → ', 'rightarrow': ' → ', 'Rightarrow': ' ⇒ ', 'leftarrow': ' ← ',
+    'iff': ' ⇔ ', 'implies': ' ⇒ ', 'Leftrightarrow': ' ⇔ ', '%': '%',
     'quad': ' ', 'qquad': ' ', ',': ' ', ';': ' ', ':': ' ', ' ': ' ', '!': '',
 }
 
@@ -48,6 +58,31 @@ def _fraction(tokens, depth, parts):
     return f'({ratio})'
 
 
+def _script(marker, tokens, depth):
+    if not tokens or tokens[-1] in ('}', '_', '^'):
+        raise ValueError
+    if tokens[-1] == '{':
+        value = _argument(tokens, depth)
+    elif tokens[-1].isascii() and tokens[-1].isdigit():
+        value = tokens.pop()
+    else:
+        return marker
+    # Never turn two consecutive powers (x^2^3) into a different exponent (x²³).
+    if tokens and tokens[-1] == marker:
+        raise ValueError
+    if re.fullmatch(r'[+-]? *[0-9]+', value):
+        return value.replace(' ', '').translate(_SCRIPTS[marker])
+    return marker + (value if value.isalnum() else f'({value})')
+
+
+def _wrapped(tokens, depth, parts):
+    value = _argument(tokens, depth)
+    # Dropping a box in a product or before a power must not change its scope.
+    if (not tokens or tokens[-1] == '}') and (not parts or parts[-1].strip() == '='):
+        return value
+    return _operand(value)
+
+
 def _expression(tokens, depth=0):
     parts = []
     while tokens and tokens[-1] != '}':
@@ -56,14 +91,15 @@ def _expression(tokens, depth=0):
             parts.append(_fraction(tokens, depth, parts))
         elif token == r'\sqrt':
             parts.append(f'√({_argument(tokens, depth)})')
+        elif token in _WRAPPERS:
+            parts.append(_wrapped(tokens, depth, parts))
         elif token.endswith('}'):
-            parts.append(token.partition('{')[2][:-1])
-        elif token in ('_', '^') and tokens and tokens[-1] == '{':
-            value = _argument(tokens, depth)
-            parts.append(token + (value if value.isalnum() else f'({value})'))
+            parts.append(token.partition('{')[2][:-1].replace(r'\%', '%'))
+        elif token in _SCRIPTS:
+            parts.append(_script(token, tokens, depth))
         elif token.startswith('\\') or token == '{':
             raise ValueError
-        elif token in ('+', '='):
+        elif token in ('+', '=', '<', '>'):
             parts.append(f' {token} ')
         else:
             parts.append(token)
@@ -91,7 +127,7 @@ def _tokens(body):
 
 def render_math(body):
     """Return None for unsupported input so callers can preserve both delimiters."""
-    if not body or len(body) > 4096 or re.search(r'[`"$%&#]', body):
+    if not body or len(body) > _MAX_LENGTH or re.search(r'[`"$&#]|(?<!\\)%', body):
         return None
     try:
         tokens = list(_tokens(body))
@@ -104,29 +140,30 @@ def render_math(body):
 
 def _end(lines, index, closing):
     # Bound lookahead during streaming. Never search past a paragraph or fence.
-    for end in range(index + 1, min(len(lines), index + 65)):
+    limit = min(len(lines), index + 65)
+    for end in range(index + 1, limit):
         line = lines[end].strip()
         if line == closing:
-            return end
+            return end, True
         if not line or line in _PAIRS or line.startswith(('```', '~~~')):
-            break
+            return end, False
+    return limit, False
 
 
-def math_block(lines, index):
+def math_block(lines, index, width=100):
     """Return the next line and fragments, or defer to ordinary Markdown."""
     raw = lines[index]
     if raw.startswith(('    ', '\t')):
         return
     marker = raw.strip()
     if marker in _PAIRS:
-        end = _end(lines, index, _PAIRS[marker])
-        if end is None:
-            if marker != '[':
-                return index + 1, [('', raw)]
-            return
+        end, closed = _end(lines, index, _PAIRS[marker])
         body = ''.join(lines[index + 1:end]).strip()
-        if marker == '[' and not _COMMAND.search(body):
+        if marker == '[' and (not closed or not _COMMAND.search(body)):
             return
+        if not closed:
+            # Preserve row separators and Markdown-like operators while streaming.
+            return end, [('', ''.join(lines[index:end]))]
     elif marker.startswith((r'\[', '$$')) and marker.endswith(_PAIRS[marker[:2]]):
         end = index
         body = marker[2:-2].strip()
@@ -134,7 +171,7 @@ def math_block(lines, index):
             return
     else:
         return
-    value = render_math(body)
+    value = render_display(body, width, render_math) if len(body) <= _MAX_LENGTH else None
     if not value:
         return end + 1, [('', ''.join(lines[index:end + 1]))]
     newline = '\n' if lines[end].endswith('\n') else ''
