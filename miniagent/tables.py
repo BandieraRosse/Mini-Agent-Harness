@@ -77,6 +77,11 @@ def _size(cell):
     return sum(get_cwidth(text) for _, text in cell)
 
 
+def _cell_width(cell):
+    text = ''.join(text for _, text in cell)
+    return max(map(get_cwidth, text.split('\n')))
+
+
 def _row(cells, widths, alignment):
     columns = [_wrap(cell, limit) for cell, limit in zip(cells, widths)]
     for i in range(max(map(len, columns))):
@@ -110,7 +115,7 @@ def table_rows(rows, width, alignment=None):
         for row in rows[1:]:
             yield list(_vertical_row(rows[0], row))
         return
-    widths = [max(2, max(map(_size, column))) for column in zip(*rows)]
+    widths = [max(2, max(map(_cell_width, column))) for column in zip(*rows)]
     # Freeze short columns first, then share the remaining space.
     for remaining, j in enumerate(sorted(range(count), key=widths.__getitem__), 0):
         widths[j] = min(widths[j], available // (count - remaining))

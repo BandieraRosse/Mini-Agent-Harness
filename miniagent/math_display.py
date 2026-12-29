@@ -1,11 +1,24 @@
-"""Linearize a small subset of display math without running a TeX engine."""
+"""Linearize a small subset of inline and display math without running TeX."""
 import re
 
 
 _PAIRS = {r'\[': r'\]', '$$': '$$', '[': ']'}
 _COMMAND = re.compile(r'\\(?:text|mathrm|frac|sqrt)\s*\{')
 # Text labels are opaque: C++ is not a pair of additions.
-_TOKEN = re.compile(r'\\(?:text|mathrm) *\{[^{}\\]+\}|\\[A-Za-z]+|.')
+_TOKEN = re.compile(r'\\(?:text|mathrm) *\{[^{}\\]+\}|\\(?:left[(\[]|right[)\]])|\\[A-Za-z]+|\\[,;:! ]|.')
+_SYMBOLS = {
+    'alpha': 'α', 'beta': 'β', 'gamma': 'γ', 'delta': 'δ', 'epsilon': 'ε', 'zeta': 'ζ',
+    'eta': 'η', 'theta': 'θ', 'iota': 'ι', 'kappa': 'κ', 'lambda': 'λ', 'mu': 'μ',
+    'nu': 'ν', 'xi': 'ξ', 'pi': 'π', 'rho': 'ρ', 'sigma': 'σ', 'tau': 'τ', 'upsilon': 'υ',
+    'phi': 'φ', 'chi': 'χ', 'psi': 'ψ', 'omega': 'ω', 'Gamma': 'Γ', 'Delta': 'Δ',
+    'Theta': 'Θ', 'Lambda': 'Λ', 'Xi': 'Ξ', 'Pi': 'Π', 'Sigma': 'Σ', 'Phi': 'Φ',
+    'Psi': 'Ψ', 'Omega': 'Ω', 'infty': '∞', 'sum': '∑', 'prod': '∏', 'int': '∫',
+    'partial': '∂', 'nabla': '∇', 'forall': '∀', 'exists': '∃', 'ldots': '…',
+    'times': ' × ', 'cdot': ' · ', 'pm': ' ± ', 'le': ' ≤ ', 'leq': ' ≤ ', 'ge': ' ≥ ',
+    'geq': ' ≥ ', 'ne': ' ≠ ', 'neq': ' ≠ ', 'approx': ' ≈ ', 'in': ' ∈ ', 'notin': ' ∉ ',
+    'to': ' → ', 'rightarrow': ' → ', 'Rightarrow': ' ⇒ ', 'leftarrow': ' ← ',
+    'quad': ' ', 'qquad': ' ', ',': ' ', ';': ' ', ':': ' ', ' ': ' ', '!': '',
+}
 
 
 def _argument(tokens, depth):
@@ -57,12 +70,32 @@ def _expression(tokens, depth=0):
     return ' '.join(''.join(parts).split())
 
 
-def _formula(body):
+def _tokens(body):
+    # Only drop sizing commands around paired, visible delimiters.
+    closing = []
+    for token in _TOKEN.findall(' '.join(body.split())):
+        if token in (r'\left(', r'\left['):
+            closing.append(')' if token[-1] == '(' else ']')
+            yield token[-1]
+        elif token in (r'\right)', r'\right]'):
+            if not closing or closing.pop() != token[-1]:
+                raise ValueError
+            yield token[-1]
+        elif token.startswith('\\'):
+            yield _SYMBOLS.get(token[1:], token)
+        else:
+            yield token
+    if closing:
+        raise ValueError
+
+
+def render_math(body):
+    """Return None for unsupported input so callers can preserve both delimiters."""
     if not body or len(body) > 4096 or re.search(r'[`"$%&#]', body):
         return None
-    tokens = _TOKEN.findall(' '.join(body.split()))
-    tokens.reverse()
     try:
+        tokens = list(_tokens(body))
+        tokens.reverse()
         value = _expression(tokens)
     except ValueError:
         return None
@@ -101,7 +134,7 @@ def math_block(lines, index):
             return
     else:
         return
-    value = _formula(body)
+    value = render_math(body)
     if not value:
         return end + 1, [('', ''.join(lines[index:end + 1]))]
     newline = '\n' if lines[end].endswith('\n') else ''

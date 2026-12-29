@@ -42,6 +42,60 @@ class MarkdownDisplayTests(unittest.TestCase):
         narrow = ''.join(t for _, t in markdown_fragments(source, 10))
         self.assertIn('项目  机型', narrow)
 
+    def test_quotes_rules_and_checkboxes_preserve_numbering_and_inline_styles(self):
+        source = ('> **说明** 和 `code`\n---\n- [x] **完成**\n  * [ ] 待办\n2. [X] 复核\n'
+                  '- [x](https://example.org)\n[x] 原文\n>1\n***\n___')
+        shown = list(markdown_fragments(source))
+        self.assertEqual(''.join(t for _, t in shown),
+                         '│ 说明 和 code\n───\n☑ 完成\n  ☐ 待办\n2. ☑ 复核\n'
+                         '• x (https://example.org)\n[x] 原文\n>1\n───\n───')
+        self.assertIn(('class:md.strong', '说明'), shown)
+        self.assertIn(('class:md.lead', '完成'), shown)
+
+    def test_markdown_rule_survives_transcript_selection(self):
+        from miniagent.terminal_layout import _copy_transcript_range, _transcript_layout
+        parts = list(markdown_fragments('A\n---\nB'))
+        snapshot, tabs, decorations, _, _ = _transcript_layout(parts)
+        text = ''.join(t for _, t in snapshot)
+        self.assertEqual(_copy_transcript_range(text, tabs, 0, len(text), decorations), 'A\n───\nB')
+
+    def test_diff_color_is_scoped_to_explicit_fences(self):
+        for fence in ('```diff', '~~~patch'):
+            body = '--- a/file\n+++ b/file\n@@ -1 +1 @@\n- [x] **old**\n+ new\n'
+            shown = list(markdown_fragments(fence + '\n' + body + fence[:3] + '\n```text\n+ plain\n```'))
+            self.assertEqual(''.join(t for _, t in shown), body + '+ plain\n')
+            self.assertEqual([style for style, _ in shown], ['class:diff.header'] * 3 + [
+                'class:diff.remove', 'class:diff.add', 'class:md.code'])
+
+    def test_table_breaks_measure_longest_line_and_leave_code_literal(self):
+        source = '| A | B |\n|---|---|\n| 中文<br>新<BR />行 | `<br>` |\n正文<br>原样'
+        shown = list(markdown_fragments(source))
+        self.assertIn(('class:md.code', '<br>'), shown)
+        self.assertEqual(''.join(t for _, t in shown).splitlines(),
+                         ['A     B', '──────────', '中文  <br>', '新    ', '行    ', '正文<br>原样'])
+        narrow = ''.join(t for _, t in markdown_fragments(source, 10))
+        self.assertIn('A  中文\n新\n行\nB  <br>', narrow)
+
+    def test_inline_math_and_symbols_protect_literal_contexts(self):
+        source = (r'成本 $5 到 $10，$HOME；\(\alpha\cdot n + \beta \geq 1\)，'
+                  r'`\(\pi\)` 和 [\(x\)](https://example.org)')
+        shown = list(markdown_fragments(source))
+        self.assertIn(('class:md.math', 'α · n + β ≥ 1'), shown)
+        self.assertEqual(''.join(t for _, t in shown),
+                         r'成本 $5 到 $10，$HOME；α · n + β ≥ 1，\(\pi\) 和 \(x\) (https://example.org)')
+        display = r'\[\Delta=\left(\theta\,n\right)\times\sqrt{\pi}\]'
+        self.assertEqual(list(markdown_fragments(display)), [('class:md.math', 'Δ = (θ n) × √(π)')])
+
+    def test_streamed_math_and_unsupported_inline_input(self):
+        for body in [r'\unknown{x}', r'\frac{a}', r'\left(x\right]', 'x' * 4100]:
+            source = r'\(' + body + r'\)'
+            self.assertEqual(''.join(t for _, t in markdown_fragments(source)), source)
+        record = TextRecord(r'前缀 \(\pi', markdown=True)
+        self.assertEqual(list(record.render(enhanced=True, live=True)), [('', record.text)])
+        record.update_reply(record.text + '\\)\n')
+        self.assertIn(('class:md.math', 'π'), list(record.render(enhanced=True, live=True)))
+        self.assertEqual(list(record.render(enhanced=False)), [('class:', '前缀 \\(\\pi\\)\n')])
+
     def test_display_math_with_chinese_labels_and_split_fraction(self):
         total = r'''T_{\text{Dune}}(N)=
 T_{\text{进入}}

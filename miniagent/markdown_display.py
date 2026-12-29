@@ -5,15 +5,21 @@ callers keep the original Markdown for sessions and plain output.
 """
 import re
 
-from .math_display import math_block
+from .math_display import math_block, render_math
 from .tables import table
+from .tool_details import _diff_style
 
 
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.+)")
 _BULLET = re.compile(r"( *)([-+*]|\d{1,9}[.)])([ \t]+)(.*)")
+_TASK = re.compile(r"\[([ xX])\](?:[ \t]+|$)")
+_QUOTE = re.compile(r"( {0,3})>(?:[ \t]|$)")
+_RULE = re.compile(r" {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*")
 _INLINE = re.compile(
-    r"\\(?P<escaped>[!-/:-@\[-`{-~])"
+    r"\\\((?P<math>(?:[^\\`]|\\[^()])*)\\\)"
+    r"|(?P<br>(?i:<br[ \t]*/?>))"
+    r"|\\(?P<escaped>[!-/:-@\[-`{-~])"
     r"|(?<!`)(?P<code>`+)(?!`)(?P<literal>.+?)(?<!`)(?P=code)(?!`)"
     r"|(?<!\*)\*\*(?P<strong>[^\s*](?:[^*]*?[^\s*])?)\*\*(?!\*)"
     r"|(?<![\w*])\*(?P<emphasis>[^\s*`](?:[^*`]*?[^\s*`])?)\*(?![\w*])"
@@ -21,12 +27,17 @@ _INLINE = re.compile(
 )
 
 
-def _inline(line, base="", *, list_item=False):
+def _inline(line, base="", *, list_item=False, cell=False):
     last = 0
     for match in _INLINE.finditer(line):
         if match.start() > last:
             yield base, line[last:match.start()]
-        if match["escaped"] is not None:
+        if match["math"] is not None:
+            value = render_math(match["math"])
+            yield ("class:md.math", value) if value else (base, match[0])
+        elif match["br"]:
+            yield base, '\n' if cell else match[0]
+        elif match["escaped"] is not None:
             yield base, match["escaped"]
         elif match["code"]:
             yield "class:md.code", match["literal"]
@@ -64,13 +75,13 @@ def _table(lines, index, width):
     if len(header) != len(rules) or not all(re.fullmatch(':?-{3,}:?', rule) for rule in rules):
         return
     alignment = [_alignment(rule) for rule in rules]
-    rows = [[list(_inline(value, 'class:md.header')) for value in header]]
+    rows = [[list(_inline(value, 'class:md.header', cell=True)) for value in header]]
     end = index + 2
     while end < len(lines) and '|' in lines[end]:
         parts = _cells(lines[end])
         if len(parts) != len(header) or _FENCE.fullmatch(lines[end].rstrip()):
             break
-        rows.append([list(_inline(value)) for value in parts])
+        rows.append([list(_inline(value, cell=True)) for value in parts])
         end += 1
     return end, table(rows, width, alignment)
 
@@ -78,6 +89,7 @@ def _table(lines, index, width):
 def markdown_fragments(source, width=100):
     """Render basic block syntax and single-line inline markup."""
     fence = None
+    diff = False
     lines = source.splitlines(keepends=True)
     index = 0
     while index < len(lines):
@@ -93,11 +105,26 @@ def markdown_fragments(source, width=100):
             if match and match[1].startswith(fence) and not match[2].strip():
                 fence = None
             else:
-                yield "class:md.code", raw
+                yield (_diff_style(line) if diff else 'class:md.code'), raw
         elif match and (match[1][0] == "~" or "`" not in match[2]):
             fence = match[1]
+            diff = match[2].strip().lower() in ('diff', 'patch')
         else:
             yield from _line(line, raw.endswith("\n"))
+
+
+def _list_item(bullet):
+    indent, marker, space, body = bullet.groups()
+    unordered = marker in '-+*'
+    if task := _TASK.match(body):
+        box = '☐' if task[1] == ' ' else '☑'
+        marker = box if unordered else marker + space + box
+        body = body[task.end():]
+        space = ' ' if body else ''
+    elif unordered:
+        marker = '•'
+    yield 'class:md.list', indent + marker + space
+    yield from _inline(body, list_item=True)
 
 
 def _line(line, newline):
@@ -108,10 +135,14 @@ def _line(line, newline):
         yield from _inline(re.sub(r"[ \t]+#+[ \t]*$", "", heading[2]), f"class:md.h{level}")
     elif line.startswith(("    ", "\t")) and not bullet:
         yield "class:md.code", line
+    elif _RULE.fullmatch(line):
+        # UI dividers are stripped from selections; a Markdown rule is content.
+        yield 'class:tool.muted', '───'
+    elif quote := _QUOTE.match(line):
+        yield 'class:tool.muted', quote[1] + '│ '
+        yield from _inline(line[quote.end():])
     elif bullet:
-        marker = "•" if bullet[2] in "-+*" else bullet[2]
-        yield "class:md.list", bullet[1] + marker + bullet[3]
-        yield from _inline(bullet[4], list_item=True)
+        yield from _list_item(bullet)
     else:
         yield from _inline(line)
     if newline:
