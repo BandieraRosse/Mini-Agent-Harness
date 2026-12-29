@@ -86,7 +86,7 @@ def _table(lines, index, width):
     return end, table(rows, width, alignment)
 
 
-def markdown_fragments(source, width=100):
+def markdown_fragments(source, width=100, *, markdown_mode='basic'):
     """Render basic block syntax and single-line inline markup."""
     fence = None
     diff = False
@@ -110,13 +110,13 @@ def markdown_fragments(source, width=100):
             fence = match[1]
             diff = match[2].strip().lower() in ('diff', 'patch')
         else:
-            yield from _line(line, raw.endswith("\n"))
+            yield from _line(line, raw.endswith("\n"), markdown_mode == 'detailed')
 
 
-def _list_item(bullet):
+def _list_item(bullet, decorate):
     indent, marker, space, body = bullet.groups()
     unordered = marker in '-+*'
-    if task := _TASK.match(body):
+    if decorate and (task := _TASK.match(body)):
         box = '☐' if task[1] == ' ' else '☑'
         marker = box if unordered else marker + space + box
         body = body[task.end():]
@@ -127,7 +127,7 @@ def _list_item(bullet):
     yield from _inline(body, list_item=True)
 
 
-def _line(line, newline):
+def _line(line, newline, decorate):
     heading = _HEADING.fullmatch(line)
     bullet = _BULLET.fullmatch(line)
     if heading:
@@ -135,14 +135,14 @@ def _line(line, newline):
         yield from _inline(re.sub(r"[ \t]+#+[ \t]*$", "", heading[2]), f"class:md.h{level}")
     elif line.startswith(("    ", "\t")) and not bullet:
         yield "class:md.code", line
-    elif _RULE.fullmatch(line):
+    elif decorate and _RULE.fullmatch(line):
         # UI dividers are stripped from selections; a Markdown rule is content.
         yield 'class:tool.muted', '───'
-    elif quote := _QUOTE.match(line):
+    elif decorate and (quote := _QUOTE.match(line)):
         yield 'class:tool.muted', quote[1] + '│ '
         yield from _inline(line[quote.end():])
     elif bullet:
-        yield from _list_item(bullet)
+        yield from _list_item(bullet, decorate)
     else:
         yield from _inline(line)
     if newline:

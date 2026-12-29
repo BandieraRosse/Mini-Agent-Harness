@@ -57,7 +57,7 @@ class BrowserUI(Terminal):
             kind = "assistant" if event.markdown else event.style or "notice"
             row = dict(kind=kind, text=event.text.strip(), tokens=event.body_tokens)
             if event.markdown and event is not self.stream_record:
-                row["fragments"] = list(event.render(enhanced=True, width=96))
+                row["fragments"] = list(event.render(enhanced=True, width=96, markdown_mode=self.markdown_mode))
             return row
         if isinstance(event, CompactRecord):
             text = self._safe("".join(t for _, t in event.fragments(True, 116, panels=False))).strip()

@@ -323,6 +323,44 @@ class SessionManagementTests(StorageCase):
         self.assertTrue(ui.detached)
         self.assertFalse(ui.request_approval("needs approval"))
 
+    def test_markdown_menu_refreshes_cached_replies_and_persists(self):
+        app = self.application()
+        ui = app.ui
+        body = '> 说明\n---\n- [x] 完成\n' + r'\(\pi\)'
+        original = '> 说明\n---\n• [x] 完成\nπ'
+        decorated = '│ 说明\n───\n☑ 完成\nπ'
+        with patch.object(ui, 'editor', Mock()):
+            ui.restore([{'role': 'assistant', 'content': body}])
+            def shown():
+                return ''.join(text for _, text in ui.fragments())
+            self.assertIn(original, shown())
+            with patch.object(ui, 'choose', side_effect=['terminal', 'markdown_mode', 'detailed']) as menu:
+                commands.settings(app, '/settings', '')
+                self.assertEqual(menu.call_args.kwargs['default'], 'basic')
+            self.assertIn(decorated, shown())
+            self.assertNotIn(original, shown())
+            app.preferences.save(app.config)
+            self.assertEqual(self.application().ui.markdown_mode, 'detailed')
+            with patch.object(ui, 'choose', side_effect=['terminal', 'markdown_mode', 'basic']) as menu:
+                commands.settings(app, '/settings', '')
+                self.assertEqual(menu.call_args.kwargs['default'], 'detailed')
+            self.assertIn(original, shown())
+            self.assertNotIn(decorated, shown())
+        self.assertEqual(self.application().ui.markdown_mode, 'basic')
+
+    def test_running_markdown_menu_defers_until_safe_point(self):
+        from miniagent.live_action import ActionEvent
+        ui = self.application().ui
+        action = ActionEvent()
+        with patch.object(ui, '_cancel_event', action):
+            settings = ui.running_command('/settings')
+            menu = settings['select']('markdown_mode')
+            self.assertEqual(menu['options'][menu['index']][0], 'basic')
+            menu['select']('detailed')
+            self.assertEqual(ui.markdown_mode, 'basic')
+            action.drain(ui)
+            self.assertEqual(ui.markdown_mode, 'detailed')
+
     def test_terminal_preferences_survive_model_changes(self):
         from miniagent.config import Preferences
         with patch("miniagent.config.user_directory", return_value=self.root / "profile"):

@@ -279,6 +279,7 @@ class Application:
     def configure(self):
         args = self.args
         self.preferences = Preferences()
+        self.ui.markdown_mode = self.preferences.data.get('terminal', {}).get('markdown_mode', 'basic')
         args.search = self.preferences.search_enabled(args.search)
         self.config = self.preferences.config(provider=args.provider, model=args.model,
                                               base_url=args.base_url, timeout=args.timeout)

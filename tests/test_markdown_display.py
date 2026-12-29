@@ -45,7 +45,11 @@ class MarkdownDisplayTests(unittest.TestCase):
     def test_quotes_rules_and_checkboxes_preserve_numbering_and_inline_styles(self):
         source = ('> **说明** 和 `code`\n---\n- [x] **完成**\n  * [ ] 待办\n2. [X] 复核\n'
                   '- [x](https://example.org)\n[x] 原文\n>1\n***\n___')
-        shown = list(markdown_fragments(source))
+        original = list(markdown_fragments(source))
+        self.assertEqual(''.join(t for _, t in original),
+                         '> 说明 和 code\n---\n• [x] 完成\n  • [ ] 待办\n2. [X] 复核\n'
+                         '• x (https://example.org)\n[x] 原文\n>1\n***\n___')
+        shown = list(markdown_fragments(source, markdown_mode='detailed'))
         self.assertEqual(''.join(t for _, t in shown),
                          '│ 说明 和 code\n───\n☑ 完成\n  ☐ 待办\n2. ☑ 复核\n'
                          '• x (https://example.org)\n[x] 原文\n>1\n───\n───')
@@ -54,7 +58,7 @@ class MarkdownDisplayTests(unittest.TestCase):
 
     def test_markdown_rule_survives_transcript_selection(self):
         from miniagent.terminal_layout import _copy_transcript_range, _transcript_layout
-        parts = list(markdown_fragments('A\n---\nB'))
+        parts = list(markdown_fragments('A\n---\nB', markdown_mode='detailed'))
         snapshot, tabs, decorations, _, _ = _transcript_layout(parts)
         text = ''.join(t for _, t in snapshot)
         self.assertEqual(_copy_transcript_range(text, tabs, 0, len(text), decorations), 'A\n───\nB')

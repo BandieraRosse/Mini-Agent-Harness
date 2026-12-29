@@ -107,15 +107,16 @@ class TextRecord:
     def long_input(self):
         return (self.has_band() or self.markdown) and (len(self.text) > 400 or self.text.count('\n') > 9)
 
-    def render(self, *, enhanced, live=False, width=100):
+    def render(self, *, enhanced, live=False, width=100, markdown_mode='basic'):
         if not self.markdown or not enhanced:
             yield f'class:{self.style}', self.text
             return
         boundary = self.text.rfind('\n') + 1 if live else len(self.text)
         source = self.text[:boundary]
-        if self._rendered_source != (source, width):
-            self._rendered_source = source, width
-            self._rendered = list(markdown_fragments(source, width))
+        key = source, width, markdown_mode
+        if self._rendered_source != key:
+            self._rendered = list(markdown_fragments(source, width, markdown_mode=markdown_mode))
+            self._rendered_source = key
         yield from self._rendered
         if boundary < len(self.text):
             yield '', self.text[boundary:]
@@ -170,9 +171,15 @@ def search_records(message, safe, group):
 
 class Transcript:
     thinking_display = "auto"
+    markdown_mode = "basic"
     current_round = None
     _task_base_seconds = None
     _task_started_at = None
+
+    def set_markdown_mode(self, mode):
+        with self._lock:
+            self.markdown_mode = mode
+            self._changed()
 
     def _assistant_text(self, text):
         return self._safe(sanitize_inline_markup(self.redact(text)))
@@ -292,7 +299,7 @@ class Transcript:
                     body_chars = len(body.removeprefix('› '))
                     yield 'class:fold', f'  ▸ 已折叠（共 {body_chars:,} 字符）\n'
             else:
-                yield from record.render(enhanced=True, live=live, width=width)
+                yield from record.render(enhanced=True, live=live, width=width, markdown_mode=self.markdown_mode)
                 if not self.detailed:
                     if live:
                         yield '', '\n'
@@ -301,7 +308,7 @@ class Transcript:
             yield 'class:user', record.text[:-1] + f'  ≈{record.body_tokens:,} tokens\n'
             return
         else:
-            yield from record.render(enhanced=enhanced, live=live, width=width)
+            yield from record.render(enhanced=enhanced, live=live, width=width, markdown_mode=self.markdown_mode)
         if live and self._stream_tools:
             yield '', '\n\n'
         yield from self._metadata(record, enhanced)
@@ -372,7 +379,7 @@ class Transcript:
                 return None
             return ('text', width, self.detailed, event.expanded, enhanced, secrets,
                     len(event.text), event.elapsed, event.body_tokens, event.style, event.markdown,
-                    event.interrupted)
+                    event.interrupted, self.markdown_mode)
         if isinstance(event, ToolRecord):
             if event.streaming or event.status_provider is not None or event.result is None:
                 return None

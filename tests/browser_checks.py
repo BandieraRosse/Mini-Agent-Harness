@@ -97,6 +97,17 @@ class BrowserChecks(StorageCase):
         self.assertEqual([item["function"]["name"] for item in tools.schemas], ["read_file"])
         self.assertEqual(tools.execute("web_search", {"query": "test"})["error_code"], "PERMISSION_DENIED")
 
+    def test_browser_uses_saved_markdown_mode_without_changing_source(self):
+        from miniagent.config import Preferences
+        from miniagent.transcript import TextRecord
+        Preferences().save_terminal('markdown_mode', 'detailed')
+        with patch('miniagent.cli.load_saved_api_key', return_value=None):
+            web = Workspace(parse_options(['-C', str(self.root), '--no-save']))
+        self.addCleanup(web.close)
+        row = web.ui.record(TextRecord('- [x] done', markdown=True))
+        self.assertEqual(row['text'], '- [x] done')
+        self.assertEqual(''.join(t for _, t in row['fragments']), '☑ done')
+
     def test_browser_keeps_final_output_of_merged_terminal_wait(self):
         ui = BrowserUI("ask")
         ui.tool("run_command", {"command": "make test"})

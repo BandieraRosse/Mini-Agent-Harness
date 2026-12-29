@@ -142,11 +142,17 @@ _TERMINAL = {'idle_timeout': ('断连退出（分钟）', ('0', '5', '15', '30',
 
 def _settings(app, argument):
     if not argument:
-        options = [('thinking', '思考内容显示'), *((k, v[0]) for k, v in _TERMINAL.items())]
+        options = [('thinking', '思考内容显示'), *((k, v[0]) for k, v in _TERMINAL.items()),
+                   ('markdown_mode', '正文标记')]
         return choose('运行中设置', options, lambda key: _settings(app, key))
     key, _, value = argument.partition(' ')
     if key == 'thinking':
         return choose('思考内容显示', [(v, v) for v in DISPLAYS], lambda v: _mode(app, '/thinking', v))
+    if key == 'markdown_mode':
+        if not value:
+            return choose('正文标记', commands.MARKDOWN_OPTIONS, lambda v: _settings(app, f'{key} {v}'),
+                          index=int(app.ui.markdown_mode == 'detailed'))
+        return _defer(app, '/settings ' + key, lambda: commands.set_markdown_mode(app, value))
     if key not in _TERMINAL:
         raise ValueError('运行中仅能设置思考显示和终端偏好。')
     label, values = _TERMINAL[key]

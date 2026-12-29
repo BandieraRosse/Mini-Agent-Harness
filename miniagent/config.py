@@ -137,6 +137,8 @@ class Preferences:
         terminal = self.data.get("terminal", {})
         if not isinstance(terminal, dict) or terminal.get("disconnect", "save") not in ("save", "background", "exit"):
             raise ValueError()
+        if terminal.get('markdown_mode', 'basic') not in ('basic', 'detailed'):
+            raise ValueError()
         for key in ("idle_timeout", "heartbeat"):
             if type(terminal.get(key, 0)) is not int or terminal.get(key, 0) < 0:
                 raise ValueError()

@@ -101,12 +101,25 @@ def mode_command(app, command, argument):
         app.ui.notice(f"思考显示 · {value}")
 
 
+MARKDOWN_OPTIONS = [('basic', '原版（默认） · 保留 >、--- 和 [x]'),
+                    ('detailed', '详细 · 显示 │、─── 和 ☑')]
+
+
+def set_markdown_mode(app, value):
+    if value not in dict(MARKDOWN_OPTIONS):
+        raise ValueError('正文标记仅支持 basic 或 detailed。')
+    app.preferences.save_terminal('markdown_mode', value)
+    app.ui.set_markdown_mode(value)
+    app.ui.notice('正文标记已切换为' + ('详细。' if value == 'detailed' else '原版。'))
+
+
 def terminal_settings(app):
     ui = app.ui
     key = None
     while True:
         key = ui.choose("终端设置", [("idle_timeout", "断连后退出（分钟）"), ("heartbeat", "SSH 心跳（秒）"),
-                                    ("disconnect", "终端挂断时"), ("vscode", "VS Code 动态标题")],
+                                    ("disconnect", "终端挂断时"), ("vscode", "VS Code 动态标题"),
+                                    ("markdown_mode", "正文标记（引用、分隔线、任务清单）")],
                         default=key, back=True)
         if not key:
             return
@@ -121,12 +134,18 @@ def terminal_settings(app):
             break
         except MenuBack:
             continue
-    if value is not None:
+    if value is None:
+        return
+    if key == 'markdown_mode':
+        set_markdown_mode(app, value)
+    else:
         app.preferences.save_terminal(key, value)
         ui.notice("终端偏好已保存，下次启动生效。")
 
 
 def _terminal_value(ui, key):
+    if key == 'markdown_mode':
+        return ui.choose('正文标记', MARKDOWN_OPTIONS, default=ui.markdown_mode, back=True)
     if key == "disconnect":
         return ui.choose("断开策略", [("save", "保存并中断"), ("background", "允许时继续后台运行"),
                                       ("exit", "停止并退出")], back=True)
@@ -145,7 +164,7 @@ def settings(app, command, argument):
         ("api", f"API 协议 · {config.api_mode}"),
         ("thinking", f"思考内容显示 · {config.thinking_display}"),
         ("exa", "设置 Exa 搜索密钥"),
-        ("terminal", "终端设置（心跳、断连与 VS Code 标题）"),
+        ("terminal", "终端设置（正文标记、心跳、断连与 VS Code 标题）"),
         ("location", "查看配置和密钥文件位置"),
     ]
     action = None
