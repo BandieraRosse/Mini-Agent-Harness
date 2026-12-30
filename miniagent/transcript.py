@@ -13,7 +13,7 @@ from .markdown_display import markdown_fragments
 from .presentation import SEARCH_PROGRESS, ToolRecord, poll_summary, search_note_record, tool_arguments, tool_fragments, _clip
 from .prompts import runtime_notice
 from .mailbox import restored
-from .tables import plain_table
+from .tables import plain_table, preview_rows
 
 
 def format_duration(seconds):
@@ -130,8 +130,7 @@ class SummaryRecord:
     full: bool = False
     expanded: bool = False
 
-    def fragments(self, detailed):
-        lines = self.text.strip().splitlines()
+    def fragments(self, detailed, *, width=100, streaming=False):
         label = '思考过程' if self.full else '思考摘要'
         if self.interrupted:
             label += ' · 已中断'
@@ -139,11 +138,10 @@ class SummaryRecord:
             label += f' · {self.elapsed:.2f}s'
         if self.text:
             label += f' · ≈{estimate_tokens(self.text):,} tokens'
-        if not detailed and len(lines) > 6:
-            lines = [*lines[:3], f'… 中间 {len(lines)-6} 行已折叠 …', *lines[-3:]]
         yield 'class:thought.title', f'• {label}\n'
-        body = self.text.rstrip() if detailed else '\n'.join(_clip(line, 80) for line in lines)
-        for line in body.split('\n'):
+        lines = self.text.rstrip().split('\n') if detailed else preview_rows(
+            self.text.strip(), width, edges=True, count=3 if streaming else 1)
+        for line in lines:
             yield 'class:thought', '  │ ' + line + '\n'
         yield '', '\n'
 
@@ -327,7 +325,7 @@ class Transcript:
                 yield 'class:tool.muted', f'  {time}≈{record.body_tokens:,} tokens\n'
 
     def _tool_fragments(self, event, detailed, width):
-        if event.linked_poll and not detailed:
+        if not detailed and (event.linked_poll or (event.poll_source and event.is_wait_only() and not event.result)):
             yield from poll_summary(event, width)
         else:
             yield from tool_fragments(event, detailed, width=width, interactive=self.editor is not None)
@@ -346,7 +344,10 @@ class Transcript:
             yield '', '\n'
         elif isinstance(event, CompactRecord):
             yield from event.fragments(detailed, width)
-        elif isinstance(event, (SummaryRecord, ChangeSummary)):
+        elif isinstance(event, SummaryRecord):
+            active = event is self.summary_record and event.elapsed is None
+            yield from event.fragments(detailed, width=width, streaming=active)
+        elif isinstance(event, ChangeSummary):
             yield from event.fragments(detailed)
         elif isinstance(event, ToolRecord):
             yield from self._tool_fragments(event, detailed, width)
@@ -387,7 +388,7 @@ class Transcript:
             if detailed and not self.detailed and event.name == 'run_command':
                 return None
             return ('tool', width, self.detailed, event.expanded, enhanced, secrets,
-                    event.linked_poll, event.compact_hidden, event.elapsed)
+                    event.linked_poll, event.compact_hidden, event.elapsed, event.poll_tokens)
         if isinstance(event, SummaryRecord):
             if event is getattr(self, 'summary_record', None):
                 return None

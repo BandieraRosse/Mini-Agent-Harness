@@ -7,7 +7,7 @@ import re
 
 from .activity import command_times
 from .budget import ALL_EDIT_TOOLS
-from .tables import clip_middle as _clip
+from .tables import clip_middle as _clip, preview_rows
 from .tool_details import _block, _edit_paths, _tool_details
 
 
@@ -43,12 +43,17 @@ class ToolRecord:
     started_ms: int | None = None
     parallel: bool = False
     fold: object = None
+    source_round: int | None = None
 
     def link_poll(self, jobs):
         if self.name == "poll_command":
             job_id = self.args.get("job_id")
             original = jobs.get(job_id) if isinstance(job_id, str) else None
             self.poll_source = original.args if original else None
+            self.source_round = original.round_number if original else None
+
+    def merge_only(self):
+        return self.name == 'cancel_command' or (self.is_wait_only() and (self.call_id or '').startswith('runtime_'))
 
     def is_wait_only(self):
         return (self.name == "poll_command" and 'find' not in self.args and self.args.get("wait") in (None, "completion")
@@ -75,12 +80,22 @@ def tool_arguments(arguments):
 _PARTIAL_PATH = re.compile(r'"path"\s*:\s*("(?:[^"\\]|\\.)*")')
 
 
+_COMMAND_PREFIX = re.compile(r'"command"\s*:\s*"((?:[^"\\]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*)')
+
+
 def preview_args(name, arguments):
     """Extract display metadata from a cumulative JSON stream. Never used for execution."""
     try:
         parsed = json.loads(arguments)
         return parsed if isinstance(parsed, dict) else {}
     except ValueError:
+        if name == 'run_command' and (prefix := _COMMAND_PREFIX.search(arguments)):
+            # Decode only complete escape sequences, never execute a partial argument.
+            try:
+                command = json.loads('"' + prefix[1] + '"')
+                return {'command': command.encode('utf-8', 'ignore').decode()}
+            except ValueError:
+                return {}
         match = _PARTIAL_PATH.search(arguments) if name in {"write_file", "edit_file"} else None
     if not match:
         return {}
@@ -147,6 +162,8 @@ def _heading(record, width):
     args, result = record.args, record.result or {}
     path = result.get("path", args.get("path", "."))
     name = record.name
+    if record.streaming and name == 'run_command':
+        return 'Run', '', ''
     if record.streaming and not args:
         return _short(name), "", ""
     if name in {"search_corpus", "read_document"}:
@@ -503,8 +520,26 @@ def _plan_body(args, width, detailed):
         yield style, f"  {labels.get(status, '?')}  {text}\n"
 
 
+def _command_rows(text, width, style):
+    if isinstance(text, str) and text:
+        for line in preview_rows(terminal_text(text.replace('\r\n', '\n')), width):
+            yield style, '  │ ' + line + '\n'
+
+
+def _compact_body(record, result, failed, width, interactive, generic_exit):
+    if record.name == 'run_command' and result.get('status') == 'running' and not failed:
+        output = result.get('output_tail') or result.get('output')
+        yield from _command_rows(output, width, 'class:tool.muted')
+        return
+    yield from _file_preview(record, result, width, interactive)
+    yield from _web_preview(record, result, width, interactive)
+    yield from _output_preview(result, failed, generic_exit, width, interactive)
+
+
 def _tool_content(record, result, detailed, failed, width, interactive, generic_exit):
-    if record.name == "update_goal" and result.get("ok"):
+    if record.streaming and record.name == 'run_command' and not (detailed and record.preview_arguments):
+        yield from _command_rows(record.args.get('command'), width, 'class:tool.command')
+    elif record.name == "update_goal" and result.get("ok"):
         text = terminal_text(record.args.get("evidence", ""))
         if detailed:
             yield from _block("模型记录", text)
@@ -521,9 +556,7 @@ def _tool_content(record, result, detailed, failed, width, interactive, generic_
                 yield 'class:tool.muted', f'  ID: {record.call_id}{parallel}\n'
             yield from _tool_details(record, result)
     else:
-        yield from _file_preview(record, result, width, interactive)
-        yield from _web_preview(record, result, width, interactive)
-        yield from _output_preview(result, failed, generic_exit, width, interactive)
+        yield from _compact_body(record, result, failed, width, interactive, generic_exit)
 
 
 def _tool_body(record, result, detailed, failed, width, interactive):
@@ -543,7 +576,11 @@ def _tool_body(record, result, detailed, failed, width, interactive):
 def poll_summary(record, width):
     """Show the poll outcome when the original command already displays its output."""
     result, failed, running, state = _tool_state(record, False)
-    yield from _tool_heading(record, width, state, failed, running, result)
+    if record.is_wait_only() and record.source_round and not record.streaming:
+        status = _status(record, failed, running, result)
+        yield f'class:tool.{state}', f'  ↳ 第 {record.source_round} 轮后台任务 · {status}'
+    else:
+        yield from _tool_heading(record, width, state, failed, running, result)
     if result.get("exit_code") is not None:
         yield f"class:tool.{state}", f" · exit {result['exit_code']}"
     yield "", "\n"

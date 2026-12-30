@@ -1,6 +1,9 @@
+import json
 import unittest
 
 from miniagent.presentation import ToolRecord, tool_fragments
+from miniagent.security import Redactor
+from miniagent.ui import Terminal
 
 
 def rendered(record, detailed=False):
@@ -68,7 +71,7 @@ class PresentationTests(unittest.TestCase):
         record.args = {"command": "python test.py", "internal": "hidden"}
         for detailed in (False, True):
             text = rendered(record, detailed)
-            self.assertIn("Run python test.py", text)
+            self.assertIn("Run · 生成中\n  │ python test.py", text)
             self.assertNotIn("hidden", text)
 
     def test_poll_distinguishes_log_views_and_immediate_checks(self):
@@ -221,6 +224,55 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("扫描上限", text)
         self.assertIn("跳过 2 个无法读取的文件", text)
         self.assertIn("跳过 1 个无法扫描的目录", text)
+
+
+class TerminalPreviewTests(unittest.TestCase):
+    def test_restored_model_wait_keeps_source_round_and_single_output(self):
+        ui = Terminal(Redactor(), plain=True)
+        ui.editor = object()
+        messages = []
+        for key, name, args, done in [('run', 'run_command', {'command': 'build'}, False),
+                                      ('wait', 'poll_command', {'job_id': 'j'}, True)]:
+            call = dict(id=key, function=dict(name=name, arguments=json.dumps(args)))
+            messages.append(dict(role='assistant', tool_calls=[call]))
+            result = dict(job_id='j', complete=done, ok=not done, exit_code=1 if done else None,
+                          output='build failed' if done else '')
+            messages.append(dict(role='tool', tool_call_id=key, content=json.dumps(result)))
+        counts = dict(prompt=10, completion=3, cached=0, reasoning=0)
+        ui.restore(messages, {'message_usage': {'0': dict(counts, round=2), '2': dict(counts, round=5)}})
+        shown = ''.join(text for _, text in ui.fragments())
+        self.assertIn('第 2 轮后台任务 · 失败 · exit 1', shown)
+        self.assertEqual(shown.count('build failed'), 1)
+
+    def test_command_preview_scrolls_during_json_and_execution(self):
+        ui = Terminal(Redactor('private-key'), plain=True)
+        ui.editor = object()
+        def rows():
+            return [text[4:-1] for _, text in ui.fragments(width=12) if text.startswith('  │ ')]
+        def feed(command):
+            ui.tool_stream(dict(index=0, id='c', name='run_command', arguments='{"command":"' + command))
+        feed(r'one\ntwo\nthree\nfour\u4')
+        self.assertEqual(rows(), ['two', 'three', 'four'])
+        feed(r'one\ntwo\nthree\nfour\u4e00\n\"end\"')
+        self.assertEqual(rows(), ['three', 'four一', '"end"'])
+        feed(r'one\n\u0070rivate-')
+        self.assertNotIn('private-', ''.join(rows()))
+        ui.tool('run_command', {'command': 'validated'}, call_id='c')
+        self.assertEqual(rows(), [])
+        ui.current_tool.live_status = dict(status='running', output='old\n一二三四五六七八九十')
+        ui._changed()
+        self.assertEqual(rows(), ['一二三四', '五六七八', '九十'])
+        self.assertEqual(ui.current_tool.args, {'command': 'validated'})
+
+    def test_restored_thought_wraps_without_elapsed_and_expands(self):
+        ui = Terminal(Redactor(), plain=True)
+        ui.editor = object()
+        ui.restore([dict(role='assistant', reasoning_summary='abcdefgh中间内容12345678', content='ok')])
+        def text():
+            return ''.join(t for _, t in ui.fragments(width=12))
+        self.assertIn('  │ abcdefgh\n  │ …\n  │ 12345678', text())
+        ui.toggle_record(ui.events[0])
+        self.assertIn('中间内容', text())
 
 
 if __name__ == "__main__":

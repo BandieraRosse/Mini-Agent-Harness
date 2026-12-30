@@ -4,7 +4,7 @@ from time import monotonic
 
 from .budget import estimate_tokens, model_observation
 from .inline_markup import AssistantStreamFilter
-from .presentation import ToolRecord, preview_args, tool_arguments, tool_fragments
+from .presentation import ToolRecord, poll_summary, preview_args, tool_arguments, tool_fragments
 from .security import StreamRedactor
 from .transcript import TextRecord, Transcript
 
@@ -149,6 +149,13 @@ class LiveTranscript(Transcript):
     def preview(self):
         return self.editor is not None
 
+    def _preview_args(self, name, record, safe_arguments):
+        parsed = preview_args(name or (record.name if record else ''), safe_arguments)
+        if isinstance(parsed.get('command'), str):
+            # Decoding JSON escapes may reveal another partial secret prefix.
+            parsed['command'] = StreamRedactor(self.redact).feed(parsed['command'])
+        return self.redact.value(parsed)
+
     def tool_stream(self, update):
         """Show a display-only tool call while its arguments are still arriving."""
         # Plain output cannot update a printed record in place. It keeps the
@@ -175,16 +182,16 @@ class LiveTranscript(Transcript):
             record = self._stream_tools.get(index)
             if record is None and not (name or safe_arguments):
                 return
-            parsed = preview_args(name, safe_arguments)
+            parsed = self._preview_args(name, record, safe_arguments)
             if record is None:
-                record = ToolRecord(self._safe(name or '工具调用'), self.redact.value(parsed))
+                record = ToolRecord(self._safe(name or '工具调用'), parsed)
                 record.group = self._group
                 record.streaming = True
                 self._stream_tools[index] = record
                 self.events.append(record)
             else:
                 record.name = self._safe(name or record.name)
-                record.args = self.redact.value(parsed)
+                record.args = parsed
             record.preview_arguments = self._safe(safe_arguments)
             record.call_id = update.get("id")
             record.link_poll(self._job_records)
@@ -227,7 +234,7 @@ class LiveTranscript(Transcript):
         followup = name in {'poll_command', 'cancel_command'}
         job_id = arguments.get('job_id')
         linked = followup and isinstance(job_id, str) and job_id in self._job_records
-        self.current_tool.compact_hidden = linked and (name == 'cancel_command' or self.current_tool.is_wait_only())
+        self.current_tool.compact_hidden = linked and self.current_tool.merge_only()
         if followup and self._processes is not None:
             self._track_job(job_id)
         self._changed()
@@ -261,7 +268,7 @@ class LiveTranscript(Transcript):
         if original is None:
             return None
         record.linked_poll = record.name == 'poll_command'
-        record.compact_hidden = not record.linked_poll or record.is_wait_only()
+        record.compact_hidden = record.merge_only()
         record.status_provider = None
         original.poll_tokens += record.result_tokens
         latest = record.result.copy()
@@ -288,10 +295,16 @@ class LiveTranscript(Transcript):
             self.current_tool = None
             self._changed()
         if self.editor is None:
-            if self.detailed or not record.compact_hidden:
-                self._write([*tool_fragments(record, detailed=self.detailed, interactive=False), ('', '\n')])
-            elif original is not None and result.get('complete'):
-                self._write([*tool_fragments(original, interactive=False), ('', '\n')])
+            self._plain_result(record, original)
+
+    def _plain_result(self, record, original):
+        if not self.detailed and original and (record.compact_hidden or record.is_wait_only()):
+            if not record.compact_hidden:
+                self._write(list(poll_summary(record, 100)))
+            if not record.result.get('complete'):
+                return
+            record = original
+        self._write([*tool_fragments(record, detailed=self.detailed, interactive=False), ('', '\n')])
 
     def _track_job(self, job_id):
         if not isinstance(job_id, str):

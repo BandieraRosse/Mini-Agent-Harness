@@ -58,6 +58,17 @@ def _wrap(cell, limit):
     return lines
 
 
+def preview_rows(text, width, *, edges=False, count=3):
+    """Keep the last screen rows, optionally with a fixed head, after wrapping."""
+    rows = [''.join(part for _, part in row)
+            for row in _wrap([('', text.rstrip('\n').expandtabs(4))], max(2, width - 4))]
+    if not edges:
+        return rows[-count:]
+    if len(rows) <= count * 2:
+        return rows
+    return [*rows[:count], '…', *rows[-count:]]
+
+
 def status_lines(rows, width):
     """Wrap values under their first column, including wide terminal characters."""
     indent = 12 if width >= 36 else 0

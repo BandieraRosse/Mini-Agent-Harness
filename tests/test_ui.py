@@ -163,8 +163,11 @@ class UITests(unittest.TestCase):
         initial = {'job_id': 'job', 'ok': True, 'complete': False, 'status': 'running', 'output': 'first'}
         latest = {**initial, 'complete': True, 'status': 'completed', 'exit_code': 0, 'output': 'last'}
         with contextlib.redirect_stdout(io.StringIO()) as output:
+            terminal.current_round = 2
             terminal.tool('run_command', {'command': 'command'})
             terminal.result(initial)
+            terminal.fragments()
+            terminal.current_round = 5
             terminal.usage({'input_tokens': 4651, 'output_tokens': 168})
             terminal.tool('poll_command', {'job_id': 'job'})
             terminal.result({**initial, 'output': ''})
@@ -173,6 +176,8 @@ class UITests(unittest.TestCase):
             terminal.usage({'input_tokens': 5007, 'output_tokens': 33})
         compact = ''.join(text for _, text in terminal.fragments())
         for text in (output.getvalue(), compact):
+            self.assertIn('第 2 轮后台任务 · 执行中', text)
+            self.assertIn('第 2 轮后台任务 · 完成 · exit 0', text)
             self.assertNotIn('已有任务 command', text)
             self.assertNotIn('已有任务 job', text)
             self.assertEqual(text.count('last'), 1)
@@ -198,7 +203,7 @@ class UITests(unittest.TestCase):
         text = ''.join(text for _, text in terminal.fragments())
         self.assertIn('查看任务输出 make', text)
         self.assertIn('检查已有任务 make', text)
-        self.assertNotIn('等待已有任务 make', text)
+        self.assertIn('等待已有任务 make', text)
 
     def test_restored_automatic_poll_uses_original_command_and_directory(self):
         terminal = Terminal(Redactor(), plain=True)
@@ -420,7 +425,8 @@ class UITests(unittest.TestCase):
         self.assertNotIn("hidden-", shown())
         self.assertIn("first", shown())
         self.assertNotIn("middle", shown())
-        self.assertIn("2 行已折叠", shown())
+        self.assertEqual([s[4:] for s in shown().splitlines() if s.startswith('  │ ')],
+                         ['first', 'second', 'third', '…', 'tail1', 'tail2', 'fourth'])
         terminal.summary_delta("key")
         terminal.toggle_details()
         self.assertIn("first", shown())
@@ -431,7 +437,8 @@ class UITests(unittest.TestCase):
         self.assertIn("fourth [REDACTED]", shown())
         self.assertIn("first", shown())
         self.assertNotIn("middle", shown())
-        self.assertIn("2 行已折叠", shown())
+        self.assertEqual([s[4:] for s in shown().splitlines() if s.startswith('  │ ')],
+                         ['first', '…', 'fourth [REDACTED]'])
         duration = terminal.finish_summary()
         terminal.end_request()
         terminal.end_stream()
