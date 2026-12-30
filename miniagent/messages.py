@@ -98,8 +98,11 @@ class MessageDisplay:
 
     def __init__(self, emit, *, stream_final=False):
         self.emit = emit
-        self.pending = ""
         self.stream_final = stream_final
+        self.reset()
+
+    def reset(self):
+        self.pending = ""
         self.started = False
         self.trim = False
 

@@ -1,6 +1,6 @@
 """Display a provisional response and reconcile it after validation."""
 
-from . import goals, images, performance
+from . import goals, images, performance, retry
 from .activity import phase
 from .budget import request_size
 from .messages import MessageDisplay, classify, unapplied_marker
@@ -89,11 +89,15 @@ def review_goal(agent, goal, messages, draft):
     if agent._has_followup():
         return None
     session = agent.session
-    tail = [session.redact.value(draft), {"role": "user", "content": goals.REVIEW}]
+    elapsed = goals.elapsed_ms(session, goal) // 1000
+    prompt = f'{goals.REVIEW}\nActive goal time at this draft: {elapsed}s (includes retry waits, excludes pauses).'
+    tail = [session.redact.value(draft), {"role": "user", "content": prompt}]
     request = _review_request(agent, messages, tail)
-    with phase(agent.ui, '正在复核目标'):
+    with phase(agent.ui, '正在复核目标'), retry.watch_input(agent._has_followup):
         try:
             response = performance.complete(session, agent.client, 'review', request, [])
+        except retry.Superseded:
+            return None
         except OutputLimitError as error:
             raise goals.GoalPause("目标复核输出超限，已暂停。") from error
     session.record_usage(response.get("usage"))
@@ -104,6 +108,9 @@ def review_goal(agent, goal, messages, draft):
     if not final or verdict.get("refusal"):
         raise goals.GoalPause("目标复核未返回有效判断，已暂停。")
     status, reason = goals.decision(verdict.get("content"))
+    goal['reviews'] = goal.get('reviews', 0) + 1
+    if status == 'continue':
+        goal['continues'] = goal.get('continues', 0) + 1
     goal["evidence"] = session.redact(reason)[:300]
     label = "继续" if status == "continue" else goals.STATUSES[status]
     agent.ui.notice(f"目标复核 · {label}：{goal['evidence']}")
@@ -114,22 +121,46 @@ class ReplyGuard:
     """Bound non-working loops without treating three different updates as a stall."""
 
     def __init__(self):
+        self.reset()
+
+    def reset(self):
         self.last = None
         self.repeats = self.administrative = self.total = 0
 
     def stalled(self, message, final):
         calls = message.get("tool_calls") or []
-        if final or any(c["function"]["name"] != "update_plan" for c in calls):
-            self.last = None
-            self.repeats = self.administrative = self.total = 0
+        # A reviewed draft is a decision boundary, not another plan or progress note.
+        if final or message.get('completion_deferred') or any(c["function"]["name"] != "update_plan" for c in calls):
+            self.reset()
             return False
         text = (message.get("content") or "").strip()
         self.repeats = self.repeats + 1 if text == self.last else 1
         self.last = text
         self.total += 1
-        if calls or message.get("completion_deferred"):
+        if calls:
             self.administrative += 1
         return self.repeats >= 3 or self.administrative >= 3 or self.total >= 8
+
+
+def request_work(agent, followup, guard, deferred):
+    """Retry only the uncommitted request; queued changes invalidate its frozen body."""
+    while True:
+        followup, messages = agent._prepare_context(followup)
+        if followup:
+            guard.reset()
+        display = ReplyDisplay(agent.ui, agent.client.config, deferred)
+        callbacks = display.callbacks()
+        if agent.phase_diagnostics:
+            callbacks['phase_diagnostics'] = True
+        schemas = agent.tools.schemas
+        with retry.watch_input(agent._has_followup, display.discard_attempt):
+            try:
+                result = agent._send_work(messages, schemas, callbacks)
+                return display, messages, schemas, result
+            except retry.Superseded:
+                agent.ui.end_request()
+        agent.ui.check_cancelled()
+        followup = agent._append_pending_inputs()
 
 
 class ReplyDisplay:
@@ -149,6 +180,10 @@ class ReplyDisplay:
         if self.mode in ("auto", "full"):
             callbacks["on_reasoning"] = self.ui.reasoning_delta
         return callbacks
+
+    def discard_attempt(self):
+        self.display.reset()
+        self.ui.discard_attempt()
 
     def finish_summary(self, message, ids):
         self.ui.discard_tool_stream(keep_ids=ids)

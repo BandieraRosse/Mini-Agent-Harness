@@ -21,6 +21,7 @@ class Activity:
         self.received = self.units = 0
         self.retry_until = retry_until
         self.reconnecting = reconnecting
+        self.service_wait = False
         self.phase = phase
 
     def attempt(self, sent=0, *, reconnect_attempt=0):
@@ -37,10 +38,12 @@ class Activity:
         self.started = started
         self._notify()
 
-    def reconnect(self, number, delay, reason='网络连接中断'):
+    def reconnect(self, number, delay, reason='网络连接中断', *, service=False):
         started = monotonic()
-        self.reset(f'网络波动，持续重连（{reason} · 第 {number} 次）',
+        prefix = '服务繁忙' if service else '网络波动'
+        self.reset(f'{prefix}，持续重连（{reason} · 第 {number} 次）',
                    retry_until=started + delay, reconnecting=True)
+        self.service_wait = service
         self.started = started
         self._notify()
 
@@ -143,7 +146,7 @@ def footer_state(ui):
     if ui._approval:
         return '等待审批'
     if ui._busy and getattr(ui.activity, 'reconnecting', False):
-        return '等待网络恢复（持续重连中）'
+        return '等待服务恢复（持续重连中）' if ui.activity.service_wait else '等待网络恢复（持续重连中）'
     if ui._busy and ui.activity.phase:
         return '执行中'
     if ui._busy:

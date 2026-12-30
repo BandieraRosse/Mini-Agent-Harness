@@ -61,7 +61,7 @@ COMMANDS = (
     Command("settings", "配置密钥、协议、思考显示和终端偏好"),
     Command("compact", "压缩较早的对话上下文", "[本次压缩要求]"),
     Command("clarify", "先只读调查，再澄清影响交付的要求", "[任务]"),
-    Command("goal", "设置、查看、暂停或恢复目标（实验）", "[目标|status|pause|resume|clear]", ("status", "pause", "resume", "clear")),
+    Command("goal", "设置、查看、暂停或恢复目标", "[目标|status|pause|resume|clear]", ("status", "pause", "resume", "clear")),
     Command("help", "显示命令和快捷键"),
     Command("media", "添加附件或截图", "[路径|paste|screenshot|#编号|clear]",
             ("paste", "screenshot", "clear"), ("image",)),

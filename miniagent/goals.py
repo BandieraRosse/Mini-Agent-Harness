@@ -1,5 +1,6 @@
-"""Experimental natural-language goals. A separate, tool-free reply reviews each draft."""
+"""Natural-language goals. A separate, tool-free reply reviews each draft."""
 import json
+from time import monotonic
 
 
 STATUSES = {"active": "执行中", "paused": "已暂停", "complete": "已完成",
@@ -44,11 +45,31 @@ def _validate_fields(goal):
     for field, size in (("objective", 8000), ("evidence", 1200)):
         if not isinstance(goal.get(field), str) or len(goal[field]) > size:
             raise ValueError("Invalid goal text")
-    for field in ("origin", "start", "used"):
-        if type(goal.get(field)) is not int or not 0 <= goal[field] <= 2**53:
+    for field in ("origin", "start", "used", "elapsed_ms", "reviews", "continues"):
+        value = goal.get(field, 0 if field in ("elapsed_ms", "reviews", "continues") else None)
+        if type(value) is not int or not 0 <= value <= 2**53:
             raise ValueError("Invalid goal counter")
     if type(goal.get("missing", False)) is not bool:
         raise ValueError("Invalid goal usage")
+
+
+def elapsed_ms(session, goal):
+    clock = getattr(session, '_goal_clock', None)
+    if clock and clock[0] is goal:
+        return clock[1] + max(0, round((monotonic() - clock[2]) * 1000))
+    return goal.get('elapsed_ms', 0)
+
+
+def checkpoint(session):
+    # Persist only elapsed time, never a monotonic timestamp or an inferred deadline.
+    if clock := getattr(session, '_goal_clock', None):
+        clock[0]['elapsed_ms'] = elapsed_ms(session, clock[0])
+
+
+def progress(session):
+    if goal := session.data.get('goal'):
+        return goal['status'], elapsed_ms(session, goal) // 1000, goal['objective']
+    return None
 
 
 def account(session, counts):
@@ -117,7 +138,8 @@ def _prepare(agent, prompt):
         if notice := legacy_notice(previous):
             agent.ui.notice(notice)
         # Never carry legacy limits, commands or tool verdicts into a new run.
-        goal = {k: previous[k] for k in ("objective", "origin", "start", "used", "missing") if k in previous}
+        saved = ("objective", "origin", "start", "used", "missing", "elapsed_ms", "reviews", "continues")
+        goal = {k: previous[k] for k in saved if k in previous}
         if not _resume_turn(agent, goal["start"]):
             prompt = "MiniAgent runtime: Resume the saved goal. Recheck the current state before acting."
             goal["start"] = len(session.messages)
@@ -159,12 +181,16 @@ def pursue(agent, prompt, **kwargs):
     previous = session.data.get("goal")
     goal, prompt = _prepare(agent, prompt)
     session.data["goal"] = goal
-    agent.ui.notice("目标（实验） · " + summary(goal))
+    session._goal_clock = (goal, goal.get('elapsed_ms', 0), monotonic())
     try:
+        agent.ui.notice("目标 · " + summary(goal))
         agent.run(prompt, **kwargs)
     except GoalPause as error:
         agent.ui.notice(str(error))
     finally:
+        if goal['status'] == 'active':
+            checkpoint(session)
+        session._goal_clock = None
         if goal["start"] >= len(session.messages):
             session.data.pop("goal", None)
             if previous:

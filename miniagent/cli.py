@@ -25,7 +25,7 @@ from .lifecycle import IdleTimeout, TerminalPolicy, log_event
 from .skills import SkillLibrary
 from .tools import ToolRegistry
 from .ui import Terminal, TurnPaused
-from . import background, commands, events, goal_commands, images, reattach
+from . import background, commands, events, goal_commands, goals, images, reattach
 
 
 def positive_int(value):
@@ -298,7 +298,7 @@ class Application:
         ui.notice("/model 切换来源、网关和模型 · /settings 配置密钥与偏好 · /search 联网 · / 查看命令")
         ui.mark_startup()
         task = args.prompt or args.task
-        self.interactive = interactive = not task and not args.goal and ui.tty
+        interactive = not task and not args.goal and ui.tty
         selected = self.initial_source() if interactive and not (args.resume or args.manager) else None
         self.initialize(interactive)
         commands.startup_notices(self)
@@ -388,6 +388,7 @@ class Application:
                            session_title=self.session.data.get("title"))
 
     def initialize(self, interactive, *, saved_only=False):
+        self.interactive = interactive
         ui, args = self.ui, self.args
         self.fixed = fixed_messages(self.workspace)
         try:
@@ -445,6 +446,7 @@ class Application:
                            phase_diagnostics=args.phase_diagnostics)
         self.agent.vision = self.args.vision
         profiles.bind(self, refresh_skills=False)
+        ui.goal_provider = lambda: goals.progress(self.session)
         ui.context_provider = self.agent.context_usage
         ui.threshold_provider = lambda: self.agent.compaction_threshold() if self.agent.context_chars is None else None
         ui.usage_provider = lambda: self.session.data["usage"]
@@ -556,7 +558,7 @@ class Application:
         client = DisconnectedClient(config) if self.key is None else ChatClient(config, self.key)
         client.notice = self.ui.notice
         client.record_traffic = self.session.record_traffic
-        client.persistent_reconnect = self.interactive and config.max_retries > 0
+        client.persistent_reconnect = (self.interactive or self.args.goal) and config.max_retries > 0
         if self.ui.editor is not None:
             client.activity = self.ui.activity
         client.ask_mode = lambda: self.ui.approval == "ask"
@@ -613,7 +615,6 @@ class Application:
         self.ui.thinking_display = config.thinking_display
 
     def run_task(self, prompt=None, *, interactive=True, goal=False):
-        from .goals import continuing, pursue
         self.manager.prepare_write()
         if prompt is not None and not prompt.strip():
             return False
@@ -628,13 +629,13 @@ class Application:
         if self.pending_images and prompt and not isinstance(prompt, MediaPrompt):
             images.require_images(self.config, self.args.vision)
             attachments, self.pending_images = self.pending_images, []
-        goal = goal or (prompt is None and continuing(self.agent))
+        goal = goal or (prompt is None and goals.continuing(self.agent))
         if stream := getattr(self.args, "events", None):
             stream.start(self.session, goal)
         def action():
             options = dict(interactive=interactive and self.ui.tty, attachments=attachments)
             with receiving(self):
-                return pursue(self.agent, prompt, **options) if goal else self.agent.run(prompt, **options)
+                return goals.pursue(self.agent, prompt, **options) if goal else self.agent.run(prompt, **options)
         result = self.ui.run_action(action,
                                     client=self.agent.client, processes=self.processes, allow_input=True)
         self.skills.refresh()

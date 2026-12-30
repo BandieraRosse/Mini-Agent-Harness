@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from . import performance
+from . import performance, retry
 from .config import Config, _clean_key
 
 
@@ -26,7 +26,6 @@ KEEPALIVE_TTL = 60.0
 STREAM_TAIL_TIMEOUT = 10.0
 RECONNECT_INITIAL_DELAY = 2.0
 RECONNECT_MAX_DELAY = 60.0
-TRANSIENT_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
 STREAM_NETWORK_ERRORS = (TimeoutError, socket.timeout, urllib.error.URLError, OSError, http.client.HTTPException)
 _ORIG_DO_OPEN = urllib.request.AbstractHTTPHandler.do_open
 
@@ -500,14 +499,29 @@ class Transport:
         return text.replace(self._api_key, "[REDACTED]")
 
     def _error_body(self, body: bytes) -> str:
+        return self._error_detail(self._error_json(body))
+
+    @staticmethod
+    def _error_json(body):
         try:
             parsed = json.loads(body)
-            error = parsed.get("error", {}) if isinstance(parsed, dict) else {}
-            value = error.get("message", "") if isinstance(error, dict) else error
-            message = str(value) if value else "The provider rejected the request"
+            return parsed if isinstance(parsed, dict) else {}
         except (ValueError, UnicodeError):
             # HTML/proxy errors can echo headers. Their body is not useful to a CLI user.
-            message = "The provider returned a non-JSON error"
+            return {'message': 'The provider returned a non-JSON error'}
+
+    def provider_failure(self, payload, status=None):
+        detail = self._error_detail(payload)
+        reason = retry.provider_reason(payload.get('error') or payload, status)
+        message = f'API HTTP {status}: {detail}' if status else detail
+        failure = APIError(message, status, bool(reason), provider_error=True)
+        failure.service_error = reason
+        return failure
+
+    def _error_detail(self, payload):
+        error = payload.get('error') or payload
+        value = error.get('message') if isinstance(error, dict) else error
+        message = value if isinstance(value, str) and value else 'The provider rejected the request'
         if (any(marker in message.lower() for marker in ("data:image/", "data:audio/", "data:video/", "input_audio"))
                 or re.search(r"[A-Za-z0-9+/]{128,}", message)):
             return "The provider rejected the request (media content omitted)"
@@ -531,28 +545,32 @@ class Transport:
         finally:
             performance.add('retry_wait_ms', performance.ms(started))
 
+    def _reconnect(self, failure, activity, number, retry_after):
+        service = getattr(failure, 'service_error', None)
+        reason = retry.LABELS[service] if service else getattr(failure, 'retry_reason', '网络中断')
+        # Bound the exponent as well as the interval, even after days offline.
+        cap = 300 if service else RECONNECT_MAX_DELAY
+        delay = max(retry_after, min(RECONNECT_INITIAL_DELAY * 2 ** min(number - 1, 8), cap))
+        if activity:
+            activity.reconnect(number, delay, reason, service=bool(service))
+        elif number == 1 or number % 5 == 0:
+            self.notice(f'{reason}，第 {number} 次重连将在 {delay:g}s 后进行；恢复后自动继续，按 Ctrl+C 可终止。')
+        self._sleep_retry(delay)
+
     def wait_retry(self, failure, attempt, progress, request_id, retry_after, *, reconnect_attempts=0):
-        if (not progress["generated"]
-                and getattr(failure, "network_error", False)
-                and self.persistent_reconnect and self.config.max_retries > 0):
-            reconnect_attempts += 1
-            # Saturate before exponentiation, even after days offline.
-            delay = max(retry_after, min(RECONNECT_INITIAL_DELAY * 2 ** min(reconnect_attempts - 1, 5),
-                                         RECONNECT_MAX_DELAY))
-            reason = getattr(failure, "retry_reason", "网络中断")
-            if activity := progress.get("activity"):
-                activity.reconnect(reconnect_attempts, delay, reason)
-            elif (reconnect_attempts == 1 or reconnect_attempts % 5 == 0) and hasattr(self, "notice"):
-                self.notice(f"网络连接中断（{reason}），第 {reconnect_attempts} 次重连将在 {delay:g}s 后进行；"
-                            "网络恢复后自动继续，按 Ctrl+C 可终止。")
-            self._sleep_retry(delay)
-            return attempt, reconnect_attempts
-        if (progress["generated"]
-                or not failure.retryable or attempt >= self.config.max_retries):
-            failure.request_id = failure.request_id or request_id
+        failure.request_id = failure.request_id or request_id
+        service = getattr(failure, 'service_error', None)
+        persistent = self.persistent_reconnect and (service or getattr(failure, 'network_error', False))
+        if not self.config.max_retries or (not persistent and (not failure.retryable or attempt >= self.config.max_retries)):
             raise failure from None
+        if progress['generated'] and not (persistent and (progress.get('private') or retry.discard_partial())):
+            raise failure from None
+        if persistent:
+            reconnect_attempts += 1
+            self._reconnect(failure, progress.get('activity'), reconnect_attempts, retry_after)
+            return attempt, reconnect_attempts
         delay = max(retry_after, min(0.5 * 2 ** attempt, 4.0))
-        if activity := progress.get("activity"):
+        if activity := progress.get('activity'):
             activity.retry(attempt + 1, self.config.max_retries, delay, failure.status)
         self._sleep_retry(delay)
         return attempt + 1, reconnect_attempts

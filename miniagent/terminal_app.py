@@ -136,7 +136,7 @@ def _composer_pane(terminal, composer, activity, show_follow_control, last, get_
                      height=Dimension(max=6), dont_extend_height=True, wrap_lines=False)
     return (ConditionalContainer(progress, filter=not_choosing & Condition(lambda: bool(frame.activity().text))),
             ConditionalContainer(pending, filter=not_choosing & Condition(frame.has_pending)),
-            ConditionalContainer(follow_frame(composer, activity, show_follow_control, last), filter=not_choosing))
+            ConditionalContainer(follow_frame(composer, activity, show_follow_control, last, terminal), filter=not_choosing))
 
 
 def _cancel_request(terminal, buffer, key, pastes, task_menu, finish):
@@ -622,7 +622,7 @@ def build_app(terminal, styles):
             terminal.inbox.preview()
         counting = terminal._pending_queue.remaining() > 0 or terminal.live_card is not None
         line = signals.tick(terminal)
-        label = (None if choosing() else line, terminal.sudo.label if terminal.sudo else '')
+        label = (None if choosing() else line, terminal.sudo.label if terminal.sudo else '', terminal.goal_provider())
         if counting or countdown_active or label != last_label:
             app.invalidate()
         last_label = label

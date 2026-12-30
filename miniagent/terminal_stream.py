@@ -22,6 +22,18 @@ class LiveTranscript(Transcript):
             self._changed()
             self.summary_redactor = AssistantStreamFilter(self.redact)
 
+    def discard_attempt(self):
+        """Remove only provisional rows, not tool results or concurrent notices."""
+        with self._lock:
+            self.discard_tool_stream()
+            if self.editor is None and self.streaming:
+                self._write([('', '\n〔上次输出中断，已丢弃〕\n')])
+            self.reconcile_preview(None)
+            if self.summary_record is not None:
+                self.events[:] = [event for event in self.events if event is not self.summary_record]
+            self.thinking = False
+            self.begin_request()
+
     def end_request(self):
         with self._lock:
             self.activity.reset()

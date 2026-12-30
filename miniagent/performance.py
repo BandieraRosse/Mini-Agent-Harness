@@ -11,6 +11,7 @@ _current = ContextVar('request_clock', default=None)
 KINDS = {'work', 'review', 'compact', 'compact_tool', 'repair', 'shorten', 'legacy'}
 FIELDS = frozenset('started_ms request_ms first_event_ms first_output_ms generation_ms prepare_ms '
                    'serialize_ms retry_count retry_wait_ms fallback_count failed estimate media_tokens '
+                   'overload_retries rate_limit_retries server_retries partial_retries '
                    'connect_ms body_bytes sent_bytes received_bytes media_match calibrated '
                    'prompt completion cached reasoning'.split())
 
@@ -33,6 +34,14 @@ def add(key, value=1):
     if (clock := _current.get()) is not None:
         row = clock[1]
         row[key] = row.get(key, 0) + value
+
+
+def retry(service, partial):
+    add('retry_count')
+    if service:
+        add(service + '_retries')
+    if partial:
+        add('partial_retries')
 
 
 @contextmanager
@@ -165,6 +174,13 @@ def _estimates(rows):
                f" · 附件不匹配未学习 {sum(r.get('media_match') == 0 for r in media)}")
 
 
+def _retry_details(rows):
+    reasons = [('服务过载', 'overload'), ('限流', 'rate_limit'), ('服务异常', 'server'), ('丢弃未完成响应', 'partial')]
+    details = [f'{label} {count} 次' for label, key in reasons if (count := _sum(rows, key + '_retries'))]
+    if details:
+        yield '重试明细（可重叠） · ' + ' · '.join(details)
+
+
 def report(data):
     usage = data.get('usage', {})
     saved = [r for group in data.get('request_metrics', {}).values() for r in group]
@@ -183,8 +199,9 @@ def report(data):
         return
     slow = max(rows, key=lambda r: r['request_ms'])
     yield (f"请求 {len(rows)} 次（失败 {_sum(rows, 'failed')}） · 最慢 {slow['kind']} {_seconds(slow['request_ms'])}"
-           f" · 网络重试 {_sum(rows, 'retry_count')} 次，等待 {_seconds(_sum(rows, 'retry_wait_ms'))}"
+           f" · 请求重试 {_sum(rows, 'retry_count')} 次，等待 {_seconds(_sum(rows, 'retry_wait_ms'))}"
            f" · 接口回退 {_sum(rows, 'fallback_count')} 次")
+    yield from _retry_details(rows)
     yield '首事件 ' + _latency(rows, 'first_event_ms') + ' · 首输出 ' + _latency(rows, 'first_output_ms')
     yield (f"准备 {_seconds(_sum(rows, 'prepare_ms'))} · 序列化 {_seconds(_sum(rows, 'serialize_ms'))}"
            f" · 建连 {_seconds(_sum(rows, 'connect_ms'))} · 首输出至结束 {_seconds(_sum(rows, 'generation_ms'))}")

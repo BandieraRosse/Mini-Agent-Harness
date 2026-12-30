@@ -114,7 +114,7 @@ class Preferences:
         model = model or profile.get("model")
         return Config(provider=provider, model=model,
                       max_retries=self.data.get("max_retries", DEFAULT_MAX_RETRIES),
-                      max_retry_after=self.data.get("max_retry_after", DEFAULT_MAX_RETRY_AFTER),
+                      max_retry_after=self.data.get("max_retry_after"),
                       api_mode=profile.get("api_mode", "auto") if not base_url else "auto",
                       thinking_display=self.data.get("thinking_display", "auto"),
                       search_mode=self.data.get("search_mode", "auto"),
@@ -221,7 +221,7 @@ class Config:
     thinking_display: str = "auto"
     search_mode: str = "auto"
     grammar_mode: str = "auto"
-    max_retry_after: int = DEFAULT_MAX_RETRY_AFTER
+    max_retry_after: int | None = None  # Use the session policy unless the user supplied a ceiling.
     image_detail: str = "auto"
 
     def __post_init__(self) -> None:
@@ -229,7 +229,7 @@ class Config:
             raise ValueError("provider must be deepseek or openai")
         self._validate_modes()
         self._validate_connection()
-        if type(self.max_retry_after) is not int or not 0 <= self.max_retry_after <= 3600:
+        if self.max_retry_after is not None and (type(self.max_retry_after) is not int or not 0 <= self.max_retry_after <= 3600):
             raise ValueError("max_retry_after must be an integer between 0 and 3600")
 
     def _validate_modes(self):

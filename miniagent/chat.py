@@ -186,7 +186,7 @@ def _assemble(client, response, callbacks, progress, phase_fields, trace):
     def events():
         try:
             yield from _events(
-                response, activity=progress.get("activity"),
+                response, terminal_events=('error',), activity=progress.get("activity"),
                 on_terminal_line=lambda: _set_stream_timeout(client, 0.05))
         except _StreamEnded as error:
             # Report enough to distinguish pre-output EOF from a lost final
@@ -207,8 +207,8 @@ def _assemble(client, response, callbacks, progress, phase_fields, trace):
         if "recent" in trace:
             trace["recent"].append(_event_shape(event, chunk))
             del trace["recent"][:-5]
-        if chunk.get("error"):
-            raise APIError(client._error_body(event.encode("utf-8")), provider_error=True)
+        if chunk.get('error') or chunk.get('type') == 'error':
+            raise client.provider_failure(chunk)
         if isinstance(chunk.get("usage"), dict):
             usage = chunk["usage"]
         choices = chunk.get("choices")

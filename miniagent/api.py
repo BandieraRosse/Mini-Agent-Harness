@@ -14,11 +14,12 @@ from contextlib import contextmanager
 from dataclasses import replace
 
 from . import __version__
-from . import capabilities, chat, native_search, performance, responses
+from . import capabilities, chat, native_search, performance, responses, retry
+from .config import DEFAULT_MAX_RETRY_AFTER
 from .protocol import Callbacks, _validate_completion
 from .transport import (Transport, APIError, _StreamEnded, _connection_failure,
                         _events as _events, _is_permanent_tls_error, _network_failure_label,
-                        MAX_RESPONSE_BYTES, TRANSIENT_STATUSES, _retry_after)
+                        MAX_RESPONSE_BYTES, _retry_after)
 
 MISSING_REASONING = re.compile(
     r"The `?reasoning_text`? in the thinking mode must be passed back to the API\."
@@ -127,8 +128,8 @@ class ChatClient(Transport):
             result = json.loads(raw)
         except (ValueError, UnicodeError):
             raise APIError("API response is not valid JSON") from None
-        if isinstance(result, dict) and result.get("error"):
-            raise APIError(self._error_body(raw), provider_error=True)
+        if isinstance(result, dict) and (result.get('error') or result.get('type') == 'error'):
+            raise self.provider_failure(result)
         if decoder is responses:
             result = self._responses_completion(result, phase_fields, "responses/json")
         else:
@@ -149,21 +150,21 @@ class ChatClient(Transport):
             raw = error.read(16384)
             if sent:
                 self._traffic(sent, len(raw))
-            detail = self._error_body(raw)
+            payload = self._error_json(raw)
         except (OSError, http.client.HTTPException):
-            detail = "Unable to read the provider error"
+            payload = {'message': 'Unable to read the provider error'}
         finally:
             error.close()
-        failure = APIError(f"API HTTP {error.code}: {detail}", error.code,
-                           error.code in TRANSIENT_STATUSES)
-        if error.code in (429, 503) and error.headers:
-            retry_after = _retry_after(error.headers.get("Retry-After", ""))
-            if retry_after > self.config.max_retry_after:
+        failure = self.provider_failure(payload, error.code)
+        if failure.retryable and error.headers and (self.persistent_reconnect or error.code in (429, 503)):
+            retry_after = _retry_after(error.headers.get('Retry-After', ''))
+            limit = self.config.max_retry_after
+            if limit is None:
+                limit = 86400 if self.persistent_reconnect else DEFAULT_MAX_RETRY_AFTER
+            if retry_after > limit:
                 failure = APIError(f"{failure} (Retry-After {retry_after:g}s 超过上限 "
-                                   f"{self.config.max_retry_after}s，稍后可用 /continue 继续)",
-                                   error.code)
-        failure.provider_error = True
-        missing_reasoning = error.code == 400 and MISSING_REASONING.fullmatch(detail)
+                                   f"{limit}s，稍后可用 /continue 继续)", error.code, provider_error=True)
+        missing_reasoning = error.code == 400 and MISSING_REASONING.fullmatch(self._error_detail(payload))
         return failure, request_id, retry_after, missing_reasoning
 
     def complete(
@@ -181,10 +182,9 @@ class ChatClient(Transport):
 
         Text callbacks are raw model fragments: the UI must redact secrets across chunk
         boundaries. Tool callbacks receive a display-only snapshot of the assembled
-        name and arguments; callers must not execute or persist it. A retry is allowed
-        only before any text, reasoning, or call arrives. Ctrl+C propagates immediately;
-        no partial response is returned. Data already delivered to display callbacks
-        may remain visible until the UI clears it.
+        name and arguments; callers must not execute or persist it. Replaying a partial
+        stream requires a private request or a scoped display rollback. Ctrl+C propagates
+        immediately; no partial response is returned.
         """
         self.check_cancelled()
         callbacks = Callbacks(on_text, on_tool, on_summary, on_thinking, on_reasoning)
@@ -298,7 +298,7 @@ class ChatClient(Transport):
             failure.stream_started = progress["generated"] or status is not None
             return failure, request_id, retry_after
         error.status = error.status or status
-        if isinstance(error, _StreamEnded) and not progress["generated"]:
+        if isinstance(error, _StreamEnded):
             error.network_error = True
             error.retry_reason = "连接提前断开"
         return error, request_id, retry_after
@@ -306,9 +306,11 @@ class ChatClient(Transport):
     def _send(self, config, body, callbacks, stream, diagnostics, once):
         decoder = responses if config.uses_responses else chat
         attempt = reconnect_attempts = 0
+        recovered = '网络'
         while True:
             self.check_cancelled()
             progress = self._start_attempt(stream, len(body), reconnect_attempt=reconnect_attempts)
+            progress['private'] = all(callback is None for callback in vars(callbacks).values())
             request_id = status = None
             phase_fields = set() if diagnostics else None
             request = urllib.request.Request(
@@ -327,7 +329,7 @@ class ChatClient(Transport):
                     result = (decoder.stream(self, response, callbacks, progress, phase_fields) if stream
                               else self._read_json(response, phase_fields, progress, callbacks.text, decoder))
                     if reconnect_attempts > 0:
-                        self.notice(f"网络已恢复（第 {reconnect_attempts} 次重连成功），继续执行。")
+                        self.notice(f"{recovered}已恢复（第 {reconnect_attempts} 次重连成功），继续执行。")
                     return result
             except (urllib.error.HTTPError, TimeoutError, socket.timeout,
                     urllib.error.URLError, OSError, http.client.HTTPException, APIError) as error:
@@ -336,13 +338,16 @@ class ChatClient(Transport):
             finally:
                 self._release_socket()
             self.check_cancelled()
-            if once:
+            if once and not self.persistent_reconnect:
                 failure.request_id = failure.request_id or request_id
                 raise failure from None
+            recovered = '服务' if getattr(failure, 'service_error', None) else '网络'
             attempt, reconnect_attempts = self.wait_retry(
                 failure, attempt, progress, request_id, retry_after,
                 reconnect_attempts=reconnect_attempts)
-            performance.add('retry_count')
+            self.check_cancelled()
+            retry.check_input()
+            performance.retry(getattr(failure, 'service_error', None), progress['generated'])
 
     def native_web_search(self, query: str, *, domains=None, max_results: int = 5, category: str = "auto") -> dict | None:
         """Run an isolated Responses web_search request for Gemini models without function tools."""

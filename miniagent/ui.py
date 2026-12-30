@@ -29,6 +29,7 @@ STYLES = {
     'md.h1': '#ffb86c bold', 'md.h2': '#e5a567 bold', 'md.h3': '#e5c07b bold',
     'md.strong': '#ff8080 bold', 'md.lead': '#ffb86c bold', 'md.emphasis': '#c4a7e7 italic',
     'md.list': '#e5c07b', 'md.header': 'bold', 'md.math': '#94e2d5',
+    'goal': '#a6e3b5 bold', 'goal.rest': '#f2c97d', 'goal.time': '#c5cddb nobold',
     'input': 'bg:#34373d #e5e7eb', 'input.paste': 'bg:#34373d ansicyan', 'input.prompt': 'ansicyan bold',
     'pending.title': 'ansiyellow', 'pending': '#a1a8b3',
     'thought': '#a1a8b3', 'thought.title': '#b4a1df bold', 'fold': '#8299b8',
@@ -94,8 +95,8 @@ class Terminal(LiveTranscript):
         self.stream_redactor = None
         self.streaming = False
         self.local_usage = {}
-        self.turn_usage_provider = None
-        self.usage_provider = None
+        self.goal_provider = lambda: None
+        self.turn_usage_provider = self.usage_provider = None
         self.threshold_provider = None
         self.context_provider = None
         self._header = None

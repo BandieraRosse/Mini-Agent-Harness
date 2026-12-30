@@ -16,7 +16,7 @@ from prompt_toolkit.layout.screen import Char, WritePosition
 from prompt_toolkit.mouse_events import MouseButton, MouseEventType
 from prompt_toolkit.utils import get_cwidth
 
-from . import __version__
+from . import __version__, goals
 from .activity import byte_count
 
 
@@ -286,7 +286,31 @@ class TranscriptActivity:
         return ''
 
 
-def follow_frame(composer, activity, visible, jump):
+def goal_badge(terminal, width):
+    """Right-align in the existing composer margin; never borrow the scroll control's cells."""
+    progress = terminal.goal_provider()
+    if not progress or width < 1:
+        return []
+    status, seconds, objective = progress
+    state = goals.STATUSES[status]
+    label = 'Goal ' + state
+    timer = f' · {seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}'
+    if get_cwidth(label) > width:
+        label = _fit_line(state, width)
+    left = width - get_cwidth(label)
+    timer = timer if left >= get_cwidth(timer) else ''
+    left -= get_cwidth(timer)
+    summary = ''
+    if left >= 7:
+        line = ' '.join(terminal._safe(objective).split())
+        text = ''.join(char for char in line if char.isprintable())
+        summary = ' · ' + _fit_line(text, min(44, left - 3))
+    style = 'class:goal' if status in ('active', 'complete') else 'class:goal.rest'
+    return [('', ' ' * (left - get_cwidth(summary))), (style, label),
+            ('class:goal.time', timer), ('class:pending', summary)]
+
+
+def follow_frame(composer, activity, visible, jump, terminal):
     def click(event):
         if event.event_type == MouseEventType.MOUSE_UP and event.button in {MouseButton.LEFT, MouseButton.NONE}:
             jump()
@@ -294,10 +318,13 @@ def follow_frame(composer, activity, visible, jump):
         return NotImplemented
 
     def label():
-        if not visible():
-            return []
-        text = activity.label(get_app().output.get_size().columns - 2)
-        return [('class:fold reverse', text, click)]
+        width = get_app().output.get_size().columns - 2
+        text = activity.label(width) if visible() else ''
+        parts = [('class:fold reverse', text, click)] if text else []
+        room = width - get_cwidth(text)
+        if room >= 8:
+            parts.extend(goal_badge(terminal, room))
+        return parts
 
     return HSplit([Window(FormattedTextControl(label), height=1), composer,
                    Window(height=1)], style='class:input')

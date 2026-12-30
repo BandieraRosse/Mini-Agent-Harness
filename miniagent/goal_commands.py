@@ -1,12 +1,13 @@
-"""Terminal entry points for experimental session goals."""
+"""Terminal entry points for session goals."""
 
 from . import goals
 from .panels import Panel
+from .transcript import format_duration
 
 
 def add_options(parser):
     parser.add_argument("--goal", action="store_true",
-                        help="Experimental: pursue a natural-language goal. Use --resume to continue")
+                        help="Pursue a natural-language goal. Use --resume to continue")
 
 
 def choices(app):
@@ -46,9 +47,11 @@ def panel(app):
     view = Panel("目标进度", app.ui._safe)
     goal = app.session.data.get("goal")
     if not goal:
-        view.print("暂无目标。用 /goal 目标正文 开始（实验功能）。")
+        view.print("暂无目标。用 /goal 目标正文 开始。")
         return view
-    view.print(f"目标（实验） · {goals.summary(goal)}\n{goal['objective']}")
+    duration = format_duration(goals.elapsed_ms(app.session, goal) / 1000)
+    view.print(f"目标 · {goals.summary(goal)} · 累计 {duration}")
+    view.print(f"复核 {goal.get('reviews', 0)} 次 · 继续 {goal.get('continues', 0)} 次\n{goal['objective']}")
     if goal.get("evidence"):
         label = "旧版验收记录" if "audit_from" in goal else "最近复核"
         view.print(f"{label} · {goal['evidence']}")

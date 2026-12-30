@@ -170,10 +170,28 @@ class TerminalSelectionTests(LiveTerminalCase):
                 ui.run_action(lambda: self.wait(release))
                 copy.assert_called_once()
 
+    def test_goal_badge_handles_narrow_cells_controls_and_clock(self):
+        from prompt_toolkit.utils import get_cwidth
+        from miniagent.terminal_layout import goal_badge
+        with self.terminal() as env:
+            ui = env.ui
+            self.assertEqual(goal_badge(ui, 80), [])
+            ui.redact.add('fake-secret')
+            ui.goal_provider = lambda: ('paused', 3661, '专员\n外观\tfake-secret\x1b[31m ' + '重制' * 50)
+            for width in range(1, 120):
+                text = ''.join(t for _, t in goal_badge(ui, width))
+                self.assertEqual(get_cwidth(text), width)
+                self.assertNotIn('fake-secret', text)
+                self.assertNotRegex(text, r'[\t\n\x1b]')
+            self.assertIn('Goal 已暂停 · 01:01:01 · 专员 外观', text)
+            self.assertTrue(text.endswith('…'))
+
     def test_return_to_bottom_indicator_tracks_output_and_accepts_mouse_click(self):
         with self.terminal() as env:
             ui = env.ui
             ui.notice('\n'.join(f'row {i:03d}' for i in range(100)))
+            ui.goal_provider = lambda: ('active', 72, '任务摘要')
+            badge = []
             at_bottom, parked, unseen, returned = (threading.Event() for _ in range(4))
             target = []
 
@@ -184,6 +202,7 @@ class TerminalSelectionTests(LiveTerminalCase):
                     if '无新消息' in line:
                         parked.set()
                     if '有新消息' in line:
+                        badge.append(line)
                         target[:] = [(next(x for x, cell in row.items() if cell.char == '↓'), y)]
                         unseen.set()
                         return
@@ -207,6 +226,7 @@ class TerminalSelectionTests(LiveTerminalCase):
 
             env.send(keys)
             self.assertEqual(ui.read(), 'draft')
+            self.assertTrue(badge[-1].endswith('Goal 执行中 · 00:01:12 · 任务摘要  '), badge[-1])
 
     def test_paging_changes_transcript_without_moving_input_cursor(self):
         with self.terminal() as env:

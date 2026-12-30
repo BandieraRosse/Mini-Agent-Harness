@@ -497,8 +497,10 @@ def stream(client, response, callbacks, progress, phase_fields):
         if not isinstance(chunk, dict):
             raise APIError("Responses API stream contains an invalid event")
         kind = chunk.get("type")
-        if kind == "error" or chunk.get("error"):
-            raise APIError(client._error_body(event.encode("utf-8")), provider_error=True)
+        if kind == 'error' or chunk.get('error'):
+            raise client.provider_failure(chunk)
+        if kind == 'response.failed' and isinstance(failed := chunk.get('response'), dict) and failed.get('error'):
+            raise client.provider_failure(failed)
         if not isinstance(kind, str):
             raise APIError("Responses API stream contains an invalid event")
         if phase_fields is not None:

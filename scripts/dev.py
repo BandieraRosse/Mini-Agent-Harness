@@ -12,7 +12,7 @@ FAST = ("scripts.run_tests",)
 TESTS = (*FAST, "--full")
 TERMINAL = ("terminal_live", "terminal_rendering", "terminal_selection", "terminal_tasks", "terminal_approval",
             "terminal_signals")
-API = ("api", "api_transport")
+API = ("api", "api_transport", "retry")
 COMPACTION = ("compaction", "compaction_reports")
 TOOLS = ("tools", "file_edits", "file_discovery")
 # Small, explicit groups for common edits. Unmapped changes use full discovery.
@@ -54,6 +54,7 @@ RELATED = {
     "miniagent/tools/registry.py": (*TOOLS, "core", "observation_projection", "goals", "tool_protocol"),
     "miniagent/api.py": (*API, "protocol_modes", "responses_custom_tools"),
     "miniagent/transport.py": (*API, "performance"),
+    "miniagent/retry.py": (*API, "goals", "request_performance"),
     "miniagent/ui.py": ("ui", *TERMINAL, "activity_display"),
     "miniagent/markdown_display.py": ("markdown_display", "inline_markup", "terminal_rendering"),
     "miniagent/math_display.py": ("markdown_display", "terminal_rendering"),

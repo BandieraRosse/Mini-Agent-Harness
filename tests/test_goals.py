@@ -1,4 +1,4 @@
-"""Experimental goals use a private decision, never a terminal tool call."""
+"""Goals use a private decision, never a terminal tool call."""
 import json
 from pathlib import Path
 import tempfile
@@ -78,21 +78,49 @@ class GoalTests(StorageCase):
         self.assertNotIn(goals.REVIEW, str(requests[-1]))
         self.assertEqual(self.session.messages, validate_and_repair(self.session.messages))
 
-    def test_unverified_finals_are_bounded_and_do_not_claim_success(self):
-        agent = self.agent(*[reply for _ in range(3) for reply in (completion("finished"), review("continue"))])
-        self.assertFalse(goals.pursue(agent, "inspect"))
-        self.assertEqual((self.session.data["status"], self.session.data["goal"]["status"]), ("stalled", "paused"))
-        self.assertEqual(len(agent.client.requests), 6)
+    def test_continue_is_not_a_stall_even_after_many_identical_drafts(self):
+        drafts = [reply for _ in range(12) for reply in (completion('premature'), review('continue'))]
+        agent = self.agent(*drafts, completion('ready'), review())
+        self.assertTrue(goals.pursue(agent, 'inspect'))
+        self.assertEqual(len(agent.client.requests), 26)
+        goal = read_checkpoint(self.session.path)['goal']
+        self.assertEqual((goal['status'], goal['reviews'], goal['continues']), ('complete', 13, 12))
+        self.assertEqual(sum(bool(m.get('completion_deferred')) for m in self.session.messages), 12)
+        self.assertNotIn('premature', str(self.ui.fragments()))
+        self.assertEqual(self.session.messages[-1]['content'], 'ready')
 
-    def test_plans_and_rejected_finals_share_a_guard(self):
+    def test_continue_resets_guard_but_repeated_plans_are_still_bounded(self):
         self.tools.update_plan_enabled = True
         def plan(cid):
             return tools(call(cid, '{"plan":[{"step":"review","status":"in_progress"}]}', "update_plan"))
-        agent = self.agent(plan("first"), completion("draft"), review("continue"), plan("second"))
+        agent = self.agent(plan('first'), completion('draft'), review('continue'),
+                           plan('second'), plan('third'), plan('fourth'))
         self.assertFalse(goals.pursue(agent, "inspect"))
+        self.assertEqual(len(agent.client.requests), 6)
+        self.assertEqual(self.session.data['status'], 'stalled')
         self.assertEqual(self.session.data["goal"]["status"], "paused")
-        self.assertEqual(len(agent.client.requests), 4)
         self.assertTrue(goals.pursue(self.agent(completion(), review()), None))
+        self.assertEqual(self.session.data['goal']['reviews'], 2)
+
+    def test_goal_timer_survives_detour_reload_and_resume_without_counting_idle_time(self):
+        now = [100.0]
+        with patch('miniagent.goals.monotonic', side_effect=lambda: now[0]):
+            def advance(*args):
+                now[0] += 11.25
+            self.ui.begin_request = advance
+            self.assertFalse(goals.pursue(self.agent(completion(), review('continue'), max_rounds=1), '9小时'))
+            self.assertEqual(goals.progress(self.session), ('paused', 11, '9小时'))
+            now[0] += 100000
+            self.assertTrue(self.agent(completion()).run('detour'))
+            self.session.close()
+            self.session = self.new().load('latest')
+            self.assertEqual(goals.progress(self.session), ('paused', 11, '9小时'))
+            self.assertTrue(goals.pursue(self.agent(completion(), review()), None))
+            now[0] += 300
+            goal = read_checkpoint(self.session.path)['goal']
+            self.assertEqual((goal['elapsed_ms'], goal['reviews'], goal['continues']), (22500, 2, 1))
+            self.assertEqual(goals.progress(self.session), ('complete', 22, '9小时'))
+            self.assertIn('复核 2 次 · 继续 1 次', goal_commands.panel(Mock(session=self.session, ui=self.ui)).text())
 
     def test_invalid_review_or_tool_request_pauses_without_dispatch(self):
         agent = self.agent(completion(), tools(call("x", '{"path":"bad","content":"x"}', "write_file")))
@@ -216,7 +244,8 @@ class GoalTests(StorageCase):
         self.assertEqual(data["goal"]["status"], "active")
         goals.restore(data, live=False)
         self.assertEqual(data["goal"]["status"], "paused")
-        for field, value in (("status", []), ("objective", ""), ("start", -1), ("used", True)):
+        for field, value in (("status", []), ("objective", ""), ("start", -1), ("used", True),
+                             ('elapsed_ms', -1), ('reviews', True), ('continues', '1')):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "goal"):
                 goals.restore({**data, "goal": {**data["goal"], field: value}}, live=False)
 

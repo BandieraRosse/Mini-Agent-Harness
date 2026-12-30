@@ -13,13 +13,13 @@ MiniAgent 是轻量终端编程助手，重视可靠执行、工具效率和日�
 | 任务 | 先读文档 | 代码入口 |
 | --- | --- | --- |
 | 回合、上下文、会话 | [架构](docs/architecture.md) | `core.py`、`reply.py`、`messages.py`、`budget.py`、`compaction.py`、`sessions.py` |
-| 模型、启动与排错 | [使用指南](docs/usage.md)、[Gemini 运维](docs/gemini-integration-runbook.md) | `cli.py`、`config.py`、`settings.py`、`capabilities.py`、`api.py`、`transport.py` |
+| 模型、启动与排错 | [使用指南](docs/usage.md)、[Gemini 运维](docs/gemini-integration-runbook.md) | `cli.py`、`config.py`、`settings.py`、`capabilities.py`、`api.py`、`transport.py`、`retry.py` |
 | 终端与流式响应 | [交互](docs/terminal.md)、[历史清单](docs/terminal-plan.md) | `ui.py`、`terminal_app.py`、`terminal_stream.py`、`input.py`、`presentation.py`、`chat.py`、`responses.py` |
 | 文件、命令、后台任务 | [工具参考](docs/tools.md) | `tools/`、`processes.py`、`command_output.py`、`security.py` |
 | 浏览器与附件 | [浏览器](docs/usage.md#本地浏览器)、[图片](docs/usage.md#图片输入) | `web.py`、`web_assets/`、`storage.py`、`images.py`、`capture.py` |
 | Skill、Agent、可选 RAG | [Skills](docs/usage.md#agent-skills)、[知识库](docs/knowledge.md) | `skills.py`、`skill_admin.py`、`system_skills/`、`profiles.py`、`rag/`（默认关闭） |
 | 澄清与审批 | [澄清](docs/clarification.md)、[审批提案](docs/approval-review-plan.md) | `clarification.py`、`prompts/clarify.md`；智能审批暂缓，不改变权限 |
-| 目标与评测 | [Harness 实验](docs/goal-harness-experiment.md)、[任务效果](docs/task-effectiveness.md)、[验收记录](docs/validation.md) | `goals.py`、`events.py`、仓库 `experiments/` |
+| 目标与评测 | [目标模式](docs/usage.md#目标模式)、[Harness 实验](docs/goal-harness-experiment.md)、[任务效果](docs/task-effectiveness.md)、[验收记录](docs/validation.md) | `goals.py`、`goal_commands.py`、`reply.py`、`events.py`、仓库 `experiments/` |
 | 安装与发布 | [分发指南](docs/distribution.md) | 仓库 `scripts/`、`pyproject.toml` |
 
 ## 开发约定

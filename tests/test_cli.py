@@ -41,7 +41,9 @@ class CLITests(StorageCase):
         patched.start()
         self.addCleanup(patched.stop)
 
-    def invoke(self, arguments, responses=(), stdin="", *, events=False):
+    def invoke(self, arguments, responses=(), stdin="", *, events=False, tty=False):
+        source = io.StringIO(stdin)
+        source.isatty = lambda: tty
         queued = iter(responses)
         requests = []
         self.reconnect_flags = []
@@ -61,7 +63,7 @@ class CLITests(StorageCase):
                 return result
 
         stdout, stderr = io.StringIO(), io.StringIO()
-        with patch("miniagent.cli.load_api_key", return_value="test-secret-key") as keys, patch("miniagent.cli.ChatClient", Client), patch("sys.stdin", io.StringIO(stdin)), redirect_stdout(stdout), redirect_stderr(stderr):
+        with patch("miniagent.cli.load_api_key", return_value="test-secret-key") as keys, patch("miniagent.cli.ChatClient", Client), patch("sys.stdin", source), redirect_stdout(stdout), redirect_stderr(stderr):
             status = main(["--workspace", str(self.workspace), "--plain", *arguments])
         if events:
             return status, [json.loads(line) for line in stdout.getvalue().splitlines()], stderr.getvalue()
@@ -216,7 +218,7 @@ class CLITests(StorageCase):
         code, output, _, _ = self.invoke(["--goal", "inspect"], [completion("missing data"), review("blocked")])
         self.assertEqual(code, 1, output)
         self.assertIn("受阻", output)
-        self.assertEqual(self.reconnect_flags, [False, False])
+        self.assertEqual(self.reconnect_flags, [True, True])
 
     def test_goal_flag_constraints(self):
         from miniagent.cli import parse_options
@@ -226,6 +228,14 @@ class CLITests(StorageCase):
                      ["--goal", "-p", "work", "--goal-tokens", "100"]):
             with self.subTest(args=args), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 parse_options(args)
+
+    def test_interactive_work_uses_persistent_retries_without_goal_or_review(self):
+        with patch('miniagent.cli.credentials', return_value='test-secret-key'), \
+                patch('miniagent.cli.ModelCache.start_background_tasks'):
+            code, output, _, _ = self.invoke(['--provider', 'openai', '--no-save'], [completion()],
+                                             stdin='inspect\n/quit\n', tty=True)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.reconnect_flags, [True])
 
     def test_noninteractive_requests_use_limited_retries(self):
         for args, stdin in ((["-p", "one shot"], ""), ([], "piped\n/quit\n")):

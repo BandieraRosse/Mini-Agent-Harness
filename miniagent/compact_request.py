@@ -85,7 +85,7 @@ def request_strategy(agent, report, started, prefix, tail):
                 log['json_fallback'] = 'invalid_response'
                 log['json_usage'] = log.pop('usage')
         # Only a rejected option, local window check, or a completed but unusable
-        # response permits another request. Never retry network or partial output.
+        # response permits switching protocol. Transport retries keep the same payload.
         if rows := log.get('requests'):
             rows[-1]['fallback_count'] += 1
         log['json_estimate'] = log.pop('request_estimate', None)

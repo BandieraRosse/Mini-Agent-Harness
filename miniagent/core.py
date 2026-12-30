@@ -22,8 +22,8 @@ from .api import APIError
 from .transport import OutputLimitError
 from .config import DEFAULT_OUTPUT_TOKENS
 from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute, observation, track_job
-from .reply import (ReplyDisplay, ReplyGuard, continuation_prompt, discard_reply, failure_diagnostic,
-                    review_goal, validate_reply)
+from .reply import (ReplyGuard, continuation_prompt, discard_reply, failure_diagnostic,
+                    request_work, review_goal, validate_reply)
 from .budget import CONTEXT_TOKENS, PromptCalibration, context_usage_key, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
 from .prompts import active_messages, collect_turn_skills, fixed_messages, inject_sudo_notice
 from .responses import sync_cache_key
@@ -470,6 +470,7 @@ class Agent:
         return pending_jobs, followup
 
     def _prepare_context(self, followup):
+        self._prepare_started = time.monotonic()
         if before_request(self.ui) and self._append_pending_inputs():
             followup = True
         self._sync_vision()
@@ -516,14 +517,10 @@ class Agent:
         response = performance.complete(self.session, self.client, 'work', request, schemas, metrics=metrics, **callbacks)
         return response, matched, media[1], window
 
-    def _request_reply(self, pending_jobs, number, messages):
+    def _request_reply(self, pending_jobs, number, followup, guard):
         goal = goals.active(self.session)
-        display = ReplyDisplay(self.ui, self.client.config, pending_jobs or goal)
-        callbacks = display.callbacks()
-        if self.phase_diagnostics:
-            callbacks["phase_diagnostics"] = True
-        schemas = self.tools.schemas
-        response, matched, media_key, window = self._send_work(messages, schemas, callbacks)
+        display, messages, schemas, result = request_work(self, followup, guard, pending_jobs or goal)
+        response, matched, media_key, window = result
         self.session.record_usage(response.get("usage"))
         self.ui.check_cancelled()
         message, calls, final, ids = validate_reply(response["choices"][0], self.session.messages)
@@ -638,12 +635,8 @@ class Agent:
                 stage = "waiting_jobs"
                 pending, followup = self._prepare_request(managed_wait, wait_before_request, prompt is None)
                 stage = "model_request"
-                self._prepare_started = time.monotonic()
-                followup, prefix = self._prepare_context(followup)
-                if followup:
-                    guard = ReplyGuard()
                 try:
-                    message, calls, final, blockers, usage, decision = self._request_reply(pending, number, prefix)
+                    message, calls, final, blockers, usage, decision = self._request_reply(pending, number, followup, guard)
                 except OutputLimitError:
                     if retried_output or not self._has_more_rounds(number):
                         raise
@@ -658,12 +651,12 @@ class Agent:
                     self._dispatch_calls(calls, usage)
                 if guard.stalled(message, final):
                     if self._has_more_rounds(number) and self._append_pending_inputs():
-                        guard = ReplyGuard()
+                        guard.reset()
                         continue
                     self._flush_turn_elapsed()
                     self.session.data["status"] = "stalled"
                     self.session.save()
-                    self.ui.notice("连续多轮只有中间说明、计划或未通过的答复，已暂停。可用 /continue 继续。")
+                    self.ui.notice("连续多轮只有中间说明或计划，已暂停。可用 /continue 继续。")
                     return False
                 if calls:
                     continue

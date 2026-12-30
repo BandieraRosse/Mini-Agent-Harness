@@ -294,6 +294,7 @@ class Session:
             self.save()
 
     def save(self, *, preserve_time=False):
+        goals.checkpoint(self)
         if not self.enabled or self.viewer:
             return
         if not self.messages:
@@ -357,6 +358,7 @@ class Session:
             self._new_epoch = False
             self.dirty = True  # Persist the boundary once, not in every journal entry.
         self._message_time(message)
+        goals.checkpoint(self)
         self.messages.append(self.redact.value(message))
         first = len(self.messages) == 1 and message["role"] == "user" and not self.data.get("title")
         if first:
