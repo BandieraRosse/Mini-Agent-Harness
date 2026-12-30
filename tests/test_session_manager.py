@@ -30,6 +30,30 @@ class SessionManagementTests(StorageCase):
         with patch("miniagent.config.user_directory", return_value=self.root / "profile"):
             return self.terminal_app(self.root, *args)
 
+    def test_clear_and_new_reload_project_instructions(self):
+        path = self.root / "AGENTS.md"
+        path.write_text("initial-rule", encoding="utf-8")
+        app = self.application()
+        self.assertIn("initial-rule", str(app.agent.fixed))
+        path.write_text("updated-rule", encoding="utf-8")
+        commands.dispatch(app, "/clear")
+        self.assertIn("updated-rule", str(app.agent.fixed))
+        self.assertNotIn("initial-rule", str(app.agent.fixed))
+        path.unlink()
+        commands.dispatch(app, "/new")
+        self.assertNotIn("updated-rule", str(app.agent.fixed))
+
+    def test_clear_keeps_session_on_instruction_error(self):
+        app = self.application()
+        session = app.session
+        app.ui.draft = "unfinished"
+        (self.root / "AGENTS.md").write_bytes(b"\xff")
+        with patch.object(session, "close") as close, self.assertRaises(UnicodeDecodeError):
+            commands.dispatch(app, "/clear")
+        close.assert_not_called()
+        self.assertIs(app.session, session)
+        self.assertEqual(app.ui.draft, "unfinished")
+
     def test_status_omits_footer_but_summary_retains_diagnostics(self):
         app = self.application()
         with patch.object(app.ui, "editor", Mock()):

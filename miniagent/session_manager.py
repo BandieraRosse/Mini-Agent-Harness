@@ -42,6 +42,12 @@ class SessionManager:
         except (RuntimeError, ValueError, OSError):
             pass
 
+    def close_for_switch(self):
+        """Release the current session only after its pending changes are saved."""
+        self.cancel_title()
+        self.session.flush()
+        self.session.close()
+
     def cancel_title(self):
         if self.title_request:
             self.title_request.client.cancel()

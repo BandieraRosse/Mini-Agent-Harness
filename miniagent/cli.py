@@ -536,9 +536,9 @@ class Application:
         self.ui.notice(f"已恢复 {self.session.data['id']}；{note}")
 
     def new_session(self, *, provider=None, clear=False):
-        self.manager.cancel_title()
-        self.session.flush()
-        self.session.close()
+        fixed = fixed_messages(self.workspace)
+        self.manager.close_for_switch()
+        self.fixed = fixed
         self.ui.draft = ""
         if provider:
             self.config, self.key, self.connected = replace(provider, max_tokens=self.args.max_output_tokens), None, False
