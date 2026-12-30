@@ -11,7 +11,6 @@ from miniagent.collaboration import Collaboration
 from miniagent.core import Agent
 from miniagent.mailbox import pending, restored, send
 from miniagent.processes import ProcessManager
-from miniagent.prompts import active_instructions, instruction
 from miniagent.sessions import Session, validate_and_repair
 from miniagent.tools import ToolRegistry
 from tests.storage_case import StorageCase
@@ -104,8 +103,7 @@ s.close()
         self.assertFalse(self.tools.execute("send_message", args)["ok"])
         self.tools.profile = {"tools": []}
         self.assertFalse(self.tools.execute("list_sessions", {})["ok"])
-        fixed = [{"role": "system", "content": instruction("instructions")}]
-        self.assertNotIn("Session collaboration", active_instructions(fixed, self.tools.schemas)[0]["content"])
+        self.assertEqual(self.tools.schemas, [])
         self.tools.profile = None
         self.b.enabled = False
         self.assertFalse(self.tools.execute("list_sessions", {})["ok"])

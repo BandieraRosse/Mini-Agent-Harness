@@ -9,6 +9,8 @@ def instruction(name):
 
 
 _OPTIONAL_SECTIONS = {
+    "MiniAgent features": {"read_skill"},
+    # Historical headings are still filtered when benchmarking old prompts.
     "Session collaboration": {"send_message", "list_sessions"},
     "Planning": {"update_plan"},
     "Skills": {"read_skill"},
@@ -32,7 +34,7 @@ def active_instructions(fixed, schemas):
         tools = _OPTIONAL_SECTIONS.get(section.partition("\n")[0])
         if not tools or names.intersection(tools):
             selected.append(section)
-    content = "\n## ".join(selected) + messages[0]["content"][len(original):]
+    content = "\n## ".join(selected).rstrip() + messages[0]["content"][len(original):]
     messages[0] = {**messages[0], "content": content}
     return messages
 

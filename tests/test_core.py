@@ -112,14 +112,13 @@ class AgentTests(StorageCase):
         from miniagent.tools.registry import SCHEMAS
         agent = self.agent()
         agent.fixed = fixed_messages(self.workspace)
-        project = {"role": "system", "content": "## Web sources\nProject rule"}
+        project = {"role": "system", "content": "## MiniAgent features\nProject rule"}
         agent.fixed.append(project)
         original = copy.deepcopy(agent.fixed)
         short = agent.request_messages()
         self.assertEqual(short[-1], project)
         self.assertIn("## Permissions", short[0]["content"])
-        for title in ("Planning", "Editing", "Web sources", "Skills", "Background tasks"):
-            self.assertNotIn("## " + title, short[0]["content"])
+        self.assertNotIn("## MiniAgent features", short[0]["content"])
         self.tools.schemas = SCHEMAS
         self.assertEqual(agent.request_messages(), original)
         self.assertEqual(agent.fixed, original)
@@ -128,18 +127,20 @@ class AgentTests(StorageCase):
         from miniagent.prompts import active_instructions, instruction
         from miniagent.tools.registry import SCHEMAS
         full = instruction("instructions")
-        self.assertLessEqual(estimate_tokens(full), 2000)
+        self.assertLessEqual(estimate_tokens(full), 500)
+        self.assertLessEqual(len(full.splitlines()), 24)
+        self.assertLessEqual(max(map(len, full.splitlines())), 80)
         fixed = [{"role": "system", "content": full + "\n\nWorkspace: example"}]
-        cases = {"Planning": "update_plan", "Skills": "read_skill", "Editing": "edit_file",
-                 "Background tasks": "run_command", "Web sources": "web_fetch"}
-        for title, name in cases.items():
-            with self.subTest(name=name):
-                schemas = [s for s in SCHEMAS if s["function"]["name"] == name]
-                text = active_instructions(fixed, schemas)[0]["content"]
-                self.assertEqual([key for key in cases if f"## {key}\n" in text], [title])
-                self.assertIn("## Permissions", text)
-                self.assertTrue(text.endswith("Workspace: example"))
-                self.assertNotIn("No newline at end of file", text)
+        core, feature = full.split("\n\n## MiniAgent features\n\n")
+        self.assertIn("## Permissions", core)
+        self.assertIn("SKILL.md", feature)
+        self.assertEqual(len(feature.splitlines()), 1)
+        self.assertNotIn("No newline at end of file", full)
+        skill = [s for s in SCHEMAS if s["function"]["name"] == "read_skill"]
+        others = [s for s in SCHEMAS if s not in skill]
+        self.assertEqual(active_instructions(fixed, skill), fixed)
+        for schemas in ([], others):
+            self.assertEqual(active_instructions(fixed, schemas)[0]["content"], core + "\n\nWorkspace: example")
 
     def test_responses_preview_reconciles_once_after_validation_and_redacts(self):
         from miniagent.ui import Terminal

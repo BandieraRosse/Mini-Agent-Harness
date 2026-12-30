@@ -47,6 +47,7 @@ class CLITests(StorageCase):
         queued = iter(responses)
         requests = []
         self.reconnect_flags = []
+        self.request_tools = []
 
         class Client:
             def __init__(inner, config, key):
@@ -54,6 +55,7 @@ class CLITests(StorageCase):
 
             def complete(inner, messages, tools=None, on_text=None, stream=True, on_tool=None, *, on_summary=None, on_reasoning=None, on_thinking=None, phase_diagnostics=False):
                 requests.append(copy.deepcopy(messages))
+                self.request_tools.append({tool['function']['name'] for tool in tools or []})
                 self.reconnect_flags.append(inner.persistent_reconnect)
                 result = copy.deepcopy(next(queued))
                 if phase_diagnostics:
@@ -181,11 +183,14 @@ class CLITests(StorageCase):
             with self.subTest(options=options), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 main(["--json", *options])
 
-    def test_plan_prompt_requires_explicit_opt_in_each_run(self):
+    def test_plan_opt_in_changes_tools_only_for_this_run(self):
+        prompts = []
         for flags in ([], ["--update-plan"], []):
             code, output, requests, _ = self.invoke([*flags, "-p", "test"], [completion()])
             self.assertEqual(code, 0, output)
-            self.assertEqual("## Planning" in requests[0][0]["content"], bool(flags))
+            self.assertEqual("update_plan" in self.request_tools[0], bool(flags))
+            prompts.append(requests[0][0]["content"])
+        self.assertEqual(len(set(prompts)), 1)
 
     def test_goal_cli_explicit_resume_and_clear(self):
         from tests.test_goals import review
