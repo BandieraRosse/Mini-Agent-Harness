@@ -64,11 +64,16 @@ class ReleaseBuildTests(unittest.TestCase):
             target = source / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"DO_NOT_DISTRIBUTE")
+        (source / 'CHANGELOG.md').write_text(
+            f'## {__version__}\n\n- [终端](docs/terminal.md)支持 `/update`。\n- 其他\n', encoding='utf-8')
         output = self.root / "releases"
         with patch.object(release, "ROOT", source):
             manifest = release.build_release(output, self.wheels)
             self.assertEqual(manifest, release.build_release(output, self.wheels))
         self.assertEqual(json.loads((output / "manifest.json").read_text()), manifest)
+        from scripts import distribute
+        self.assertEqual(manifest['summary'], '终端支持 /update。')
+        self.assertEqual(distribute._manifest(output), manifest)
         self.assertEqual(manifest["version"], __version__)
         self.assertEqual(manifest["python_min"], "3.10")
         data = (output / manifest["filename"]).read_bytes()

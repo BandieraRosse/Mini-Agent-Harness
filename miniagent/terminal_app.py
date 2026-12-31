@@ -618,6 +618,8 @@ def build_app(terminal, styles):
             policy.tick(terminal, app, buffer, finish)
         terminal.refresh_jobs()
         task_menu.refresh()
+        if terminal._pending_update and not drag.held():
+            terminal.show_pending_update()
         if terminal.inbox:
             terminal.inbox.preview()
         counting = terminal._pending_queue.remaining() > 0 or terminal.live_card is not None

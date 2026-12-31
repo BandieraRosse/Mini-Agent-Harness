@@ -185,6 +185,21 @@ def source_version():
     return match.group(1)
 
 
+def release_summary(version):
+    path = ROOT / 'CHANGELOG.md'
+    if not path.is_file():
+        return ''
+    current = False
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if line.startswith('## '):
+            current = line.strip() == f'## {version}'
+        elif current and line.startswith('- '):
+            text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', line[2:])
+            text = text.replace('`', '').replace('**', '').strip()
+            return text if len(text) <= 80 else text[:79] + '…'
+    return ''
+
+
 def build_release(output, wheel_dir=None, *, commit=None):
     """Publish archive then manifest; reuse verified wheels or accept offline inputs."""
     output = Path(output).resolve()
@@ -211,6 +226,8 @@ def build_release(output, wheel_dir=None, *, commit=None):
     data = buffer.getvalue()
     manifest = {"version": version, "python_min": PYTHON_MIN, "filename": f"{prefix}.tar.gz",
                 "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+    if summary := release_summary(version):
+        manifest['summary'] = summary
     output.mkdir(parents=True, exist_ok=True)
     _atomic_write(output / manifest["filename"], data)
     _atomic_write(output / "manifest.json", (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))

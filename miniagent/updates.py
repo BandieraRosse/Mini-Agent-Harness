@@ -486,7 +486,7 @@ def _probe_update(marker, launcher_record, *, ignore_skipped=False):
     skipped = user_directory() / 'skipped-update'
     installed_digest = marker.read_text(encoding='ascii').strip()
     manifest = installer.release_manifest(installer.download(
-        UPDATE_SOURCE + '/manifest.json', 16_384, timeout=2, direct=True, quiet=True))
+        UPDATE_SOURCE + '/manifest.json', 16_384, timeout=10, direct=True, quiet=True))
     version, digest = manifest['version'], manifest['sha256']
     if digest == installed_digest or not _supported_version(version):
         return None
@@ -510,9 +510,9 @@ def start_background_update_check(ui):
             return
         if found is None:
             return
+        from .update_notice import UpdateNotice
         _, manifest, version, _, _, _ = found
-        size_note = f'（{_format_size(manifest["size"])}）' if manifest.get('size') else ''
-        ui.notice(f'发现 MiniAgent 更新 {__version__} → {version}{size_note}；输入 /update 查看并安装。')
+        ui.queue_update(UpdateNotice(version, manifest.get('summary')))
 
     thread = threading.Thread(target=worker, name='miniagent-update-check', daemon=True)
     thread.start()
@@ -520,6 +520,8 @@ def start_background_update_check(ui):
 
 
 def check_for_update(ui, *, announce_current=False):
+    if announce_current:
+        ui.dismiss_pending_update()
     markers = _release_markers()
     if markers is None:
         if announce_current:

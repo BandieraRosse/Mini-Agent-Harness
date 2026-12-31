@@ -47,7 +47,11 @@ def _manifest(directory: Path) -> dict:
         raise ValueError("invalid release size")
     if _regular_file(directory, filename).stat().st_size != size:
         raise ValueError("release size does not match manifest")
-    return {key: value[key] for key in ("version", "python_min", "filename", "sha256", "size")}
+    manifest = {key: value[key] for key in ("version", "python_min", "filename", "sha256", "size")}
+    summary = value.get('summary')
+    if isinstance(summary, str) and 0 < len(summary) <= 80:
+        manifest['summary'] = summary
+    return manifest
 
 
 def create_server(

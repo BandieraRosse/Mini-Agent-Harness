@@ -64,6 +64,8 @@ class Terminal(LiveTranscript):
     release = attachment = running_command = policy = sync_viewer = inbox = live_card = None
     draft = ""
     _task_result = None
+    _pending_update = None
+    _update_checked_manually = False
 
     def __init__(self, redact, *, approval='trust', plain=False, attachment=None):
         self.redact, self.approval = redact, approval
@@ -240,6 +242,33 @@ class Terminal(LiveTranscript):
             self._write([(f'class:{style}', record.text)])
         elif on_exit:
             self._exit_status = (f'class:{style}', record.text)
+
+    def queue_update(self, record):
+        with self._lock:
+            if not self._update_checked_manually:
+                self._pending_update = record
+
+    def dismiss_pending_update(self):
+        with self._lock:
+            self._update_checked_manually = True
+            self._pending_update = None
+
+    def show_pending_update(self):
+        with self._lock:
+            if not self._pending_update or self._pending_inputs or self._busy or self.streaming:
+                return
+            if self._approval or self.live_card or self._scroll_line is not None:
+                return
+            if self.editor is not None:
+                if (self._request or {}).get('kind') != 'read':
+                    return
+                if self._input_buffer.text or self._input_buffer.complete_state:
+                    return
+            record, self._pending_update = self._pending_update, None
+            self._append(record)
+        if self.editor is None:
+            from shutil import get_terminal_size
+            self._write(record.render(enhanced=False, width=get_terminal_size().columns))
 
     def notice(self, text, *, on_exit=False):
         self.print(f'· {text}', '2', on_exit=on_exit)
@@ -603,4 +632,5 @@ class Terminal(LiveTranscript):
             from .terminal_app import request_input
             return request_input(self, STYLES if self.color else {}, 'read')
         from .input import read_plain
+        self.show_pending_update()
         return read_plain(self.tty)

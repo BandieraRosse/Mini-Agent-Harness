@@ -50,8 +50,8 @@ class _FakeUI(Transcript):
     def _changed(self):
         self._fragments_cache = None
 
-    def notice(self, text):
-        self.notices.append(text)
+    def queue_update(self, record):
+        self.notices.append(record.text)
 
 
 class _KeepAliveServer(socketserver.ThreadingMixIn, http.server.HTTPServer):

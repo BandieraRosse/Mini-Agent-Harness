@@ -15,6 +15,54 @@ from miniagent.ui import Terminal
 
 
 class StartupUpdateTests(unittest.TestCase):
+    def test_update_notice_waits_for_idle_prompt_and_never_takes_focus(self):
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.input import DummyInput
+        from prompt_toolkit.output import DummyOutput
+        from miniagent.terminal_app import build_app
+        from miniagent.update_notice import UpdateNotice
+
+        ui = Terminal(Redactor(), plain=True)
+        ui.editor = PromptSession(input=DummyInput(), output=DummyOutput())
+        app = build_app(ui, {})
+        focus = app.layout.current_control
+        record = UpdateNotice('9.0.0', '修复\x1b[31m显示\n问题')
+        ui.queue_update(record)
+        ui._request = {'kind': 'read', 'label': ''}
+        ui._busy = True
+        app.refresh_status()
+        ui._busy = False
+        ui._input_buffer.text = 'draft'
+        app.refresh_status()
+        self.assertEqual(ui._input_buffer.text, 'draft')
+        ui._input_buffer.reset()
+        ui._request['kind'] = 'ask'
+        app.refresh_status()
+        self.assertNotIn(record, ui.events)
+        ui._request['kind'] = 'read'
+        app.refresh_status()
+        app.refresh_status()
+        self.assertIs(app.layout.current_control, focus)
+        self.assertEqual(ui.events.count(record), 1)
+        for width in (24, 50, 100):
+            text = ''.join(t for _, t in ui.fragments(width=width)).strip()
+            self.assertIn('修复显示 问题', text)
+            self.assertIn('/update', text)
+            self.assertNotIn('\x1b', text)
+            self.assertTrue(text.startswith('╭'))
+            self.assertEqual(len({get_cwidth(line) for line in text.splitlines()}), 1)
+            self.assertLessEqual(get_cwidth(text.splitlines()[0]), width)
+
+    def test_manual_check_supersedes_pending_and_late_background_results(self):
+        from miniagent.update_notice import UpdateNotice
+        ui = Terminal(Redactor(), plain=True)
+        notice = UpdateNotice('9.0.0', None)
+        ui.queue_update(notice)
+        with patch.object(updates, '_release_markers', return_value=None), patch.object(ui, 'notice'):
+            updates.check_for_update(ui, announce_current=True)
+        ui.queue_update(notice)
+        self.assertIsNone(ui._pending_update)
+
     def test_only_newer_versions_can_be_skipped_or_installed(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
@@ -33,7 +81,7 @@ class StartupUpdateTests(unittest.TestCase):
                 ui.choose.return_value = 'later'
                 self.assertFalse(updates.check_for_update(ui))
                 installer.download.assert_called_once_with(updates.UPDATE_SOURCE + '/manifest.json', 16_384,
-                                                           timeout=2, direct=True, quiet=True)
+                                                           timeout=10, direct=True, quiet=True)
                 installer.install.assert_not_called()
                 ui.choose.assert_not_called()
                 manifest['version'] = '999.0.0'
