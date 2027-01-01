@@ -24,7 +24,10 @@ class ActionEvent(threading.Event):
     def defer(self, ui, name, operation):
         with ui._lock:
             self._pending[name] = operation
-            ui.notice(f'{name} 已预约，将在下次请求准备时或任务正常结束时执行。')
+            if name == '/model':
+                ui.notice('/model 已预约，从下一次模型调用生效，不打断当前请求。')
+            else:
+                ui.notice(f'{name} 已预约，将在下次请求准备时或任务正常结束时执行。')
 
     def start(self, ui, name, operation):
         # Send/cancel must not wait behind the very command they mean to affect.
@@ -51,9 +54,12 @@ class ActionEvent(threading.Event):
         self.client = client
         sync_cache_key(client, session)
 
-    def drain(self, ui):
+    def drain(self, ui, *, model_only=False):
         with ui._lock:
-            pending, self._pending = self._pending, {}
+            if model_only:
+                pending = {'/model': self._pending.pop('/model')} if '/model' in self._pending else {}
+            else:
+                pending, self._pending = self._pending, {}
         # Always prepare settings before an explicitly requested compression.
         compact = pending.pop('/compact', None)
         if compact:
@@ -95,6 +101,14 @@ class ActionEvent(threading.Event):
             self._pending.clear()
 
 
-def before_request(ui):
+def model_pending(ui):
     event = getattr(ui, '_cancel_event', None)
-    return isinstance(event, ActionEvent) and event.drain(ui)
+    if not isinstance(event, ActionEvent):
+        return False
+    with ui._lock:
+        return '/model' in event._pending
+
+
+def before_request(ui, *, model_only=False):
+    event = getattr(ui, '_cancel_event', None)
+    return isinstance(event, ActionEvent) and event.drain(ui, model_only=model_only)

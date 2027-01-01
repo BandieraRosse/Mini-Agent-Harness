@@ -3,6 +3,7 @@
 from . import goals, images, performance, retry
 from .activity import phase
 from .budget import request_size
+from .live_action import before_request, model_pending
 from .messages import MessageDisplay, classify, unapplied_marker
 from .prompts import instruction
 from .sessions import now
@@ -83,6 +84,25 @@ def _review_request(agent, messages, tail):
     return [*request, *tail]
 
 
+def _request_changed(agent):
+    return agent._has_followup() or model_pending(agent.ui)
+
+
+def _send_review(agent, messages, tail):
+    # The draft isn't committed yet: never drain /compact or other session edits here.
+    while not agent._has_followup():
+        before_request(agent.ui, model_only=True)
+        request = _review_request(agent, messages, tail)
+        with retry.watch_input(lambda: _request_changed(agent)):
+            try:
+                return performance.complete(agent.session, agent.client, 'review', request, [])
+            except retry.Superseded:
+                agent.ui.check_cancelled()
+            except OutputLimitError as error:
+                raise goals.GoalPause("目标复核输出超限，已暂停。") from error
+    return None
+
+
 def review_goal(agent, goal, messages, draft):
     """One private, tool-free decision. Never dispatch or replay the review output."""
     goal["evidence"] = ""
@@ -92,14 +112,10 @@ def review_goal(agent, goal, messages, draft):
     elapsed = goals.elapsed_ms(session, goal) // 1000
     prompt = f'{goals.REVIEW}\nActive goal time at this draft: {elapsed}s (includes retry waits, excludes pauses).'
     tail = [session.redact.value(draft), {"role": "user", "content": prompt}]
-    request = _review_request(agent, messages, tail)
-    with phase(agent.ui, '正在复核目标'), retry.watch_input(agent._has_followup):
-        try:
-            response = performance.complete(session, agent.client, 'review', request, [])
-        except retry.Superseded:
-            return None
-        except OutputLimitError as error:
-            raise goals.GoalPause("目标复核输出超限，已暂停。") from error
+    with phase(agent.ui, '正在复核目标'):
+        response = _send_review(agent, messages, tail)
+    if response is None:
+        return None
     session.record_usage(response.get("usage"))
     agent.ui.check_cancelled()
     if agent._has_followup():
@@ -146,6 +162,8 @@ def request_work(agent, followup, guard, deferred):
     """Retry only the uncommitted request; queued changes invalidate its frozen body."""
     while True:
         followup, messages = agent._prepare_context(followup)
+        if model_pending(agent.ui):
+            continue  # Rebuild a projection sized while the model was changing.
         if followup:
             guard.reset()
         display = ReplyDisplay(agent.ui, agent.client.config, deferred)
@@ -153,7 +171,7 @@ def request_work(agent, followup, guard, deferred):
         if agent.phase_diagnostics:
             callbacks['phase_diagnostics'] = True
         schemas = agent.tools.schemas
-        with retry.watch_input(agent._has_followup, display.discard_attempt):
+        with retry.watch_input(lambda: _request_changed(agent), display.discard_attempt):
             try:
                 result = agent._send_work(messages, schemas, callbacks)
                 return display, messages, schemas, result

@@ -1,17 +1,20 @@
 """Running commands use local overlays or the single session writer, never the prompt."""
+import json
 import os
 from pathlib import Path
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from miniagent import commands, images, live_action
+from miniagent import commands, goals, images, live_action
+from miniagent.api import ChatClient
 from miniagent.input import SlashCompleter
 from miniagent.sessions import Session
 from tests.storage_case import StorageCase
 from tests.terminal_case import LiveTerminalCase
 from tests.test_core import call, completion
 from tests.test_images import png
+from tests.test_retry import answer, busy
 from tests.test_processes import shell_python_command
 
 
@@ -73,6 +76,34 @@ class LiveCommandTests(StorageCase):
         later[-1].complete.assert_called_once()
         roles = [m['role'] for m in app.session.messages]
         self.assertEqual(roles, ['user', 'assistant', 'tool', 'assistant'])
+
+    def test_menu_effort_reaches_next_review_and_retry_without_new_prompt(self):
+        app = self.app
+        app.key = 'offline-test'
+        app.interactive = True
+        app.change_model('deepseek-v4-pro none')
+        self.action.bind_client(app.agent.client, app.session)
+        sent = []
+        def send(request):
+            payload = json.loads(request.data)
+            sent.append((payload['reasoning']['effort'], bool(payload.get('tools'))))
+            if len(sent) in (1, 3):
+                return busy()
+            if len(sent) == 2:
+                menu = self.run_local('/model')['select'](app.config.model)
+                menu['select'](next(value for value, label in menu['options'] if label == 'high'))
+                self.run_local('/rename later')
+                return answer('done')
+            return answer('{"status":"complete","reason":"verified"}')
+        def wait(delay):
+            level = 'low' if len(sent) == 1 else 'max'
+            self.run_local('/model deepseek-v4-pro ' + level)
+        with patch.object(ChatClient, '_completion_response', side_effect=send), \
+                patch.object(ChatClient, '_sleep_retry', side_effect=wait):
+            self.assertTrue(goals.pursue(app.agent, 'test'))
+        self.assertEqual(sent, [('none', True), ('low', True), ('high', False), ('max', False)])
+        self.assertNotEqual(app.session.data.get('title'), 'later')
+        self.assertEqual([m['role'] for m in app.session.messages], ['user', 'assistant'])
 
     def test_settings_permissions_and_failed_changes_do_not_interrupt_task(self):
         self.run_local('/permissions')['select']('read-only')
