@@ -1,10 +1,12 @@
 """Session-local request timings. Never capture payloads, URLs, headers or exception text."""
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from math import ceil, isfinite
 from time import monotonic, time
 
 from .budget import usage_counts
+from . import retry as retry_policy
 
 # One logical completion may span multiple HTTP attempts and protocol fallbacks.
 _current = ContextVar('request_clock', default=None)
@@ -14,6 +16,54 @@ FIELDS = frozenset('started_ms request_ms first_event_ms first_output_ms generat
                    'overload_retries rate_limit_retries server_retries partial_retries '
                    'connect_ms body_bytes sent_bytes received_bytes media_match calibrated '
                    'prompt completion cached reasoning'.split())
+
+
+_CATEGORIES = frozenset('network timeout tls stream_eof http provider overload rate_limit server '
+                        'protocol output_limit serialization cancelled superseded client'.split())
+_LABELS = {
+    'failure_stage': frozenset('prepare transport http stream response validate retry_wait'.split()),
+    'failure_category': _CATEGORIES,
+    'retry_reason': _CATEGORIES | {'stale_connection'},
+    'stop_reason': frozenset('not_retryable retry_limit disabled partial_output retry_after_limit '
+                             'single_attempt user_cancelled superseded client_error'.split()),
+}
+
+
+def _valid_field(key, value):
+    if key in _LABELS:
+        return type(value) is str and value in _LABELS[key]
+    if key in ('received_output', 'retry_eligible'):
+        return type(value) is bool
+    if key == 'http_status':
+        return value is None or (type(value) is int and 100 <= value <= 599)
+    return key in FIELDS and (value is None or (type(value) is int and value >= 0))
+
+
+def stage(name, status=None):
+    if (clock := _current.get()) is not None:
+        row = clock[1]
+        row['failure_stage'] = name if _valid_field('failure_stage', name) else 'prepare'
+        row['http_status'] = status if _valid_field('http_status', status) else None
+
+
+def retrying(reason, status=None):
+    if (clock := _current.get()) is not None:
+        stage('retry_wait', status)
+        clock[1]['retry_reason'] = reason if _valid_field('retry_reason', reason) else 'client'
+
+
+def _failure(row, error):
+    category = retry_policy.category(error)
+    reason = getattr(error, 'stop_reason', None)
+    if category in ('cancelled', 'superseded'):
+        reason = 'user_cancelled' if category == 'cancelled' else 'superseded'
+    if not _valid_field('stop_reason', reason):
+        reason = 'client_error' if category == 'client' else 'not_retryable'
+    status = getattr(error, 'status', None) or row.get('http_status')
+    row.update(failure_stage=row.get('failure_stage', 'prepare'), failure_category=category,
+               received_output='first_output_ms' in row or getattr(error, 'generated', False) is True,
+               http_status=status if _valid_field('http_status', status) else None,
+               retry_eligible=getattr(error, 'retryable', False) is True, stop_reason=reason)
 
 
 def ms(start):
@@ -38,7 +88,7 @@ def add(key, value=1):
 
 def retry(service, partial):
     add('retry_count')
-    if service:
+    if service in retry_policy.LABELS:
         add(service + '_retries')
     if partial:
         add('partial_retries')
@@ -65,7 +115,12 @@ def complete(session, client, kind, *args, metrics=None, report=None, **kwargs):
     try:
         response = client.complete(*args, **kwargs)
         row.update(usage_counts(response.get('usage')), failed=0)
+        row.pop('failure_stage', None)
+        row.pop('http_status', None)
         return response
+    except BaseException as error:
+        _failure(row, error)
+        raise
     finally:
         _current.reset(token)
         row['request_ms'] = ms(start)
@@ -96,8 +151,7 @@ def validate_rows(rows):
     for row in rows:
         if (not isinstance(row, dict) or not isinstance(row.get('kind'), str) or row['kind'] not in KINDS
                 or type(row.get('request_ms')) is not int
-                or any(k not in FIELDS or (v is not None and (type(v) is not int or v < 0))
-                       for k, v in row.items() if k != 'kind')):
+                or any(not _valid_field(k, v) for k, v in row.items() if k != 'kind')):
             raise ValueError('Invalid request metric')
 
 
@@ -181,6 +235,20 @@ def _retry_details(rows):
         yield '重试明细（可重叠） · ' + ' · '.join(details)
 
 
+def _failure_details(rows):
+    failed = [r for r in rows if r.get('failed')]
+    if not failed:
+        return
+    counts = Counter(r.get('failure_category', '未知') for r in failed)
+    yield '失败分类 · ' + ' · '.join(f'{key} {value} 次' for key, value in counts.most_common())
+    last = max(failed, key=lambda r: r.get('started_ms') or 0)
+    if 'stop_reason' in last:
+        output = '已输出' if last.get('received_output') else '未输出'
+        yield (f"最近失败 · {last.get('failure_stage', '未知')} / {last.get('failure_category', '未知')}"
+               f" · HTTP {last.get('http_status') or '未知'} · {output} · {last['stop_reason']}"
+               f" · 重试 {last.get('retry_count', 0)} 次" + (f"（{last['retry_reason']}）" if last.get('retry_reason') else ''))
+
+
 def report(data):
     usage = data.get('usage', {})
     saved = [r for group in data.get('request_metrics', {}).values() for r in group]
@@ -202,6 +270,7 @@ def report(data):
            f" · 请求重试 {_sum(rows, 'retry_count')} 次，等待 {_seconds(_sum(rows, 'retry_wait_ms'))}"
            f" · 接口回退 {_sum(rows, 'fallback_count')} 次")
     yield from _retry_details(rows)
+    yield from _failure_details(rows)
     yield '首事件 ' + _latency(rows, 'first_event_ms') + ' · 首输出 ' + _latency(rows, 'first_output_ms')
     yield (f"准备 {_seconds(_sum(rows, 'prepare_ms'))} · 序列化 {_seconds(_sum(rows, 'serialize_ms'))}"
            f" · 建连 {_seconds(_sum(rows, 'connect_ms'))} · 首输出至结束 {_seconds(_sum(rows, 'generation_ms'))}")

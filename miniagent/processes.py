@@ -19,6 +19,7 @@ import time
 from typing import Callable
 import uuid
 
+from .command_job import _Job
 from .command_output import InvalidOffset, find_retained, output_page, retention_info
 from .tool_errors import tool_failure
 from .sudo import SudoGrant
@@ -66,37 +67,6 @@ def _shell_arguments(shell: str, command: str) -> list[str]:
         return [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
                 prefix + command + "\nexit $LASTEXITCODE"]
     return [shell, "/d", "/s", "/c", command]
-
-
-class _Job:
-    def __init__(self, job_id: str, process: subprocess.Popen, cwd: Path,
-                 timeout: float, windows_job: _WindowsJob | None) -> None:
-        self.job_id = job_id
-        self.process = process
-        self.cwd = cwd
-        self.timeout = timeout
-        self.windows_job = windows_job
-        self.elevated = False
-        self.started = time.monotonic()
-        self.last_output = self.started
-        self.ended: float | None = None
-        self.output = bytearray()
-        self.tail = bytearray()
-        self.total_bytes = 0
-        self.command = ""
-        self.purpose = "task"
-        self.observed_complete = False
-        self.poll_offset = 0
-        self.dropped_bytes = 0
-        self.reason: str | None = None
-        self.cancelled_by_user = False
-        self.capture_error: str | None = None
-        self.lock = threading.RLock()
-        self.changed = threading.Condition(self.lock)
-        self.kill_lock = threading.Lock()
-        self.done = threading.Event()
-        self.reader: threading.Thread | None = None
-        self.monitor: threading.Thread | None = None
 
 
 class ProcessManager:
@@ -163,7 +133,7 @@ class ProcessManager:
                     return  # Record the job ID and output before pausing the turn.
                 scope = getattr(event, 'job_ids', None)
                 if scope is None or job.job_id in scope:
-                    self._cancel(job)
+                    job.cancel()
                 raise KeyboardInterrupt()
             pending = followup is not None and followup()
             with job.changed:
@@ -283,10 +253,9 @@ class ProcessManager:
             del self._jobs[oldest]
         return None
 
-    def _cleanup_start(self, job, process, windows_job):
-        if job is not None:
-            self._cancel(job)
-        elif process is not None:
+    @staticmethod
+    def _cleanup_start(process, windows_job):
+        if process is not None:
             if windows_job is not None:
                 windows_job.stop()
             else:
@@ -302,14 +271,16 @@ class ProcessManager:
         elif windows_job is not None:
             windows_job.stop()
 
-    def _approved_directory(self, command, cwd, sudo):
+    def _approved_directory(self, commands, cwd, sudo):
         directory, cwd_error = self._resolve_cwd(cwd)
         if cwd_error is not None:
             return None, cwd_error
-        if self._destructive_git(command):
-            return None, self._error("Refused a destructive Git operation. Run it yourself if intended; MiniAgent preserves existing work.", "COMMAND_DENIED")
-        if error := self._authorize(command, directory, sudo):
-            return None, error
+        for command in commands:
+            self._check_cancelled(getattr(self, 'cancel_event', None))
+            if self._destructive_git(command):
+                return None, self._error("Refused a destructive Git operation. Run it yourself if intended; MiniAgent preserves existing work.", "COMMAND_DENIED")
+            if error := self._authorize(command, directory, sudo):
+                return None, error
         return directory, None
 
     def _initial_observation(self, job, background, yield_time_ms, max_output_bytes, output_mode):
@@ -330,8 +301,13 @@ class ProcessManager:
         output_mode = options.pop("output_mode", None)
         purpose = options.pop("purpose", "task")
         sudo = options.pop("sudo", False)
+        then = options.pop('then', ())
+        continuing = options.pop('continue_on_error', False)
+        parts = options.pop('_output_parts', 1)
         if options or type(sudo) is not bool:
             return self._error("Unknown command options or invalid sudo flag.")
+        if not self._valid_steps(then, continuing, purpose, sudo, background, yield_time_ms, parts):
+            return self._error('Invalid background command steps.')
         cancel_event = getattr(self, "cancel_event", None)
         self._check_cancelled(cancel_event)
         if self._closed:
@@ -343,37 +319,74 @@ class ProcessManager:
         timeout = command_timeout(purpose, timeout)
         if error := self._command_error(command, timeout, background, cwd):
             return error
-        directory, error = self._approved_directory(command, cwd, sudo)
+        commands = (command, *then)
+        directory, error = self._approved_directory(commands, cwd, sudo)
         if error is not None:
             return error
         self._check_cancelled(cancel_event)
         if error := self._ensure_job_slot():
             return error
-        process = None
-        windows_job = None
+        limit = max_output_bytes // parts if max_output_bytes is not None else None
         job = None
         try:
-            if os.name == "nt":
-                windows_job = _WindowsJob()
-            process = self._start(command, directory, timeout, sudo)
-            if windows_job is not None:
-                windows_job.attach_and_resume(process)
-            job_id = uuid.uuid4().hex[:12]
-            job = _Job(job_id, process, directory, float(timeout), windows_job)
-            job.elevated = sudo
-            job.purpose = purpose
-            job.command = ("[root] " if sudo else "") + " ".join(self._safe(command).split())[:120]
-            self._jobs[job_id] = job
-            job.reader = threading.Thread(target=self._capture, args=(job,), daemon=True)
-            job.monitor = threading.Thread(target=self._watch, args=(job,), daemon=True)
-            job.reader.start()
+            job = self._launch(commands, directory, timeout, sudo, purpose, continuing)
+            self._start_reader(job)
             job.monitor.start()
-            return self._initial_observation(job, background, yield_time_ms, max_output_bytes, output_mode)
+            return self._initial_observation(job, background, yield_time_ms, limit, output_mode)
         except BaseException as exc:
-            self._cleanup_start(job, process, windows_job)
+            if job is not None:
+                job.cancel()
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
             return self._error(f"Could not execute command: {exc}", "EXECUTION_FAILED")
+
+    @staticmethod
+    def _valid_steps(then, continuing, purpose, sudo, background, window, parts):
+        if type(parts) is not int or not 1 <= parts <= 8:
+            return False
+        if not isinstance(then, tuple) or type(continuing) is not bool:
+            return False
+        if not then:
+            return not continuing
+        return (purpose == 'task' and background and not sudo and window is None and len(then) <= 7
+                and all(isinstance(item, str) and item.strip() for item in then))
+
+    def _spawn(self, command, directory, timeout, sudo):
+        process = None
+        windows_job = _WindowsJob() if os.name == 'nt' else None
+        try:
+            process = self._start(command, directory, timeout, sudo)
+            if windows_job is not None:
+                windows_job.attach_and_resume(process)
+            return process, windows_job
+        except BaseException:
+            self._cleanup_start(process, windows_job)
+            raise
+
+    def _launch(self, commands, directory, timeout, sudo, purpose, continuing):
+        command, then = commands[0], commands[1:]
+        label = ('[root] ' if sudo else '') + ' '.join(self._safe(command).split())[:120]
+        job_id = uuid.uuid4().hex[:12]
+        process, windows_job = self._spawn(command, directory, timeout, sudo)
+        try:
+            job = _Job(job_id, process, directory, float(timeout), windows_job)
+            job.elevated, job.purpose, job.command = sudo, purpose, label
+            job.monitor = threading.Thread(target=self._watch, args=(job, then, continuing), daemon=True)
+            if then:
+                job.step_count = 1 + len(then)
+            self._jobs[job_id] = job
+            return job
+        except BaseException:
+            self._cleanup_start(process, windows_job)
+            raise
+
+    def _start_reader(self, job):
+        if job.step_count:
+            job.begin_step()
+            prefix = '\n' if len(job.steps) > 1 else ''
+            self._append(job, f'{prefix}[step {len(job.steps)}]\n')
+        job.reader = threading.Thread(target=self._capture, args=(job,), daemon=True)
+        job.reader.start()
 
     def _append(self, job: _Job, text: str) -> None:
         data = self._safe(text).encode("utf-8")
@@ -430,35 +443,53 @@ class ProcessManager:
             if job.process.stdout:
                 job.process.stdout.close()
 
-    @staticmethod
-    def _stop_tree(job: _Job) -> None:
-        with job.kill_lock:
-            if job.windows_job is not None:
-                job.windows_job.stop()
-            elif job.elevated:
-                # Let sudo relay TERM to the root-side timeout/command group.
-                job.process.terminate()
-            else:
-                try:
-                    os.killpg(job.process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-
-    def _watch(self, job: _Job) -> None:
+    def _advance(self, job, command, continuing):
+        # Caller holds job.lock: cancellation cannot race a switch of process trees.
+        if job.reason or job.capture_error or (job.first_failure and not continuing):
+            return False
+        if self._closed:
+            job.reason = 'cancelled'
+            return False
+        directory, error = self._resolve_cwd(str(job.cwd))
+        left = job.started + job.timeout - time.monotonic()
+        if left <= 0:
+            job.reason = 'timed_out'
+            return False
+        if error or directory != job.cwd:
+            job.start_error = 'Working directory changed before the next step.'
+            job.reason = 'stopped'
+            return False
         try:
+            job.process, job.windows_job = self._spawn(command, directory, left, False)
             try:
-                job.process.wait(timeout=max(0.001, job.timeout - (time.monotonic() - job.started)))
-            except subprocess.TimeoutExpired:
+                self._start_reader(job)
+            except BaseException:
+                self._cleanup_start(job.process, job.windows_job)
+                raise
+        except Exception as exc:
+            job.start_error = self._safe(f'Could not start the next step: {exc}')
+            job.reason = 'stopped'
+            if not job.steps[-1]['complete']:
+                job.end_step(time.monotonic())
+            return False
+        return True
+
+    def _watch(self, job: _Job, then=(), continuing=False) -> None:
+        started = job.started
+        try:
+            job.wait_step()
+            for command in then:
                 with job.lock:
-                    if job.reason is None:
-                        job.reason = "timed_out"
-            finally:
-                # A shell can exit while its descendants still hold stdout.
-                # The job owns those descendants and cleans them up as well.
-                self._stop_tree(job)
-                job.process.wait()
-                if job.reader is not None:
-                    job.reader.join(timeout=3)
+                    job.end_step(started)
+                    started = time.monotonic()
+                    if not self._advance(job, command, continuing):
+                        return
+                job.wait_step()
+            if then:
+                with job.lock:
+                    job.end_step(started)
+        except Exception as exc:
+            job.monitor_failed(self._safe(f'Job monitor failed: {exc}'), started)
         finally:
             with job.lock:
                 job.ended = time.monotonic()
@@ -470,8 +501,8 @@ class ProcessManager:
         with job.lock:
             complete = job.done.is_set()
             status = (job.reason or "completed") if complete else "running"
-            code = job.process.returncode if complete else None
-            ok = job.capture_error is None and status not in {"timed_out", "cancelled"} and code in (None, 0)
+            code = job.exit_code()
+            ok = job.ok()
             if max_output_bytes is None:
                 max_output_bytes = RUNNING_OUTPUT_BYTES
                 if complete:
@@ -491,12 +522,16 @@ class ProcessManager:
                       "remaining": round(max(0, job.timeout - elapsed), 3) if not complete else 0,
                       **page, **retention_info(job)}
             result["output"] = self._safe(page["output"])
+            if job.step_count:
+                result.update(steps=[dict(s) for s in job.steps], remaining_steps=job.step_count - len(job.steps))
             self._diagnose(job, result, page["output"])
             return result
 
     def _diagnose(self, job, result, text):
         status, code, complete = result["status"], result["exit_code"], result["complete"]
-        if job.capture_error:
+        if job.start_error:
+            result.update(self._error(job.start_error, 'EXECUTION_FAILED'))
+        elif job.capture_error:
             result.update(self._error(job.capture_error, "OUTPUT_CAPTURE_FAILED"))
         elif status in {"timed_out", "cancelled"}:
             error_code = "COMMAND_TIMEOUT" if status == "timed_out" else "COMMAND_CANCELLED"
@@ -504,7 +539,8 @@ class ProcessManager:
                        "the process tree was terminated." if status == "timed_out"
                        else "Command cancelled by the user." if job.cancelled_by_user else "Command cancelled.")
             result.update(self._error(message, error_code))
-        elif complete and code != 0:
+        elif job.first_failure or (complete and code != 0):
+            code = job.first_failure or code
             result.update(self._error(f"Command exited with code {code}.", "COMMAND_FAILED"))
             if hint := failure_hint(self.shell, code, text + result.get('output_tail', '')):
                 result['shell_hint'] = hint
@@ -624,49 +660,27 @@ class ProcessManager:
             complete = job.done.is_set()
             elapsed = (job.ended if job.ended is not None else time.monotonic()) - job.started
             status = (job.reason or 'completed') if complete else 'running'
-            code = job.process.returncode if complete else None
+            code = job.exit_code()
             snapshot = {'job_id': job_id, 'status': status, 'complete': complete,
                     'exit_code': code, 'elapsed': round(elapsed, 1), 'timeout': job.timeout,
                     'remaining': round(max(0, job.timeout - elapsed), 1) if not complete else 0,
-                    'ok': job.capture_error is None and status not in {'timed_out', 'cancelled'} and code in (None, 0)}
+                    'ok': job.ok()}
             if preview and not complete:
                 snapshot['quiet_seconds'] = int(job.started + elapsed - job.last_output)
                 snapshot['preview'] = (job.tail or job.output)[-4096:].decode('utf-8', errors='ignore')
             return snapshot
-
-    def _cancel(self, job: _Job, *, by_user=False) -> None:
-        if job.done.is_set():
-            return
-        with job.lock:
-            if job.reason is None:
-                job.reason = "cancelled"
-                job.cancelled_by_user = by_user
-        self._stop_tree(job)
-        job.process.wait()
-        # No monitor exists if thread creation failed during startup.
-        if job.monitor is None or job.monitor.ident is None:
-            if job.reader is not None and job.reader.ident is not None:
-                job.reader.join(timeout=3)
-            elif job.process.stdout:
-                job.process.stdout.close()
-            with job.lock:
-                job.ended = time.monotonic()
-                job.done.set()
-                job.changed.notify_all()
-        else:
-            job.done.wait(timeout=5)
 
     def cancel(self, job_id: str, *, observe: bool = True, by_user=False) -> dict:
         job = self._jobs.get(job_id) if isinstance(job_id, str) else None
         if job is None:
             return self._error("Unknown job ID in this run. No process was cancelled; its previous outcome is uncertain.",
                                "UNKNOWN_JOB", uncertain=True, job_id=job_id if isinstance(job_id, str) else None)
-        self._cancel(job, by_user=by_user)
+        job.cancel(by_user=by_user)
         return self._observe(job, 0) if observe else self._result(job, 0)
 
     def cancel_all(self) -> None:
         for job in list(self._jobs.values()):
-            self._cancel(job)
+            job.cancel()
 
     def close(self) -> None:
         self._closed = True

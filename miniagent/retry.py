@@ -45,6 +45,30 @@ def provider_reason(error, status=None):
     return None
 
 
+def category(error):
+    """Stable local tags only. Never inspect exception messages or remote error codes here."""
+    from .transport import APIError, OutputLimitError, _StreamEnded
+
+    if isinstance(error, KeyboardInterrupt):
+        return 'cancelled'
+    if isinstance(error, Superseded):
+        return 'superseded'
+    if isinstance(error, OutputLimitError):
+        return 'output_limit'
+    if isinstance(error, _StreamEnded):
+        return 'stream_eof'
+    if not isinstance(error, APIError):
+        return 'client'
+    label = getattr(error, 'service_error', None)
+    if isinstance(label, str) and label in LABELS:
+        return label
+    if error.failure_kind in ('network', 'timeout', 'tls', 'serialization'):
+        return error.failure_kind
+    if getattr(error, 'http_rejection', False):
+        return 'http'
+    return 'provider' if error.provider_error else 'protocol'
+
+
 class Superseded(Exception):
     """New input arrived while waiting. Rebuild the uncommitted request, not the turn."""
 

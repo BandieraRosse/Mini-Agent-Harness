@@ -34,6 +34,9 @@ def shell_context(shell):
         lines.append('Use search_text: internal rg detection does not put rg on PATH.')
     if info['shell'] == 'powershell':
         lines.append('Windows PowerShell: no &&, || or Bash brace expansion. Use then for separate checks.')
+    if info['shell'] in ('powershell', 'pwsh'):
+        lines.append('Avoid native commands piped to Select-Object -First (early close can fail); '
+                     'use native limits or max_output_bytes.')
     return '\n'.join(lines)
 
 

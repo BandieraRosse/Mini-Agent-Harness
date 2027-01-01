@@ -63,6 +63,8 @@ class GoalTests(StorageCase):
         self.assertEqual(requests[1]["messages"][:-2], requests[0]["messages"])
         self.assertEqual(requests[1]["messages"][-2]["content"], "premature")
         self.assertIn(goals.REVIEW, requests[1]["messages"][-1]["content"])
+        for criterion in ('last relevant edit', 'actual user path', 'cross-module', 'failure cases'):
+            self.assertIn(criterion, goals.REVIEW)
         self.assertNotIn(goals.REVIEW, str(requests[2]))
         self.assertTrue(self.session.messages[1]["completion_deferred"])
         self.assertIn("缺少测试", requests[2]["messages"][-1]["content"])

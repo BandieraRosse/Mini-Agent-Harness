@@ -81,7 +81,7 @@
 
 `ok: true` 表示工具成功读取并保存了快照。每次组装模型请求时另加 `media_status`：`attached` 表示本次携带媒体，不代表模型已理解；`previously_attached`（`reason: previously_sent`）表示此前已附带、本次仅保留文字，不是读取失败；`omitted` 表示本次省略，查看 `reason` 和 `next_action`。同批重复观察可按 `attached_to` 找到实际携带媒体的调用 ID。`media_status` 不写入历史，`read_tool_result` 只回读文字。选取规则见[图片与请求预算](architecture.md#图片与请求预算)。
 
-比较多张图片时尽量同批调用 `view_image`。连续几批只调用 `view_image` 时，优先发送新图，剩余预算可带上前两批中上次仍附带的图片，合计最多 12 张。用户追加消息、混用或切换工具会结束连续比较。转入其他工作前应记录观察结果。`listen_audio` 片段仍只随下一次工作请求发送。工作回复在本地记录本次附带的工具媒体调用 ID。`history_only` 表示没有发送记录，`auxiliary_request` 表示压缩或目标复核不带图片或音频。确需复查时只重读缺失部分。
+受中转代理带宽限制，内置指令要求仅偶尔针对具体问题调用一次 `view_image` 或 `listen_audio`，每次只看一张图或听一段音频，先记录观察再继续，不反复读取未变媒体。批量、多图对比或反复视听建议用 Codex。底层仍支持只读并行，以下是既有附带规则，不是批量调用建议。连续几批只调用 `view_image` 时，优先发送新图，剩余预算可带上前两批中上次仍附带的图片，合计最多 12 张。用户追加消息、混用或切换工具会结束连续比较。转入其他工作前应记录观察结果。`listen_audio` 片段仍只随下一次工作请求发送。工作回复在本地记录本次附带的工具媒体调用 ID。`history_only` 表示没有发送记录，`auxiliary_request` 表示压缩或目标复核不带图片或音频。确需复查时只重读缺失部分。
 
 PCM WAV 返回 `bit_depth`、`source_duration_seconds` 和单段上限 `max_clip_seconds`。以实际 `start_seconds`、`duration_seconds` 为准；`end_of_file` 为假时用 `next_start_seconds` 继续，读完后它为 `null`。超过单段限制返回 `MEDIA_TOO_LARGE`，可按提示设置 `duration_seconds`。MP3 只读整段。图片超限会给出字节和像素上限。需要剪辑、转码或缩图时用项目脚本或经审批的命令，媒体工具不会执行外部程序。
 
@@ -152,7 +152,7 @@ rg 运行根目录含 `.git` 时以该仓库为边界，避免外层仓库的忽
 
 单项可加 `line`（从 1 开始），仅接受从这行开始的唯一文本匹配，不能只按行号写入。`reason` 区分 `not_found`、`ambiguous`、`overlap`、`empty` 和 `file_changed`。若失败锚点的局部原文完整，可直接纠正；否则按 `recovery` 补读。重叠项应合并后完整提交。
 
-部分锚点失败时可返回一次性 `reuse`。例如 `failed_indices: [1,3]` 表示下次 `edit_file` 带这个令牌、同一路径和**仅第 2、4 项**的完整纠正内容（按下标顺序）。仅在内存中保留当前会话本轮最近一次的预检。修正后仍对原文件字节、整批锚点、重叠和大小重新检查，再按完整 diff 审批；令牌失效或文件变化时须重新读取并提交整批。
+部分锚点失败时可返回一次性 `reuse`。例如 `failed_indices: [1,3]` 表示下次 `edit_file` 带这个令牌、同一路径和**仅第 2、4 项**的完整纠正内容（按下标顺序）。内存最多保留 8 份预检，快照和编辑文本预算合计 8 MiB，超限先淘汰最旧项。令牌仅限本会话本轮的同一文件，其他文件的编辑不会直接使它失效。`preflight_expired` 表示令牌不可复用，不等于文件被修改；`file_changed` 表示原文件已变化。修正后仍对原文件字节、整批锚点、重叠和大小重新检查，再按完整 diff 审批；令牌失效或文件变化时须重新读取并提交整批。
 
 ### 审批、并发写入与历史兼容
 
@@ -186,7 +186,9 @@ Linux 交互终端中，用户先输入 `/sudo` 后，`run_command` 可显式指
 {"command":"python scripts/dev.py check","then":["git diff --check"],"continue_on_error":true}
 ```
 
-`then` 增加 1–7 步，仅支持非提权前台 `task`，不可指定 `yield_time_ms`。各步在同一 `cwd` 启动新 Shell，不继承前一步对变量或目录的修改，逐步执行权限与破坏性 Git 检查。共享 `timeout`，输出预算默认合计 16 KiB，按步骤均分（每步至少 256 字节，步骤标题另计）。默认遇错停止；`continue_on_error=true` 只允许普通非零退出后继续，整组仍失败。`steps` 依序记录退出码、任务 ID 和分页信息，`remaining_steps` 是未尝试的步数。等待被暂停时跟踪当前任务 ID，收取终态后仍需另行处理剩余步骤，不会自动重放。普通命令字符串不解析或拆分，仍按 Shell 返回的退出码判断。
+`then` 增加 1–7 步，支持非提权前台或后台 `task`，不可指定 `yield_time_ms`。各步在同一 `cwd` 启动新 Shell，不继承前一步对变量或目录的修改，逐步执行权限与破坏性 Git 检查。共享 `timeout`，前台输出预算默认合计 16 KiB，按步骤均分（总预算至少 256 字节，步骤标题另计）。默认遇错停止；`continue_on_error=true` 只允许普通非零退出后继续，整组仍失败。前台 `steps` 依序记录退出码、任务 ID 和分页信息，`remaining_steps` 是未尝试的步数。前台等待被暂停时跟踪当前任务 ID，收取终态后仍需另行处理剩余步骤，不会自动重放。
+
+`background=true` 配合 `then` 时，全部步骤逐一通过审批后才启动第一步，只返回一个 `job_id`。后台自动推进，合并日志按步标记，`steps` 记录各步状态和日志字节偏移。暂停等待不暂停执行；取消或超时终止当前进程树并跳过后续步骤。普通命令字符串不解析或拆分，仍按 Shell 返回的退出码判断。
 
 模型结果包含 `output`、`ok`、`complete`，终态带上可用的 `exit_code`。任务仍在运行或日志可继续读取时，模型收到 `job_id` 和适用的游标。普通失败带 `error_code`，超时、取消或捕获故障带额外诊断。终端和归档还保留 `elapsed`、`timeout`、`remaining`、`cwd`、`status` 等字段。`elapsed` 为已运行秒数，`timeout` 为启动时设置的总运行时限，`remaining` 为距离该期限的剩余秒数（最少为 0，终态统一为 0）。轮询不会重置期限，终态耗时不再增长。非零退出码、超时和取消都会令 `ok` 为 `false`。
 
@@ -233,7 +235,7 @@ Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profil
 
 等待通过条件变量接收输出和任务完成通知。有外部取消事件或允许追加输入时，最多每 250 毫秒检查一次这两个信号。追加输入只结束本次等待，进程继续运行。
 
-任务 ID 只在当前进程内有效；恢复历史会话不会自动重放命令，未知 ID 返回 `uncertain: true`。命令在执行前展示命令内容与目录并经过权限回调。路径检查用于减少操作失误，Shell 仍具有当前操作系统用户的权限，不是沙箱。
+仅当前进程中保留的任务可实时轮询或取消。任务被回收或进程更换后，轮询可从当前会话已配对的归档返回已知终态（`job_state=archived`、`pollable=false`），不恢复日志或执行查找。用 `read_history(id=archive_id)` 或 `read_tool_result(tool_call_id=archive_ref)` 查看原记录。只有运行中记录或 ID 未知时仍返回 `uncertain: true`，不自动重放命令。命令在执行前展示命令内容与目录并经过权限回调。路径检查用于减少操作失误，Shell 仍具有当前操作系统用户的权限，不是沙箱。
 
 ### read_history 归档回读
 

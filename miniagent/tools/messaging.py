@@ -1,5 +1,6 @@
 """Peer discovery and asynchronous delivery in the current workspace."""
 from ..collaboration import Collaboration, peers
+from ..job_history import handoff
 from ..mailbox import Inbox, send
 
 
@@ -10,6 +11,7 @@ class SessionChannel(Inbox):
         self.activity = None
         self._notified_session = None
         self._notified = {}
+        self._job_boundary = None
 
     def _session_notified(self):
         identifier = self.session.data["id"]
@@ -34,8 +36,19 @@ class SessionChannel(Inbox):
             self.activity = self.tools.collaboration = None
 
     def inject(self, messages, fits):
+        data = self.session.data
+        boundary = data.get('context_start', 0)
+        key = (data.get('id'), boundary, (data.get('active_turn') or {}).get('start'))
+        if boundary and key != self._job_boundary and isinstance(self.tools, MessagingTools):
+            notice = handoff(self.session, self.tools.process_manager, boundary) if self.tools.permitted('poll_command') else None
+            if notice is None or fits([*messages, notice]):
+                self._job_boundary = key
+                if notice:
+                    messages.append(notice)
         if self.activity and self.tools.permitted("list_sessions"):
             self.activity.inject(messages, fits)
+            if self.tools.permitted('read_file'):
+                self.activity.check_files(self.tools._path, messages, fits)
 
 
 class MessagingTools:

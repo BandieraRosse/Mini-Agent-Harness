@@ -164,6 +164,7 @@ class ChatClient(Transport):
             if retry_after > limit:
                 failure = APIError(f"{failure} (Retry-After {retry_after:g}s 超过上限 "
                                    f"{limit}s，稍后可用 /continue 继续)", error.code, provider_error=True)
+                failure.stop_reason = 'retry_after_limit'
         missing_reasoning = error.code == 400 and MISSING_REASONING.fullmatch(self._error_detail(payload))
         return failure, request_id, retry_after, missing_reasoning
 
@@ -192,6 +193,7 @@ class ChatClient(Transport):
         disabled = set(self.disabled)
         compacting = compaction_limit is not None
         while True:
+            performance.stage('prepare')
             config = capabilities.route(self.config, messages, tools, self.ask_mode())
             try:
                 payload = self._payload(messages, tools, stream, config)
@@ -201,7 +203,9 @@ class ChatClient(Transport):
                 performance.add('serialize_ms', performance.ms(start))
                 performance.add('body_bytes', len(body))
             except (TypeError, ValueError, UnicodeError):
-                raise APIError("Messages or tools cannot be encoded as JSON") from None
+                failure = APIError("Messages or tools cannot be encoded as JSON")
+                failure.failure_kind = 'serialization'
+                raise failure from None
             try:
                 # A Responses preview cannot interpret Chat phase markers.
                 display = replace(callbacks, text=None) if started_native and not config.uses_responses else callbacks
@@ -220,6 +224,7 @@ class ChatClient(Transport):
                 performance.add('fallback_count')
                 self._fallback(reason, disabled)
                 continue
+            performance.stage('validate')
             message = result["choices"][0]["message"]
             capabilities.check_message(message, payload, config)
             native_search.record_request(message, payload, disabled)
@@ -279,6 +284,7 @@ class ChatClient(Transport):
         retry_after = 0
         if isinstance(error, urllib.error.HTTPError):
             failure, request_id, retry_after, missing = self._http_failure(error, body_len)
+            performance.stage('http', error.code)
             failure.http_rejection = not progress["generated"]
             failure.missing_reasoning = missing
             return failure, request_id, retry_after
@@ -286,6 +292,7 @@ class ChatClient(Transport):
             failure = APIError("API request timed out; try again or increase --timeout",
                                status=status, retryable=True)
             failure.network_error = True
+            failure.failure_kind = 'timeout'
             failure.retry_reason = "响应超时" if status is not None else "连接超时"
             failure.stream_started = progress["generated"] or status is not None
             return failure, request_id, retry_after
@@ -294,6 +301,7 @@ class ChatClient(Transport):
             failure = APIError("API connection failed: " + _connection_failure(error),
                                status=status, retryable=retryable)
             failure.network_error = retryable
+            failure.failure_kind = 'network' if retryable else 'tls'
             failure.retry_reason = _network_failure_label(error)
             failure.stream_started = progress["generated"] or status is not None
             return failure, request_id, retry_after
@@ -309,6 +317,7 @@ class ChatClient(Transport):
         recovered = '网络'
         while True:
             self.check_cancelled()
+            performance.stage('transport')
             progress = self._start_attempt(stream, len(body), reconnect_attempt=reconnect_attempts)
             progress['private'] = all(callback is None for callback in vars(callbacks).values())
             request_id = status = None
@@ -324,6 +333,7 @@ class ChatClient(Transport):
             try:
                 with self._completion_response(request) as response:
                     status = getattr(response, "status", None)
+                    performance.stage('stream' if stream else 'response', status)
                     request_id = self._response_request_id(response)
                     self.check_cancelled()
                     result = (decoder.stream(self, response, callbacks, progress, phase_fields) if stream
@@ -338,9 +348,10 @@ class ChatClient(Transport):
             finally:
                 self._release_socket()
             self.check_cancelled()
+            failure.generated = progress['generated']
             if once and not self.persistent_reconnect:
                 failure.request_id = failure.request_id or request_id
-                raise failure from None
+                failure.stop('single_attempt')
             recovered = '服务' if getattr(failure, 'service_error', None) else '网络'
             attempt, reconnect_attempts = self.wait_retry(
                 failure, attempt, progress, request_id, retry_after,

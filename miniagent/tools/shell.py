@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+from ..job_history import resolve
 from ..processes import SUCCESS_OUTPUT_BYTES, command_timeout
 from ..tool_errors import ToolError, tool_failure
 from .files import MAX_FILE_BYTES
@@ -17,12 +18,14 @@ def _step_options(commands, options):
         raise ToolError('then requires 1–7 additional nonempty command strings.')
     if sum(map(len, commands)) > MAX_FILE_BYTES:
         raise ToolError('Combined command strings exceed the command length limit.')
-    if (options.get('purpose', 'task') != 'task' or options.get('background') or
-            options.get('sudo') or 'yield_time_ms' in options):
-        raise ToolError('Use then only for foreground tasks without sudo or yield_time_ms.')
+    if options.get('purpose', 'task') != 'task' or options.get('sudo') or 'yield_time_ms' in options:
+        raise ToolError('Use then only for tasks without sudo or yield_time_ms.')
+    if options.get('background'):
+        return options
     budget = options.get('max_output_bytes', SUCCESS_OUTPUT_BYTES) // len(commands)
     if budget < 256:
-        raise ToolError('Provide at least 256 output bytes per step.')
+        # Validate the public total before dividing a small budget inside the manager.
+        return {**options, '_output_parts': len(commands)}
     return {**options, 'max_output_bytes': budget}
 
 
@@ -53,6 +56,9 @@ def _step_report(results, count):
 
 def _run_steps(manager, commands, cwd, timeout, options, continue_on_error):
     options = _step_options(commands, options)
+    if options.get('background'):
+        return manager.run(command=commands[0], cwd=cwd, timeout=timeout, then=tuple(commands[1:]),
+                           continue_on_error=continue_on_error, **options)
     results = []
     deadline = time.monotonic() + timeout
     for command in commands:
@@ -91,11 +97,13 @@ class ShellTools:
         if find is not None:
             if 'output_mode' in options or 'wait_ms' in options or options.get('wait') not in (None, 'immediate'):
                 raise ToolError('find reads immediately; omit wait and output_mode.')
-            return self.process_manager.find_output(job_id, find, options.get('offset', 0), options.get('max_output_bytes'))
-        return self.process_manager.poll(job_id, **options)
+            result = self.process_manager.find_output(job_id, find, options.get('offset', 0), options.get('max_output_bytes'))
+        else:
+            result = self.process_manager.poll(job_id, **options)
+        return resolve(self.session, result)
 
     def _cancel_command(self, job_id: str) -> dict:
-        return self.process_manager.cancel(job_id)
+        return resolve(self.session, self.process_manager.cancel(job_id), cancel=True)
 
     def close(self) -> None:
         self.process_manager.close()

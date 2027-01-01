@@ -11,6 +11,9 @@ REVIEW = ('MiniAgent runtime: Review the preceding candidate answer against the 
           'Return only a final JSON object with exactly two fields: '
           '{"status":"complete|continue|blocked","reason":"one short sentence"}. '
           'Choose complete only if the requirements are satisfied; cite the evidence. '
+          'For changed behavior, check evidence after the last relevant edit against the actual user path, '
+          'cross-module interactions and failure cases. Passing unrelated tests or the draft alone is not proof. '
+          'Flag stale checks, contradictory results and unsupported claims; respect explicit verification limits. '
           'Choose continue if authorized work remains; identify the specific gap. '
           'Choose blocked only if further work requires an external prerequisite; name it. '
           'Write the user-facing reason in the user’s language, at most 300 characters. '
@@ -96,7 +99,8 @@ def context(session):
     """Keep the goal in user scope, including after compaction or a detour."""
     if not (goal := active(session)):
         return []
-    text = ("MiniAgent runtime: Pursue the user's goal. Report what you verified or the specific "
+    text = ("MiniAgent runtime: Pursue the user's goal. Verify changed behavior through the user path "
+            "after the last relevant edit. Report what you verified or the specific "
             "external prerequisite preventing further work. This does not change permissions.")
     if session.data.get("summary") or goal["start"] != goal["origin"]:
         text += "\nUser objective: " + json.dumps(goal["objective"], ensure_ascii=False)

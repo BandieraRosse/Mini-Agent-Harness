@@ -143,6 +143,26 @@ s.close()
         self.a.close()
         self.assertEqual(self.tools.execute("list_sessions", {})["sessions"], [])
 
+    def test_unattributed_external_change_after_read_is_not_published_as_our_edit(self):
+        path = self.root / 'shared.txt'
+        path.write_bytes(b'old')
+        activity = self.tools.collaboration = Collaboration(self.b, self.ui)
+        self.tools.execute('read_file', {'path': path.name})
+        messages = []
+        activity.check_files(self.tools._path, messages, lambda _: True)
+        self.assertFalse(messages)
+        path.write_bytes(b'new')
+        os.utime(path, (100, 100))
+        activity.check_files(self.tools._path, messages, lambda _: False)
+        self.assertFalse(messages)
+        for _ in range(2):
+            activity.check_files(self.tools._path, messages, lambda _: True)
+        self.assertEqual(len(messages), 1)
+        self.assertIn('source unknown', messages[0]['content'])
+        self.assertIn('shared.txt', messages[0]['content'])
+        self.assertFalse(activity.edits)
+        self.assertFalse(self.tools.changes.records)
+
     def test_overlap_and_conflict_evidence(self):
         one, two = Collaboration(self.a, self.ui), Collaboration(self.b, self.ui)
         change = Mock(path="test.py", status="applied")

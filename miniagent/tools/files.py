@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import stat
 import tempfile
-import uuid
 
 from ..budget import estimate_tokens, token_units
 from ..locks import acquire_lock
@@ -20,7 +19,7 @@ from ..sessions import COMPACT_LOG, safe_compact_log
 from ..tool_errors import ToolError, tool_failure
 
 
-from .edits import apply_edits, validate_edits
+from .edits import apply_edits, remember_preflight, validate_edits
 
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -408,38 +407,28 @@ class FileTools:
         finally:
             temporary.unlink(missing_ok=True)
 
-    _pending_edits = None
-
     def _edit_scope(self):
         data = getattr(self.session, 'data', None) or {}
         return data.get('id'), (data.get('active_turn') or {}).get('start')
 
-    def _reuse_edits(self, pending, reuse, target, original, corrections):
-        if not pending or pending[:3] != (reuse, self._edit_scope(), target) or pending[3] != original:
-            raise ToolError('Edit preflight expired or file changed. Re-read and submit the full batch.', 'EDIT_CONFLICT')
-        items, indices = pending[4:]
-        if len(corrections) != len(indices):
-            raise ToolError('Supply exactly one correction per failed index in order. Resubmit the full batch.')
-        for index, item in zip(indices, corrections):
-            items[index] = item
-        return items
-
     def _edit_file(self, path: str, edits: list, reuse: str | None = None) -> dict:
-        pending, self._pending_edits = self._pending_edits, None
+        pending = self._pending_edits.pop(reuse, None)
         target = self._path(path)
+        scope = self._edit_scope()
+        self._pending_edits = {k: p for k, p in self._pending_edits.items()
+                               if p.scope == scope and (reuse is not None or p.target != target)}
+        if reuse is not None and (not pending or pending.scope != scope or pending.target != target):
+            return tool_failure('EDIT_CONFLICT', 'No matching preflight for this file and turn.',
+                                reason='preflight_expired')
         parsed = validate_edits(edits, MAX_FILE_BYTES)
         original, before = self._read(target)
-        if reuse is not None:
-            edits = self._reuse_edits(pending, reuse, target, original, edits)
-            parsed = validate_edits(edits, MAX_FILE_BYTES)
+        if pending:
+            parsed = validate_edits(pending.correct(original, edits), MAX_FILE_BYTES)
         rel = self._relative(target)
         after, failure = apply_edits(before, rel, parsed, self.redact)
         if failure is not None:
-            indices = failure.get('failed_indices', [])
-            if reuse is None and 0 < len(indices) < len(edits):
-                token = uuid.uuid4().hex[:16]
-                self._pending_edits = (token, self._edit_scope(), target, original, [dict(e) for e in edits], indices.copy())
-                failure['reuse'] = token
+            if reuse is None:
+                remember_preflight(self._pending_edits, scope, target, original, edits, failure)
             return failure
         updated = after.encode("utf-8")
         self.changes.prepare(rel, original, updated)

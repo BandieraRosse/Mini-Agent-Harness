@@ -49,10 +49,16 @@ class APIError(RuntimeError):
     def __init__(self, message: str, status: int | None = None, retryable: bool = False,
                  request_id: str | None = None, *, provider_error=False):
         super().__init__(message)
+        self.failure_kind = None
+        self.stop_reason = None
         self.provider_error = provider_error
         self.status = status
         self.retryable = retryable
         self.request_id = request_id
+
+    def stop(self, reason):
+        self.stop_reason = self.stop_reason or reason
+        raise self from None
 
 
 class OutputLimitError(APIError):
@@ -430,6 +436,8 @@ class Transport:
                 _close_quietly(conn)
                 self._release_socket()
                 if reused and not self._is_cancelled() and (time.monotonic() - sent_at) < 1.0:
+                    performance.retrying('stale_connection')
+                    performance.stage('transport')
                     performance.add('retry_count')
                     continue
                 raise
@@ -561,10 +569,13 @@ class Transport:
         failure.request_id = failure.request_id or request_id
         service = getattr(failure, 'service_error', None)
         persistent = self.persistent_reconnect and (service or getattr(failure, 'network_error', False))
-        if not self.config.max_retries or (not persistent and (not failure.retryable or attempt >= self.config.max_retries)):
-            raise failure from None
+        if not self.config.max_retries:
+            failure.stop('disabled')
+        if not persistent and (not failure.retryable or attempt >= self.config.max_retries):
+            failure.stop('retry_limit' if failure.retryable else 'not_retryable')
         if progress['generated'] and not (persistent and (progress.get('private') or retry.discard_partial())):
-            raise failure from None
+            failure.stop('partial_output')
+        performance.retrying(retry.category(failure), failure.status)
         if persistent:
             reconnect_attempts += 1
             self._reconnect(failure, progress.get('activity'), reconnect_attempts, retry_after)

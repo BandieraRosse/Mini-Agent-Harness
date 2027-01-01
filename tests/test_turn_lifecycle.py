@@ -435,6 +435,10 @@ class TurnLifecycleTests(StorageCase):
         result = json.loads(agent.client.requests[0]['messages'][-1]['content'])
         self.assertEqual(result['error_code'], 'UNKNOWN_JOB')
         self.assertEqual(result['job_id'], 'old')
+        self.assertEqual(result['job_state'], 'last_seen_running')
+        self.assertEqual((result['archive_id'], result['archive_ref']), (3, 'launch'))
+        self.assertFalse(result['pollable'])
+        self.assertFalse(self.manager.has_jobs)
         self.assertTrue(result['uncertain'])
 
     def test_followup_wakes_wait_without_stopping_the_process(self):

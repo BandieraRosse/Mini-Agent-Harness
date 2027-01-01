@@ -73,6 +73,8 @@ class PerformanceTests(CompactionCase):
             performance.complete(self.session, client, 'work', [], stream=False)
         row, = self.session.data['request_metrics']['0']
         self.assertEqual((row['retry_count'], row['fallback_count']), (1, 1))
+        self.assertEqual(row['retry_reason'], 'server')
+        self.assertNotIn('failure_stage', row)
         self.assertIn('serialize_ms', row)
         self.assertIn('retry_wait_ms', row)
         self.assertGreater(row['sent_bytes'], row['body_bytes'])
@@ -96,6 +98,9 @@ class PerformanceTests(CompactionCase):
         rows = saved['request_metrics']['1']
         self.assertNotIn('do not store me', str(rows))
         self.assertEqual([r['failed'] for r in rows], [1, 0])
+        self.assertEqual([rows[0][k] for k in ('failure_stage', 'failure_category', 'http_status',
+                         'retry_eligible', 'received_output')], ['http', 'http', 403, False, False])
+        self.assertIn('HTTP 403', '\n'.join(performance.report(saved)))
         row = rows[1]
         self.assertLessEqual(row['first_event_ms'], row['first_output_ms'])
         self.assertEqual(row['request_ms'], row['first_output_ms'] + row['generation_ms'])
@@ -103,6 +108,39 @@ class PerformanceTests(CompactionCase):
         row['headers'] = 'invalid'
         with self.assertRaises(ValueError):
             Session._check_usage(saved, saved['messages'])
+
+    def test_failure_stages_are_allowlisted_and_compaction_rows_remain_readable(self):
+        client = ChatClient(replace(self.client.config, max_retries=1), 'synthetic')
+        report = SimpleNamespace(diagnostics={})
+        raw = 'https://example.invalid/private?secret=synthetic'
+        partial = stream({'type': 'response.output_text.delta', 'delta': raw},
+                         {'type': 'error', 'error': {'code': 'server_error', 'message': raw}})
+        partial.status = 200
+        with patch.object(client._opener, 'open', side_effect=[TimeoutError(raw), TimeoutError(raw), partial,
+                          KeyboardInterrupt(raw)]), patch('miniagent.transport.time.sleep'):
+            for kind, failure in [('work', APIError), ('work', APIError), ('compact', KeyboardInterrupt)]:
+                with self.assertRaises(failure):
+                    performance.complete(self.session, client, kind, [], report=report)
+        rows = report.diagnostics['requests']
+        self.assertNotIn('synthetic', str(rows))
+        self.assertNotIn('example.invalid', str(rows))
+        fields = ['failure_stage', 'failure_category', 'http_status', 'received_output', 'stop_reason']
+        self.assertEqual([[r[k] for k in fields] for r in rows], [
+            ['transport', 'timeout', None, False, 'retry_limit'],
+            ['stream', 'server', 200, True, 'partial_output'],
+            ['transport', 'cancelled', None, False, 'user_cancelled']])
+        self.assertEqual(rows[0]['retry_reason'], 'timeout')
+        self.assertTrue(rows[0]['retry_eligible'])
+        performance.validate_rows(rows)
+        for k, bad in [('stop_reason', raw), ('failure_category', []), ('http_status', True),
+                       ('failure_stage', raw), ('retry_reason', raw), ('received_output', 1)]:
+            with self.assertRaises(ValueError):
+                performance.validate_rows([rows[0] | {k: bad}])
+        old = dict(kind='work', failed=1, request_ms=7)
+        data = {'compact_reports': [dict(elapsed=1, diagnostics=report.diagnostics)], 'request_metrics': {'0': [old]}}
+        text = '\n'.join(performance.report(data))
+        self.assertIn('未知 1 次', text)
+        self.assertIn('timeout 1 次', text)
 
     def test_wait_measures_existing_block_without_extra_poll(self):
         manager = self.agent.tools.process_manager = Mock(turn_wait_ms=None)

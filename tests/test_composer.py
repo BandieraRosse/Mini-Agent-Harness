@@ -278,6 +278,30 @@ class LiveComposerTests(unittest.TestCase):
                 self.assertEqual(ui.read(), "hello 中文 world")
             self.assertEqual(captured, ["hello", "world"])
 
+    def test_ime_punctuation_and_real_pastes_in_one_draft(self):
+        with self._terminal() as env:
+            long_text = '甲' * (LARGE_PASTE_THRESHOLD + 1)
+            multiline = '一，\r\n二。'
+            commits = ['，', '。', '？！', '……', '——', '「输入」']
+            stored = []
+            insert = PasteStore.insert
+
+            def record(store, text, **options):
+                stored.append(text)
+                return insert(store, text, **options)
+
+            def keys():
+                self._wait(env.ui._ui_ready)
+                env.pipe.send_text('你好，')
+                for text in [long_text, *commits, multiline]:
+                    env.pipe.send_text(f'\x1b[200~{text}\x1b[201~')
+                env.pipe.send_text('好！\r')
+
+            with patch.object(PasteStore, 'insert', record):
+                env.send(keys)
+                self.assertEqual(env.ui.read(), '你好，' + long_text + ''.join(commits) + '一，\n二。好！')
+            self.assertEqual(stored, [long_text, multiline])
+
     def test_large_bracketed_paste_collapses_copies_expanded_and_submits_full_text(self):
         payload = "A" * (LARGE_PASTE_THRESHOLD + 25)
         placeholder = f"[Pasted Content {len(payload)} chars]"

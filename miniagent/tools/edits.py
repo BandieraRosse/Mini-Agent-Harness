@@ -3,9 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from pathlib import Path
+import uuid
 
 from ..tool_errors import ToolError, tool_failure
 
+MAX_PREFLIGHTS = 8
+MAX_PREFLIGHT_BYTES = 8 * 1024 * 1024
 MAX_DIAGNOSTICS = 5
 MAX_EDITS = 64
 CONTEXT_RADIUS = 10
@@ -15,6 +19,40 @@ MAX_CONTEXT_LINE_CHARS = 240
 MAX_CONTEXT_CHARS = 2000
 MAX_MULTI_CONTEXT_CHARS = 2400
 PUNCT = str.maketrans("“”‘’—–−\u00a0", "\"\"''--- ")
+
+
+@dataclass
+class Preflight:
+    scope: tuple
+    target: Path
+    original: bytes
+    items: list
+    indices: list
+    size: int
+
+    def correct(self, original, corrections):
+        if self.original != original:
+            raise ToolError('File changed since preflight. Reread and submit the full batch.', 'EDIT_CONFLICT')
+        if len(corrections) != len(self.indices):
+            raise ToolError('Supply exactly one correction per failed index in order. Resubmit the full batch.')
+        for index, item in zip(self.indices, corrections):
+            self.items[index] = item
+        return self.items
+
+
+def remember_preflight(cache, scope, target, original, items, failure):
+    indices = failure.get('failed_indices', [])
+    if not 0 < len(indices) < len(items):
+        return
+    # Budget the snapshot and worst-case Unicode storage; object counts are bounded separately.
+    size = len(original) + 4 * sum(len(e['old_text']) + len(e['new_text']) for e in items)
+    if size > MAX_PREFLIGHT_BYTES:
+        return
+    while len(cache) >= MAX_PREFLIGHTS or size + sum(p.size for p in cache.values()) > MAX_PREFLIGHT_BYTES:
+        del cache[next(iter(cache))]
+    token = uuid.uuid4().hex[:16]
+    cache[token] = Preflight(scope, target, original, [dict(e) for e in items], indices.copy(), size)
+    failure['reuse'] = token
 
 
 @dataclass(frozen=True)

@@ -68,6 +68,15 @@ class ToolMetrics:
         if message['role'] == 'user' and not str(message.get('content')).startswith('MiniAgent runtime:'):
             self.pending.clear()
 
+    def _command(self, name, result):
+        if result.get('job_state'):
+            return  # Archive references are not new observations.
+        steps = result.get('steps')
+        # Foreground steps own separate jobs; background steps share the parent.
+        jobs = [s for s in steps if isinstance(s, dict) and s.get('job_id')] if isinstance(steps, list) else []
+        for item in jobs or [result]:
+            self._job(name, item)
+
     def _job(self, name, result):
         key = result.get('job_id')
         if not isinstance(key, str) or not key:
@@ -113,10 +122,7 @@ class ToolMetrics:
     def observe(self, message, call, result):
         name = call['name']
         if name in COMMAND_TOOLS:
-            steps = result.get('steps')
-            for step in steps if isinstance(steps, list) and steps else [result]:
-                if isinstance(step, dict):
-                    self._job(name, step)
+            self._command(name, result)
         elif name == 'web_search':
             if isinstance(prior := result.get('prior_search'), dict):
                 _search(self.rows, prior, {})

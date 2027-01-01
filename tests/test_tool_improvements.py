@@ -55,9 +55,10 @@ class CommandTests(ToolCase):
         self.assertIn('exit 0', text)
 
     def test_no_execution_before_validation_or_after_denial(self):
-        for options in (dict(background=True), dict(sudo=True), dict(purpose='service'), dict(yield_time_ms=0),
+        for options in (dict(sudo=True), dict(purpose='service'), dict(yield_time_ms=0),
                         dict(then=[]), dict(then=[' ']), dict(then=[1]), dict(then=['ok'] * 8),
-                        dict(then=['a' * (2 * 1024 * 1024)]), dict(max_output_bytes=300)):
+                        dict(then=['a' * (2 * 1024 * 1024)]), dict(max_output_bytes=255),
+                        dict(background=True, sudo=True), dict(background=True, purpose='launch')):
             args = dict(command='exit 0', then=['exit 1'])
             self.assertEqual(self.call('run_command', **(args | options))['error_code'], 'INVALID_ARGUMENT')
         self.approve.assert_not_called()
@@ -67,6 +68,80 @@ class CommandTests(ToolCase):
         self.assertEqual(result['remaining_steps'], 1)
         self.assertEqual(self.approve.call_count, 2)
         self.assertEqual(len(self.manager._jobs), 1)
+
+    def test_small_step_budgets_honor_the_total(self):
+        cmd = python_commands(self)("print('a'*500)")
+        result = self.call('run_command', command=cmd, then=[cmd]*3, max_output_bytes=256, output_mode='head')
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['output'].count('a'), 256)
+        self.assertTrue(all(s['truncated'] and s['next_offset'] == 64 for s in result['steps']))
+
+    def test_monitor_failure_stops_active_step_and_skips_followups(self):
+        cmd = python_commands(self)('import time;time.sleep(30)')
+        with patch('miniagent.command_job._Job.wait_step', side_effect=OSError('monitor failed')):
+            start = self.call('run_command', command=cmd, then=['echo next'], background=True)
+            result = self.call('poll_command', job_id=start['job_id'])
+        self.assertEqual((result['error_code'], result['remaining_steps']), ('EXECUTION_FAILED', 1))
+        self.assertIsNotNone(self.manager._jobs[start['job_id']].process.poll())
+
+    def test_background_steps_preapprove_all_or_never_start(self):
+        self.approve.side_effect = [True, False]
+        args = dict(command='echo first', then=['echo second', 'echo third'], background=True)
+        result = self.call('run_command', **args)
+        self.assertEqual(result['error_code'], 'APPROVAL_DENIED')
+        self.assertEqual(self.approve.call_count, 2)
+        self.approve.side_effect = None
+        args['then'][1] = 'git reset --hard'
+        self.assertEqual(self.call('run_command', **args)['error_code'], 'COMMAND_DENIED')
+        self.assertFalse(self.manager.has_jobs)
+
+    def test_background_steps_have_one_id_deadline_and_combined_result(self):
+        py = python_commands(self)
+        first = py("import sys;print('first');sys.exit(7)")
+        last = py("print('second')")
+        for continuing in (False, True):
+            result = self.call('run_command', command=first, then=[last], background=True,
+                               timeout=20, continue_on_error=continuing, max_output_bytes=256)
+            job = result['job_id']
+            self.assertTrue(self.manager.wait_for_job(job))
+            self.assertEqual(bool(self.manager.completion_blockers()), not result['complete'])
+            polled = self.call('poll_command', job_id=job, offset=0)
+            self.assertEqual((polled['exit_code'], polled['timeout']), (7, 20))
+            self.assertEqual(self.manager.display_status(job)['exit_code'], 7)
+            self.assertEqual(polled['error_code'], 'COMMAND_FAILED')
+            self.assertEqual([s['exit_code'] for s in polled['steps']], [7, 0] if continuing else [7])
+            self.assertEqual(polled['remaining_steps'], int(not continuing))
+            self.assertEqual('second' in polled['output'], continuing)
+            self.assertEqual(self.call('poll_command', job_id=job, find='first')['found'], True)
+            self.assertFalse(self.manager.completion_blockers())
+        self.assertEqual(len(self.manager.list_jobs()), 2)
+        self.assertEqual(self.approve.call_count, 4)
+
+    def test_background_step_cancel_timeout_and_start_failure_stop_remaining_commands(self):
+        py = python_commands(self)
+        quick = py('pass')
+        slow = py("import time; print('waiting', flush=True); time.sleep(30)")
+        marker = py("open('sample.txt','w').close()")
+        args = dict(command=quick, then=[slow, marker], background=True, continue_on_error=True)
+        job = self.call('run_command', **args)['job_id']
+        while not self.call('poll_command', job_id=job, find='waiting')['found']:
+            self.assertFalse(self.call('poll_command', job_id=job, wait='output')['complete'])
+        result = self.call('cancel_command', job_id=job)
+        self.assertEqual((result['status'], result['remaining_steps']), ('cancelled', 1))
+        self.assertEqual(result['steps'][1]['status'], 'cancelled')
+        job = self.call('run_command', timeout=.2, **args)['job_id']
+        self.assertEqual(self.manager.poll(job)['error_code'], 'COMMAND_TIMEOUT')
+        spawn = self.manager._start
+        def fail_second(command, *rest):
+            if command == slow:
+                raise OSError('launch failure')
+            return spawn(command, *rest)
+        with patch.object(self.manager, '_start', side_effect=fail_second):
+            job = self.call('run_command', **args)['job_id']
+            result = self.manager.poll(job)
+            self.assertEqual(result['error_code'], 'EXECUTION_FAILED')
+            self.assertFalse(result['ok'])
+        self.assertFalse(self.path.exists())
 
     def test_live_job_and_shared_limits(self):
         initial = dict(ok=False, complete=True, job_id='first', exit_code=8, error_code='COMMAND_FAILED')
@@ -110,11 +185,107 @@ class CommandTests(ToolCase):
         with patch('miniagent.shell_info.shutil.which', return_value=None):
             text = shell_info.shell_context('powershell.exe')
         self.assertIn('no &&', text)
+        self.assertIn('Select-Object -First', text)
         self.assertIn('search_text', text)
         self.assertEqual(shell_info.shell_info('7/pwsh.exe')['shell_version'], '7')
         self.assertIn('max_output_bytes', shell_info.failure_hint('powershell.exe', 4294967295, ''))
         self.assertIn('quotes', shell_info.failure_hint('pwsh', 1, 'ParserError'))
         self.assertIsNone(shell_info.failure_hint('sh', 1, 'ParserError'))
+
+
+class JobHistoryTests(ToolCase):
+    def setUp(self):
+        super().setUp()
+        self.session = Session(self.root, 'custom', 'fake', save=False)
+        self.tools.bind_session(self.session)
+        self.session.append(dict(role='user', content='test'))
+
+    def record(self, ref, name, result):
+        from tests.test_core import call, completion
+        self.session.append(completion(None, [call(ref, '{}', name)])['choices'][0]['message'])
+        self.session.append(dict(role='tool', tool_call_id=ref, content=json.dumps(result)))
+
+    def test_evicted_job_references_paired_exit_without_replay_or_log_fabrication(self):
+        py = python_commands(self)
+        with patch('miniagent.processes.MAX_JOBS', 1):
+            started = self.call('run_command', command=py("print('done');raise SystemExit(8)"), background=True)
+            job = started['job_id']
+            self.record('start', 'run_command', started)
+            self.record('finish', 'poll_command', self.call('poll_command', job_id=job))
+            self.call('run_command', command=py('pass'))
+        self.record('unrelated', 'read_file', dict(job_id=job, exit_code=0, ok=True, complete=True))
+        self.session.data['context_start'] = 7
+        with patch.object(self.manager, 'run') as run:
+            result = self.call('poll_command', job_id=job, find='done')
+            self.assertEqual((result['job_state'], result['exit_code']), ('archived', 8))
+            self.assertFalse(result['pollable'])
+            self.assertNotIn('output', result)
+            self.assertNotIn('found', result)
+            self.assertEqual((result['archive_id'], result['archive_ref']), (5, 'finish'))
+            projected = budget.model_observation(dict(content=json.dumps(result)), 'poll_command')
+            self.assertEqual(json.loads(projected['content'])['archive_ref'], 'finish')
+            self.assertEqual(self.call('read_tool_result', tool_call_id=job)['archive_ref'], 'finish')
+            self.assertIn('done', self.call('read_tool_result', tool_call_id='finish')['content'])
+            cancelled = self.call('cancel_command', job_id=job)
+            self.assertFalse(cancelled['ok'] or cancelled['uncertain'])
+            self.tools.bind_session(Session(self.root, 'custom', 'fake', save=False))
+            self.assertEqual(self.call('poll_command', job_id=job)['job_state'], 'unknown')
+            run.assert_not_called()
+
+    def test_lookup_ignores_malformed_steps_and_empty_results(self):
+        from miniagent.job_history import lookup
+        self.record('old', 'run_command', dict(job_id='past', complete=True, ok=True))
+        self.record('bad', 'run_command', dict(job_id='other', complete=True, steps=42, output='past'))
+        self.record('empty', 'poll_command', {})
+        self.session.messages[-1]['content'] = None
+        self.assertEqual(lookup(self.session, 'past')['archive_ref'], 'old')
+
+    def test_compaction_handoff_is_bounded_untrusted_and_does_not_observe(self):
+        from miniagent.tools.messaging import SessionChannel
+        py = python_commands(self)
+        launch = self.call('run_command', command=py('pass'), background=True)
+        job = launch['job_id']
+        self.assertTrue(self.manager.wait_for_job(job))
+        self.record('possible', 'run_command', dict(job_id=job, complete=False))
+        self.record('old', 'run_command', dict(job_id='012345abcdef', complete=False))
+        self.record('prior', 'run_command', dict(job_id='abcdef012345', complete=False))
+        self.record('last', 'poll_command', dict(job_id='abcdef012345', complete=True, exit_code=7, ok=False))
+        self.session.data['context_start'] = len(self.session.messages)
+        channel = SessionChannel(self.session, Mock(), self.tools)
+        before = self.manager.completion_blockers()
+        messages = []
+        channel.inject(messages, lambda _: False)
+        self.assertFalse(messages)
+        for _ in range(2):
+            channel.inject(messages, lambda _: True)
+        self.assertEqual(len(messages), 1)
+        for text in ('poll_command', 'last_seen_running', 'archived', 'archive_id', 'last', job):
+            self.assertIn(text, messages[0]['content'])
+        self.assertEqual(self.manager.completion_blockers(), before)
+
+    def test_final_answer_waits_for_last_background_step(self):
+        from miniagent.core import Agent
+        from tests.test_core import ScriptedClient, call, completion
+        py = python_commands(self)
+        wait = py("import time, pathlib\nwhile not pathlib.Path('release').exists(): time.sleep(.01)\nraise SystemExit(3)")
+        args = dict(command=py('pass'), then=[wait], background=True, timeout=20)
+        def answers():
+            yield completion(None, [call('launch', json.dumps(args), 'run_command')])
+            (self.root / 'release').touch()
+            yield completion('premature')
+            yield completion('failed')
+        ui = Mock(take_pending_inputs=Mock(return_value=[]), has_pending_inputs=Mock(return_value=False))
+        client = ScriptedClient(answers())
+        agent = Agent(client, self.session, self.tools, [], ui)
+        self.assertTrue(agent.run('verify', interactive=True))
+        observed = client.requests[-1]['messages'][-1]
+        self.assertTrue(observed['tool_call_id'].startswith('runtime_'))
+        result = budget.parse_observation(observed['content'])[0]
+        self.assertEqual([step['exit_code'] for step in result['steps']], [0, 3])
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['exit_code'], 3)
+        self.assertEqual(len(self.manager.list_jobs()), 1)
+        ui.stream.assert_called_once_with('failed')
 
 
 class EditAndPagingTests(ToolCase):
@@ -137,6 +308,39 @@ class EditAndPagingTests(ToolCase):
         self.assertEqual(self.path.read_bytes(), b'A\r\nname\r\nB\r\n')
         self.approve.assert_called_once()
         self.assertFalse(self.batch(corrected, reuse=token)['ok'])
+
+    def test_independent_preflights_are_one_use_and_bound_to_path(self):
+        a, b = self.path, self.root / 'other.txt'
+        def retry(path, token):
+            return self.call('edit_file', path=path.name, edits=[edit('two', 'B')], reuse=token)
+        def prepare(path):
+            path.write_bytes(b'one two')
+            return self.call('edit_file', path=path.name, edits=[edit('one', 'A'), edit('oops', 'B')])['reuse']
+        first, second = prepare(a), prepare(b)
+        self.assertEqual(retry(a, first)['edits_applied'], 2)
+        self.assertEqual(retry(b, second)['edits_applied'], 2)
+        self.assertEqual([p.read_bytes() for p in (a, b)], [b'A B', b'A B'])
+        first, second = prepare(a), prepare(b)
+        self.assertEqual(retry(b, first)['reason'], 'preflight_expired')
+        self.assertEqual(retry(a, first)['recovery']['action'], 'resubmit_full_batch')
+        self.assertEqual(retry(b, second)['edits_applied'], 2)
+        self.assertEqual(a.read_bytes(), b'one two')
+
+    def test_preflights_bound_payload_and_session(self):
+        def prepare(name):
+            (self.root / name).write_bytes(b'aa bb')
+            return self.call('edit_file', path=name, edits=[edit('aa', 'A'), edit('cc', 'B')])
+        for key, value in [('MAX_PREFLIGHTS', 1), ('MAX_PREFLIGHT_BYTES', 32)]:
+            with patch('miniagent.tools.edits.' + key, value):
+                old = prepare(self.path.name)['reuse']
+                recent = prepare('two')['reuse']
+                self.assertEqual(self.batch(edit('bb', 'B'), reuse=old)['reason'], 'preflight_expired')
+                self.assertTrue(self.call('edit_file', path='two', edits=[edit('bb', 'B')], reuse=recent)['ok'])
+        with patch('miniagent.tools.edits.MAX_PREFLIGHT_BYTES', 12):
+            self.assertNotIn('reuse', prepare('three'))
+        token = prepare(self.path.name)['reuse']
+        self.tools.bind_session(SimpleNamespace(data={}))
+        self.assertEqual(self.batch(edit('bb', 'B'), reuse=token)['reason'], 'preflight_expired')
 
     def test_retry_cannot_bypass_approval_or_file_state(self):
         original = b'alpha beta'
@@ -284,6 +488,19 @@ class ArchiveTests(ToolCase):
         self.assertEqual(rows['read_file']['cut'], 2)
         self.assertEqual(rows['version:未知']['calls'], 3)
         self.assertNotIn('cut_reason', messages[1]['content'])
+
+    def test_background_steps_share_a_job_and_archive_is_not_an_exit(self):
+        messages = []
+        for ref, name, complete, extra in [('a', 'run_command', False, {}), ('b', 'poll_command', True, {}),
+                                            ('c', 'poll_command', True, dict(job_state='archived'))]:
+            fn = dict(name=name, arguments='{}')
+            result = dict(job_id='parent', complete=complete, ok=True, **extra)
+            if not extra:
+                result['steps'] = [dict(complete=True), dict(complete=complete)]
+            messages.append(dict(role='assistant', tool_calls=[dict(id=ref, function=fn)]))
+            messages.append(dict(role='tool', tool_call_id=ref, content=json.dumps(result)))
+        jobs = usage.summarize(dict(messages=messages))['jobs']
+        self.assertEqual((jobs['started'], jobs['passed'], jobs['pending'], jobs['repeat_terminal']), (1, 1, 0, 0))
 
     def test_job_recovery_search_paging_and_version_metrics(self):
         messages = []

@@ -121,7 +121,7 @@ def _clean_command_output(text):
 
 
 def _project_command(result):
-    projected = _command_observation(result)
+    projected = result if result.get('job_state') else _command_observation(result)
     if "complete" not in projected:
         return json.dumps(projected, ensure_ascii=False, separators=(",", ":"))
     output = _clean_command_output(projected.get("output"))
@@ -332,7 +332,7 @@ def preview_result(message, limit):
     keep = ("ok", "error_code", "error", "retryable", "next_action", "guidance", "recent_editors",
             "exit_code", "status", "complete", "job_id", "purpose", "steps", "remaining_steps",
             "found", "match_offset", "next_match_offset", "shell_hint", "cut_reason", "reason",
-            "elapsed", "timeout", "remaining",
+            "elapsed", "timeout", "remaining", "job_state", "archive_id", "archive_ref", "pollable",
             "partial_write", "applied_files", "uncertain", "interrupted", "denied", "declined", "next_offset",
             "has_more", "output_mode", "omitted_range", "skipped_range", "output_tail_end_offset",
             "next_column", "truncated", "scan_truncated", "skipped_files",

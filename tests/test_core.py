@@ -133,6 +133,14 @@ class AgentTests(StorageCase):
         fixed = [{"role": "system", "content": full + "\n\nWorkspace: example"}]
         core, feature = full.split("\n\n## MiniAgent features\n\n")
         self.assertIn("## Permissions", core)
+        self.assertIn('## MiniAgent limitations', core)
+        self.assertIn('one image or audio clip at a time', core)
+        self.assertIn('Recommend Codex', core)
+        self.assertIn('preflight all targets', core)
+        self.assertIn('real user path', core)
+        descriptions = {item['function']['name']: item['function']['description'] for item in SCHEMAS}
+        for name in ('view_image', 'listen_audio'):
+            self.assertIn('No batches', descriptions[name])
         self.assertIn("SKILL.md", feature)
         self.assertEqual(len(feature.splitlines()), 1)
         self.assertNotIn("No newline at end of file", full)

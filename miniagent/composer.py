@@ -490,8 +490,12 @@ def register_composer_bindings(bindings, pastes, *, get_width, get_prefix_width,
         buffer = event.current_buffer
         if buffer.selection_state is not None:
             buffer.cut_selection()
-        inserted = pastes.insert(event.data, collapse=bool(reading() and not secret()))
-        buffer.insert_text(inserted)
+        # Some consoles wrap an IME commit (including punctuation) as a paste.
+        # Insert short single-line text literally. Never replay it as key bindings.
+        text = event.data
+        if len(text) > pastes.threshold or '\r' in text or '\n' in text:
+            text = pastes.insert(text, collapse=bool(reading() and not secret()))
+        buffer.insert_text(text)
         pastes.prune(buffer.text)
         vertical_state["preferred_col"] = None
 

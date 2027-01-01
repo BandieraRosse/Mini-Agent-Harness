@@ -14,6 +14,7 @@ from ..tool_errors import ToolError, tool_failure
 from ..budget import EDIT_TOOLS
 from ..edit_recovery import edit_result
 from ..change_tracker import ChangeTracker
+from ..job_history import lookup
 from ..skills import CatalogWindow
 
 
@@ -162,7 +163,7 @@ SCHEMAS = [
             {"id": {"type": "integer", "minimum": 1},
              "offset": {"type": "integer", "minimum": 0, "description": "Char offset"},
              "limit": {"type": "integer", "minimum": 1, "maximum": 24000}}, ["id"]),
-    _schema("read_tool_result", "Page an archived tool result by result_ref.",
+    _schema("read_tool_result", "Page an archived result by tool_call_id (result_ref or archive_ref), not a job_id.",
             {"tool_call_id": _string("Call ID / result_ref"),
              "offset": {"type": "integer", "minimum": 0, "description": "Char offset"},
              "limit": {"type": "integer", "minimum": 1, "maximum": 24000}}, ["tool_call_id"]),
@@ -195,12 +196,12 @@ SCHEMAS = [
              "max_tokens": {"type": "integer", "minimum": 128, "maximum": READ_FILE_EXPLICIT_MAX_TOKENS,
                             "description": f"Estimated body cap (default {READ_FILE_DEFAULT_MAX_TOKENS}); raise for a known larger region."},
              "column": {"type": "integer", "minimum": 0, "description": "Start char on first line"}}, ["path"]),
-    _schema('listen_audio', 'Listen to a local PCM WAV (optional time range) or whole MP3. Up to 4 MiB / 20 min per clip.',
+    _schema('listen_audio', 'Inspect one local PCM WAV clip (optional range) or whole MP3. Up to 4 MiB / 20 min. No batches; record findings before continuing.',
             {'path': _string('Audio file path'),
              'start_seconds': {'type': 'number', 'minimum': 0, 'maximum': 4294967295},
              'duration_seconds': {'type': 'number', 'minimum': 0.1, 'maximum': 1200}}, ['path']),
-    _schema("view_image", "Inspect a local PNG, JPEG or WebP. Batch related images together. Only consecutive image-only batches "
-            "may retain the last two batches within budget. Record findings before other work; previously_attached is not a failure.",
+    _schema("view_image", "Inspect one local PNG, JPEG or WebP. No batches; record findings before continuing. "
+            "previously_attached is not a failure.",
             {"path": {"type": "string"},
              "detail": {"type": "string", "enum": ["high", "original"],
                         "description": "high (default) or original"}}, ["path"]),
@@ -209,14 +210,14 @@ SCHEMAS = [
              "content": {"type": "string"}}, ["path", "content"]),
     _schema("edit_file", "Apply non-overlapping unique replacements atomically to a UTF-8 file (supports absolute, ~/ or ..).",
             {"path": {"type": "string"},
-             "reuse": _string("One-use preflight token: supply corrections only, in failed_indices order"),
+             "reuse": _string("One-use token for this file and turn: corrections only, in failed_indices order"),
              "edits": {"type": "array", "items": EDIT_ITEM, "minItems": 1, "maxItems": 64,
                        "description": "Non-overlapping edits on original text"}},
             ["path", "edits"]),
     _schema("run_command", "Run shell command (waits until exit; poll_command with job_id if running).",
             {"command": {"type": "string"}, "cwd": _string("Dir, default '.'"),
              "then": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 7,
-                      "description": "Further checks in fresh shells; foreground task, stops on failure"},
+                      "description": "1–7 more commands in fresh shells; task only, no sudo. Shared timeout; stops on failure. background=true returns one job_id."},
              "continue_on_error": {"type": "boolean", "description": "Continue then after nonzero exit; still fails"},
              "sudo": {"type": "boolean", "description": "Root shell after /sudo grant"},
              "timeout": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400, "description": "Seconds (default 600; service/launch 86400)"},
@@ -266,6 +267,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, Au
             **spec["properties"], "wait_ms": {"type": "integer", "minimum": 0},
             "wait_for_completion": {"type": "boolean"}}}
         self.session = None
+        self._pending_edits = {}
         self.changes = ChangeTracker()
 
     def permitted(self, name):
@@ -377,7 +379,7 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, Au
     def bind_session(self, session):
         if self.session is not session:
             self.changes = ChangeTracker()
-            self._pending_edits = None
+            self._pending_edits.clear()
             self._catalog_window = None
         self.session = session
 
@@ -402,6 +404,10 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, Au
                     end = min(len(content), offset + limit)
                     return {"ok": True, "tool_call_id": tool_call_id, "content": content[offset:end],
                             "next_offset": end, "truncated": end < len(content), "total_chars": len(content)}
+        if history := lookup(self.session, tool_call_id):
+            return tool_failure('NOT_FOUND', 'This is a job_id, not a tool_call_id.',
+                                archive_id=history['archive_id'], archive_ref=history['archive_ref'],
+                                next_action='Use archive_ref as tool_call_id or archive_id with read_history.')
         raise ToolError("No archived result for this tool_call_id.", "NOT_FOUND")
 
     def execute(self, name: str, arguments: dict) -> dict:

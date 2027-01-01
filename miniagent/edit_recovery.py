@@ -25,7 +25,10 @@ def edit_result(name, result, can_repair=False):
     action, reread = ACTIONS[code]
     if code == 'EDIT_CONFLICT':
         reason = result.setdefault('reason', 'file_changed')
-        if reason == 'overlap':
+        if reason == 'preflight_expired':
+            action, reread = 'resubmit_full_batch', True
+            result['next_action'] = 'Reread and submit the full batch without reuse. No file change was inferred.'
+        elif reason == 'overlap':
             action, reread = 'merge_overlapping_edits', False
             result['next_action'] = 'Combine overlapping changes against the same original text.'
         elif reason == 'empty':
