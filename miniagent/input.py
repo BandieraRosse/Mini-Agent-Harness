@@ -35,7 +35,7 @@ COMMON = frozenset("clear resume status model permissions skills search settings
 COMMANDS = (
     Command("clear", "清空当前对话并开始新会话"),
     Command("resume", "搜索、恢复和管理会话，任务中只读预览", "[ID|latest|manage]", ("latest", "manage")),
-    Command("status", "查看会话、接口与能力"),
+    Command("status", "查看模型、权限、目录与会话"),
     Command("model", "切换 API 来源、模型与思考档位", "[名称 [档位]|refresh]"),
     Command("permissions", "查看或切换操作权限", "[ask|trust|read-only|rules|reset]", ("ask", "trust", "read-only", "rules", "reset"), ("approval",)),
     Command("session", "搜索并切换当前项目会话", "[关键词]"),
@@ -50,7 +50,7 @@ COMMANDS = (
     Command("thinking", "只调整当前模型的思考档位", "[档位]"),
     Command("skills", "刷新或管理 Skill", "[操作]"),
     Command("search", "查看或保存联网搜索和网页读取开关", "[auto|native|bing|exa|off]", ("auto", "native", "bing", "exa", "off", "on")),
-    Command("usage", "用量与诊断 · ← → 切换标签"),
+    Command("usage", "会话与工具用量 · ← → 切换标签"),
     Command("continue", "恢复等待结果、中断或达到轮次上限的任务"),
     Command("jobs", "查看当前进程及近期命令的状态"),
     Command("shell", "打开本地交互终端，输入 exit 返回会话"),

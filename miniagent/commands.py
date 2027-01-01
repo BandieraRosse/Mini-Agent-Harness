@@ -4,7 +4,7 @@ from .config import API_MODES, DISPLAYS, key_path, user_directory, write_private
 from .input import COMMON, MenuBack
 from .local_shell import open_shell, running_shell, shell_request
 from .model_menu import SWITCH_SOURCE, pick_model, thinking
-from .panels import Panel, TITLES, UsageTabs
+from .panels import Panel, TITLES, UsageTabs, summary_rows
 from .settings import edit_key, select_source
 from .ui import HELP
 
@@ -240,27 +240,19 @@ def _setting(app, action):
 def status_rows(app):
     ui, workspace, config, args = app.ui, app.workspace, app.config, app.args
     session, agent = app.session, app.agent
-    protocol = "Responses" if agent.client.config.uses_responses else "Chat Completions"
-    detail = f"{protocol} · 思考显示 {config.thinking_display}"
-    unit = "字符" if args.context_chars is not None else "tokens"
-    rows = []
-    if not ui.has_status_bar:
-        rows.extend([("模型", f"{config.provider}/{config.model} · 思考 {config.reasoning_effort}"),
-                     ("权限", f"{ui.approval} · 保存{'开启' if session.enabled else '关闭'}")])
-    rows.extend([("目录", str(workspace)),
-                 ("会话", f"{session.data['id']} · {session.data['status']} · {len(session.messages)} 条消息")])
+    permission = {'ask': '按需确认', 'read-only': '只读', 'trust': '信任项目'}
+    rows = [("模型", f"{config.provider}/{config.model} · 思考 {config.reasoning_effort}"),
+            ("权限", f"{permission.get(ui.approval, ui.approval)} · 自动保存{'开启' if session.enabled else '关闭'}"),
+            ("目录", str(workspace))]
     if session.data.get("agent_profile") and not ui.browser:
         rows.append(("配置预设", session.data["agent_profile"]))
     if goal := session.data.get("goal"):
         from .goals import summary
         rows.append(("目标", summary(goal) + " · " + goal["objective"][:120]))
-    rows.extend([("接口", detail), ("能力", capability_status(agent, args.vision, compact=True, search_visible=ui.browser)),
-                 ("限制", f"输入预算 {agent.input_budget:,} {unit} · 输出上限 {config.max_tokens:,} tokens")])
-    if not ui.has_status_bar or ui.browser:
-        stats = ui.statistics(include_compression=True).splitlines()
-        if not ui.has_status_bar:
-            rows.append(("估算", stats[0]))
-        rows.extend(zip(("用量", "压缩"), stats[1:]))
+    rows.extend([('', ''), ('会话', f"{session.data['id']} · {len(session.messages)} 条消息"),
+                 ('能力', capability_status(agent, args.vision, compact=True, search_visible=ui.browser))])
+    if not ui.has_status_bar:
+        rows.extend(zip(('估算', '用量'), ui.statistics().splitlines()))
     return [(key, ui._safe(value)) for key, value in rows]
 
 
@@ -568,7 +560,9 @@ def local(app, command, argument):
 def show_usage(app, argument, ui=None):
     from . import usage
     ui = ui or app.ui
-    if argument == "summary":
+    if argument == 'summary':
+        ui.status(summary_rows(app.ui))
+    elif argument == "diagnostics":
         ui.print(app.ui.statistics(include_compression=True))
         ui.print(capability_status(app.agent, app.args.vision))
     elif argument == "logs":
@@ -576,8 +570,8 @@ def show_usage(app, argument, ui=None):
     elif argument == 'windows':
         from .window_usage import show
         show(ui, app.session.data)
-    elif argument == "turns":
-        show_turn_statistics(ui, app.session)
+    elif argument in ('turns', 'turn_report'):
+        show_turn_statistics(ui, app.session, recent_first=argument == 'turns')
     elif argument == "performance":
         from .performance import report
         ui.print("\n".join(report(app.session.data)))
@@ -588,17 +582,18 @@ def show_usage(app, argument, ui=None):
     elif argument == 'history':
         ui.print('\n'.join(usage.report(usage.history(app.session))))
     else:
-        show_tool_statistics(ui, app.agent, argument == 'calls')
+        show_tool_statistics(ui, app.agent, argument == 'calls', concise=argument == 'tools')
 
 
-def show_turn_statistics(ui, session):
+def show_turn_statistics(ui, session, *, recent_first=True):
     turns = session.data.get("turn_usage", {})
     if not turns:
         ui.notice("暂无逐轮用量。旧会话的累计用量无法拆分。")
         return
-    ui.print("逐轮用量（按任务起始消息编号，仅含开始统计后收到的模型回复）")
+    ui.print('最近的任务在前，编号为任务起始消息。' if recent_first else
+             '逐轮用量（按任务起始消息编号，仅含开始统计后收到的模型回复）')
     rows = [("任务", "请求", "输入", "含缓存", "输出", "含推理")]
-    for key, row in sorted(turns.items(), key=lambda item: int(item[0])):
+    for key, row in sorted(turns.items(), key=lambda item: int(item[0]), reverse=recent_first):
         def count(field):
             if field not in row:
                 return "未知"
@@ -616,7 +611,7 @@ def show_turn_statistics(ui, session):
         ui.table(rows)
 
 
-def show_tool_statistics(ui, agent, details):
+def show_tool_statistics(ui, agent, details, *, concise=False):
     totals = {}
     automatic_polls = 0
     repeats = {}
@@ -640,14 +635,31 @@ def show_tool_statistics(ui, agent, details):
         ui.notice("当前会话没有匹配的工具调用。")
         return
     if not details:
-        _tool_totals(ui, totals, automatic_polls, repeats)
+        ranked = sorted(totals.items(), key=lambda item: (-(item[1][3] + item[1][4]), item[0]))
+        if concise:
+            _tool_summary(ui, ranked)
+        else:
+            _tool_totals(ui, ranked, automatic_polls, repeats)
+
+
+def _tool_summary(ui, ranked):
+    names = {'read_file': '读取文件', 'write_file': '写入文件', 'edit_file': '编辑文件',
+             'search_text': '搜索文本', 'list_directory': '查看目录', 'find_files': '查找文件',
+             'run_command': '执行命令', 'poll_command': '查询进程', 'cancel_command': '停止进程',
+             'web_fetch': '读取网页', 'web_search': '联网搜索', 'view_image': '查看图片',
+             'read_skill': '读取技能', 'read_history': '回读历史', 'read_tool_result': '回读结果'}
+    ui.print('按估算用量排序，含参数和返回结果。')
+    rows = [('工具', '估算 tokens', '调用', '失败')]
+    for name, (count, failed, unknown, args, result) in ranked:
+        failures = f'{failed}（另有 {unknown} 次未知）' if unknown else str(failed)
+        rows.append((names.get(name, name), f'{args + result:,}', count, failures))
+    ui.table(rows)
 
 
 def _tool_totals(ui, totals, automatic_polls, repeats):
     ui.print("会话工具统计（估算 token）")
     rows = [("工具", "次数", "失败", "未知", "参数", "结果", "合计", "备注")]
-    for tool, (count, failures, unknown, arguments, result) in sorted(
-            totals.items(), key=lambda item: (-(item[1][3] + item[1][4]), item[0])):
+    for tool, (count, failures, unknown, arguments, result) in totals:
         note = ""
         if tool == "poll_command":
             note = f"模型发起 {count - automatic_polls} 次 | 自动轮询 {automatic_polls} 次"

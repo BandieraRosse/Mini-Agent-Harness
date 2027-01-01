@@ -122,6 +122,26 @@ class ActivityDisplayTests(unittest.TestCase):
         self.ui.toggle_record(summary)
         self.assertIn('mixed', self.text())
 
+    def test_usage_summary_and_ranked_tools(self):
+        app = SimpleNamespace(ui=self.ui, agent=Mock())
+        self.ui.local_usage = dict(prompt=1250, completion=15, cached_missing=True, partial_history=True,
+                                   compression=dict(prompt=20), sent_bytes=1024)
+        summary = info_panel(app, '/usage', '').text()
+        self.assertIn('恢复后累计: 1,265 tokens', summary)
+        self.assertIn('输入: 1,250（含缓存 0+未知）', summary)
+        self.assertIn('压缩请求: 输入 20', summary)
+        self.assertIn('流量: 1.0 KiB', summary)
+        app.agent.tool_statistics.return_value = {
+            'call_a': dict(name='custom', arguments=2, result=5, outcome='unknown'),
+            'call_b': dict(name='read_file', arguments=1, result=2000, outcome='failed')}
+        panel = info_panel(app, '/usage', '', tab=1)
+        text = panel.text()
+        self.assertLess(text.index('读取文件  2,001  1  1'), text.index('custom  7  1  0（另有 1 次未知）'))
+        self.assertNotIn('call_b', text)
+        for width in (24, 48, 80):
+            rendered = ''.join(t for _, t in panel.fragments({'index': 0}, width))
+            self.assertTrue(all(get_cwidth(line) <= width for line in rendered.splitlines()))
+
     def test_width_and_panel_isolation(self):
         app = SimpleNamespace(ui=self.ui, processes=Mock(), skills=Mock(), session=Mock())
         app.session.recent_logs.return_value = ['diagnostic']

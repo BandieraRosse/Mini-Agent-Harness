@@ -25,6 +25,7 @@ STYLES = {
     'tool.command': 'bold', 'diff.add': 'ansigreen', 'diff.remove': 'ansired',
     'diff.header': 'ansicyan', 'user': 'bg:#34373d #e5e7eb', 'divider': 'ansibrightblack', 'notice': 'ansibrightblack',
     'error': 'ansired', 'heading': 'bold', 'toolbar': 'reverse',
+    'tab': '#b4bdce', 'tab-active': 'bg:#94e2d5 #18242b bold',
     'path': '#89b4fa', 'session-title': '#cba6f7', 'md.code': '#7dcfff', 'md.link': '#70a5fd underline',
     'md.h1': '#ffb86c bold', 'md.h2': '#e5a567 bold', 'md.h3': '#e5c07b bold',
     'md.strong': '#ff8080 bold', 'md.lead': '#ffb86c bold', 'md.emphasis': '#c4a7e7 italic',

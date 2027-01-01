@@ -69,8 +69,8 @@ def capability_status(agent, vision, *, compact=False, search_visible=False):
     video = allows_video(config, vision)
     if compact:
         media = '、'.join(name for name, on in [('图片', supported(config, vision)), ('音频', audio), ('视频', video)] if on)
-        network = '' if search_visible else f' · 搜索 {search}'
-        return f'编辑 {grammar_status(config, disabled, names)}{network} · 媒体 {media or "关闭"}'
+        network = '' if search_visible else f'搜索 {search} · '
+        return f'{network}媒体 {media or "关闭"}'
     return (f'编辑格式 {grammar_status(config, disabled, names)} · Responses Grammar 路由'
             f'{"已验证" if verified else "未验证"} · 搜索 {search} · '
             f'图片 {"启用" if supported(config, vision) else "关闭"} · '

@@ -55,9 +55,9 @@ class BrowserChecks(StorageCase):
         card = web.request("/run", dict(session=state["session"], text="/status"))["statusCard"]
         self.assertFalse(web.busy)
         self.assertIn(str(self.root), card)
-        self.assertIn("其中压缩请求", card)
-        self.assertNotIn("模型:", card)
-        self.assertNotIn("权限:", card)
+        self.assertNotIn("其中压缩请求", card)
+        self.assertIn("模型:", card)
+        self.assertIn("权限:", card)
         self.assertNotIn("上下文 ≈", card)
         self.assertEqual(set(state["shortcuts"]), {"/status", "/usage", "/compact", "/skills"})
         self.assertEqual(web.state(None)["events"], state["events"])
@@ -65,8 +65,9 @@ class BrowserChecks(StorageCase):
         tabs = web.request('/run', query)['tabs']
         window = web.request('/run', dict(query, usageTab=tabs.index('窗口')))
         self.assertIn('#1 当前', window['statusCard'])
-        card = web.request('/run', dict(query, usageTab=tabs.index('预算')))
-        self.assertIn("其余固定请求", card["statusCard"])
+        self.assertEqual(tabs, ['概览', '工具', '逐轮', '窗口'])
+        with self.assertRaisesRegex(ValueError, '无效用量标签'):
+            web.request('/run', dict(query, usageTab=len(tabs)))
         self.assertEqual(web.state(None)["events"], state["events"])
         self.assertFalse(storage.workspace_root(self.root).exists())
 

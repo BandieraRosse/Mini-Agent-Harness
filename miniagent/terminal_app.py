@@ -121,16 +121,24 @@ def _menu_window(task_menu, frame, get_rows):
 
 
 def _menu_pane(terminal, menu_window, frame):
+    def tabs():
+        return getattr((frame.menu_request() or {}).get('panel'), 'tabs', None)
+
+    def width():
+        return terminal._app.output.get_size().columns - 4
+
     def heading():
         request = frame.menu_request() or {}
-        tabs = getattr(request.get('panel'), 'tabs', None)
-        if tabs:
-            return '  ' + tabs.heading(terminal._app.output.get_size().columns - 2)
+        if usage := tabs():
+            return '  ' + usage.heading(width())
         return '  ' + terminal._safe(request.get('label', ''))
     title = Window(FormattedTextControl(heading),
                    height=1, style='class:heading')
     gap = Dimension(min=0, preferred=1, max=1)
-    card = HSplit([Window(height=gap), title, menu_window, Window(height=gap)], style='class:input')
+    bar = FormattedTextControl(lambda: [('', '  '), *tabs().bar(width())])
+    navigation = ConditionalContainer(Window(bar, height=1, wrap_lines=False),
+                                      filter=Condition(lambda: tabs() is not None))
+    card = HSplit([Window(height=gap), title, navigation, menu_window, Window(height=gap)], style='class:input')
     return ConditionalContainer(card, filter=Condition(frame.choosing))
 
 

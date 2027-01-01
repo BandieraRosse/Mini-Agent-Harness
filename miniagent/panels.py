@@ -65,10 +65,32 @@ class Panel:
         return '\n'.join(lines)
 
 
+def summary_rows(ui):
+    from .transcript import usage_values
+    totals = ui.usage_provider() if ui.usage_provider else ui.local_usage
+    values = usage_values(totals)
+    label = '恢复后累计' if totals.get('partial_history') else '本会话累计'
+    rows = [(label, values['total'] + ' tokens'), ('输入', values['input']), ('输出', values['output'])]
+    if 'traffic' in values:
+        rows.append(('流量', values['traffic']))
+    if totals.get('compression'):
+        rows.append(('压缩请求', values['compression']))
+    if ui.context_provider:
+        used, limit = ui.context_provider()
+        rows.extend([('', ''), ('上下文', f'约 {used:,} / {limit:,}（{used / limit:.1%}）')])
+        window = ui.window_provider() if ui.window_provider else None
+        if window is not None:
+            rows.append(('自动压缩', f'还可用约 {max(0, limit - used):,} tokens · 已压缩 {ui.compaction_count()} 次'))
+            rows.append(('配置窗口', f'{window:,} tokens'))
+    return rows
+
+
 class UsageTabs:
-    pages = (('summary', '概览'), ('windows', '窗口'), ('turns', '逐轮'), ('tools', '工具'),
-             ('calls', '明细'), ('performance', '性能'), ('budget', '预算'), ('audit', '审计'),
-             ('history', '历史'), ('logs', '压缩日志'))
+    pages = (('summary', '概览'), ('tools', '工具'), ('turns', '逐轮'), ('windows', '窗口'))
+    # Piped output is also consumed by diagnostic scripts.
+    export_pages = (('diagnostics', '概览'), ('windows', '窗口'), ('turn_report', '逐轮'), ('tool_report', '工具'),
+                    ('calls', '明细'), ('performance', '性能'), ('budget', '预算'), ('audit', '审计'),
+                    ('history', '历史'), ('logs', '压缩日志'))
 
     def __init__(self, app, render):
         self.app = app
@@ -78,20 +100,25 @@ class UsageTabs:
     def page(self, index):
         if type(index) is not int or not 0 <= index < len(self.pages):
             raise ValueError('无效用量标签')
-        key, name = self.pages[index]
+        return self._render(*self.pages[index])
+
+    def _render(self, key, name):
         panel = Panel('会话用量 · ' + name, self.app.ui._safe, tables=self.app.ui.editor is not None)
         panel.tabs = self
         self.render(self.app, key, panel)
         return panel
 
     def heading(self, width):
-        labels = [name for _, name in self.pages]
-        labels[self.index] = f'【{labels[self.index]}】'
-        prefix = f'用量 {self.index + 1}/{len(labels)}  '
-        full = prefix + '  '.join(labels)
-        if get_cwidth(full) <= width:
-            return full
-        return prefix + '← ' + labels[self.index] + ' →'
+        title = f'会话用量  {self.index + 1}/{len(self.pages)}'
+        hint = '    ← → 切换'
+        return title + hint if get_cwidth(title + hint) <= width else title
+
+    def bar(self, width):
+        items = [('class:tab-active', f'【{name}】') if i == self.index else ('class:tab', f'  {name}  ')
+                 for i, (_, name) in enumerate(self.pages)]
+        if sum(get_cwidth(text) for _, text in items) <= width:
+            return items
+        return [('', '← '), items[self.index], ('', ' →')] if width >= 12 else [items[self.index]]
 
     def switch(self, menu, request, app, step):
         self.index = (self.index + step) % len(self.pages)
@@ -115,9 +142,9 @@ class UsageTabs:
     def plain(self, ui):
         if ui.tty:
             selected = ui.choose('会话用量', [(i, name) for i, (_, name) in enumerate(self.pages)], default=0)
-            indices = [] if selected is None else [selected]
+            pages = [] if selected is None else [self.pages[selected]]
         else:
-            indices = range(len(self.pages))
-        for index in indices:
-            panel = self.page(index)
+            pages = self.export_pages
+        for key, name in pages:
+            panel = self._render(key, name)
             ui.print(panel.title + '\n' + panel.text())

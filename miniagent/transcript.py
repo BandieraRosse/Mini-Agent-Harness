@@ -27,7 +27,7 @@ def format_duration(seconds):
     return f'{secs}s'
 
 
-def usage_statistics(context, totals, include_compression):
+def usage_values(totals):
     def count(key, source):
         value = f"{source.get(key, 0):,}"
         return value + '+未知' if source.get(key + '_missing') else value
@@ -37,17 +37,26 @@ def usage_statistics(context, totals, include_compression):
         missing = source.get('prompt_missing') or source.get('completion_missing')
         return f"{value:,}" + ('+未知' if missing else '')
 
-    label = '自恢复起累计' if totals.get('partial_history') else '本会话累计'
-    lines = [context, f"{label} {total(totals)} · 输入 {count('prompt', totals)}"
-             f"（含缓存 {count('cached', totals)}）· 输出 {count('completion', totals)}"
-             f"（含推理 {count('reasoning', totals)}）"]
+    values = {'total': total(totals),
+              'input': f"{count('prompt', totals)}（含缓存 {count('cached', totals)}）",
+              'output': f"{count('completion', totals)}（含推理 {count('reasoning', totals)}）"}
     if 'sent_bytes' in totals:
         sent, received = totals['sent_bytes'], totals.get('received_bytes', 0)
-        lines[1] += f' · 流量 {byte_count(sent + received)}（↑ {byte_count(sent)} · ↓ {byte_count(received)}）'
+        values['traffic'] = f'{byte_count(sent + received)}（↑ {byte_count(sent)} · ↓ {byte_count(received)}）'
+    compact = totals.get('compression', {})
+    values['compression'] = f"输入 {count('prompt', compact)} · 输出 {count('completion', compact)}"
+    return values
+
+
+def usage_statistics(context, totals, include_compression):
+    values = usage_values(totals)
+    label = '自恢复起累计' if totals.get('partial_history') else '本会话累计'
+    line = f"{label} {values['total']} · 输入 {values['input']}· 输出 {values['output']}"
+    if 'traffic' in values:
+        line += ' · 流量 ' + values['traffic']
     if include_compression:
-        compact = totals.get('compression', {})
-        lines.append(f"其中压缩请求 · 输入 {count('prompt', compact)} · 输出 {count('completion', compact)}")
-    return '\n'.join(lines)
+        line += '\n其中压缩请求 · ' + values['compression']
+    return context + '\n' + line
 
 
 def usage_label(counts=None, *, compact=False, round_number=None):

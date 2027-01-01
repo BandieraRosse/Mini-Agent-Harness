@@ -54,18 +54,22 @@ class SessionManagementTests(StorageCase):
         self.assertIs(app.session, session)
         self.assertEqual(app.ui.draft, "unfinished")
 
-    def test_status_omits_footer_but_summary_retains_diagnostics(self):
+    def test_status_prioritizes_settings_and_summary_only_shows_usage(self):
         app = self.application()
         with patch.object(app.ui, "editor", Mock()):
             rows = dict(commands.status_rows(app))
-            self.assertEqual(set(rows), {"目录", "会话", "接口", "能力", "限制"})
+            self.assertEqual(list(rows), ['模型', '权限', '目录', '', '会话', '能力'])
+            self.assertNotIn('Grammar', rows['能力'])
             self.assertEqual(rows["目录"], str(self.root))
             self.assertIn(app.session.data["id"], rows["会话"])
             with self.assertRaisesRegex(ValueError, '不接受参数'):
                 commands.dispatch(app, '/usage summary')
             summary = commands.info_panel(app, "/usage", "").text()
-            self.assertIn("其中压缩请求", summary)
-            self.assertIn("Grammar 路由", summary)
+            self.assertIn('本会话累计: 0 tokens', summary)
+            self.assertIn('上下文:', summary)
+            self.assertNotIn('Grammar 路由', summary)
+            with self.assertRaisesRegex(ValueError, '无效用量标签'):
+                commands.info_panel(app, '/usage', '', tab=4)
         self.assertTrue({"模型", "权限", "估算", "用量"} <= dict(commands.status_rows(app)).keys())
 
     def test_running_commands_distinguish_panels_menus_and_idle_only_operations(self):

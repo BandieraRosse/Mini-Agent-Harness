@@ -180,6 +180,7 @@ class Workspace:
         card = {'statusCard': panel.text(), 'title': panel.title}
         if panel.tabs:
             card['tabs'] = [name for _, name in panel.tabs.pages]
+            card['title'] = f'会话用量  {tab + 1}/{len(card["tabs"])}'
         return card
 
     def _check_write(self):
