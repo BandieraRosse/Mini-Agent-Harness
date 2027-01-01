@@ -24,12 +24,14 @@ def acquire_lock(workspace, name, *, check_cancelled=None):
     return acquire_path_lock(directory / name, check_cancelled=check_cancelled)
 
 
-def acquire_path_lock(path, *, check_cancelled=None):
+def acquire_path_lock(path, *, check_cancelled=None, existing=False):
     """Serialize updates to state shared by multiple MiniAgent processes."""
     if path.resolve() != path or path.is_symlink():
         raise OSError(f"Unsafe MiniAgent lock path: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if not existing:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    flags = os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags if existing else flags | os.O_CREAT, 0o600)
     handle = os.fdopen(fd, "r+b", buffering=0)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):

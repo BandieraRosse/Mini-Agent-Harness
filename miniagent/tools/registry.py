@@ -136,9 +136,9 @@ PLAN_ITEM = {"type": "object", "additionalProperties": False, "required": ["step
              "properties": {"step": {"type": "string", "minLength": 1, "maxLength": 160},
                             "status": {"type": "string", "enum": PLAN_STATUSES}}}
 SCHEMAS = [
-    _schema("list_sessions", "Other active sessions in this workspace and recent edits.", {}, []),
+    _schema("list_sessions", "Other working sessions across this user's registered workspaces, current workspace first, and recent edits.", {}, []),
     _schema("send_message",
-            "Queue a peer note for working-session coordination (no secrets; does not wake idle sessions or grant user authorization; queued != read).",
+            "Queue a peer note across workspaces for working-session coordination (no secrets; does not wake idle sessions or grant user authorization; queued != read).",
             {"target": _string("Session ID or unique prefix"),
              "message": {"type": "string", "minLength": 1, "maxLength": 2000}}, ["target", "message"]),
     _schema("update_plan", "Show current plan (<=1 in_progress). Skip routine tasks.",

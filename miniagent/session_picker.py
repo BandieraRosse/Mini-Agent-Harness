@@ -33,7 +33,7 @@ def session_label(row, now, width, state=""):
 
 
 def resume_choices(session, *, sending=False, preview=False):
-    rows = session.list_saved()[:30]
+    rows = session.list_saved(brief=True)[:30]
     now = datetime.now().astimezone()
     for row in rows:
         if not sending or row["id"] != session.data["id"]:
@@ -83,22 +83,66 @@ class SessionPicker:
         self.ui = manager.app.ui
         self.query = query
         self.rows = {}
+        self.search_task = None
+        self.session = manager.session
         self.preview = preview_width is not None
         width = preview_width or (self.ui.editor.app.output.get_size().columns if self.ui.editor else 100)
         now = datetime.now().astimezone()
-        for row in manager.session.list_saved(searchable=True):
+        for row in self.session.list_saved(brief=True):
             state = row['id'][-8:] if self.preview else manager.state(row)
             if row["id"] == manager.session.data["id"] and manager.session.viewer:
                 state = "当前只读"
             row["group"], row["label"] = session_label(row, now, width - 4, state)
             self.rows[row["id"]] = row
+        if query.strip():
+            for identifier, row in self.rows.items():
+                row['search'] = self._body(identifier)
+
+    def _body(self, identifier):
+        try:
+            path = self.session.directory / f'{identifier}.json'
+            return self.session.saved_row(path, searchable=True)['search']
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return ''
+
+    async def _search(self, request, menu, app):
+        await asyncio.sleep(.12)
+        for identifier, row in self.rows.items():
+            if menu.request() is not request or not self.query.strip():
+                return
+            if 'search' in row:
+                continue
+            row['search'] = await asyncio.to_thread(self._body, identifier)
+            if menu.request() is not request:
+                return
+            if self.query.strip().casefold() in row['search']:
+                if accept := request.pop('accept_match', None):
+                    accept(identifier)
+                    return
+                selected = request['options'][request['index']][0]
+                self.filter(request, self.query)
+                request['index'] = next((i for i, item in enumerate(request['options']) if item[0] == selected), 0)
+                app.invalidate()
+        if request['options'][0][0] is None:
+            self.filter(request, self.query)
+            app.invalidate()
+
+    def search(self, request, text, menu, app):
+        request.pop('accept_match', None)
+        self.filter(request, text)
+        if self.search_task and not self.search_task.done():
+            self.search_task.cancel()
+        if text.strip() and any('search' not in row for row in self.rows.values()):
+            if request['options'][0][0] is None:
+                request['options'] = [(None, '正在搜索会话正文…')]
+            self.search_task = app.create_background_task(self._search(request, menu, app))
 
     def matches(self):
         options, headings = [], {}
         query = self.query.strip().casefold()
         group = None
         for identifier, row in self.rows.items():
-            if query and not (query in row["title"].casefold() or query in row["search"] or query in identifier):
+            if query and not (query in row["title"].casefold() or query in row.get('search', '') or query in identifier):
                 continue
             if group != row["group"]:
                 group = row["group"]
@@ -137,7 +181,10 @@ class SessionPicker:
             if isinstance(result, tuple):
                 _, selected = result
                 try:
-                    return self.manager.actions(self.rows[selected], back=True)
+                    row = self.rows[selected]
+                    if 'count' not in row:
+                        row = self.session.saved_row(self.session.directory / f'{selected}.json')
+                    return self.manager.actions(row, back=True)
                 except MenuBack:
                     continue
             if result != self.manager.session.data["id"] or self.manager.session.viewer:
@@ -218,4 +265,4 @@ def register_picker_keys(bindings, menu, finish):
             query += event.data
         else:
             return
-        picker.filter(request, query)
+        picker.search(request, query, menu, event.app)

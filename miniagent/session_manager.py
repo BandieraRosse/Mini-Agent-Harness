@@ -1,10 +1,11 @@
 """Session selection, single-writer handoff and read-only monitoring."""
 from contextlib import contextmanager
+from functools import cached_property
 import shutil
 from time import monotonic, sleep
 
 from .background import request_handoff
-from .locks import LockBusyError, acquire_lock
+from .locks import LockBusyError, acquire_lock, acquire_path_lock
 from .mailbox import folder
 from .collaboration import activity_path
 from .lifecycle import log_event
@@ -231,14 +232,22 @@ class SessionManager:
             if media.is_dir():
                 shutil.rmtree(media)
 
+    @cached_property
+    def _lock_directory(self):
+        return self.session.directory.parent / 'locks'
+
     def state(self, row):
         if row["id"] == self.session.data["id"] and not self.session.viewer and self.session.enabled:
             return "当前"
         try:
-            with acquire_lock(self.app.workspace, f"session-{row['id']}.lock"):
-                return "中断" if row["status"] in ("interrupted", "running", "waiting_jobs") else "已保存"
+            path = self._lock_directory / f"session-{row['id']}.lock"
+            with acquire_path_lock(path, existing=True):
+                pass
         except LockBusyError:
             return "运行中" if row["status"] in ("running", "waiting_jobs") else "已连接"
+        except FileNotFoundError:
+            pass  # A display-only probe must not create locks or update manifests.
+        return "中断" if row["status"] in ("interrupted", "running", "waiting_jobs") else "已保存"
 
     def menu(self, query=""):
         rows = self.session.list_saved(all_sessions=True)

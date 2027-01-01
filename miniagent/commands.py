@@ -407,6 +407,8 @@ def bind_completer(app, completer):
     from . import goal_commands
     from .session_picker import SessionChoices
     from .running_commands import NAMES
+    if getattr(app, 'interactive', False) and not app.args.manager:
+        app.session.catalog.prewarm(app.session)
     completer.menu = lambda: menu_names(app)
     completer.allowed = lambda name: not app.ui._busy or name in NAMES
     completer.skill_choices = app.skills.list
@@ -655,7 +657,7 @@ def _tool_totals(ui, totals, automatic_polls, repeats):
 
 
 def show_sessions(ui, session):
-    items = session.list_saved()
+    items = session.list_saved(brief=True)
     if not items:
         ui.notice("当前项目没有保存的会话。")
     for item in items[:30]:

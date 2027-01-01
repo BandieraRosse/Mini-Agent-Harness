@@ -61,15 +61,15 @@ def activity_path(session, identifier):
     return checked(workspace_root(session.workspace) / "activity" / (identifier + ".json"))
 
 
-def _active(session, identifier):
+def _active(workspace, identifier):
     try:
-        with acquire_lock(session.workspace, f"session-{identifier}.lock"):
+        with acquire_lock(workspace, f"session-{identifier}.lock"):
             return False
     except LockBusyError:
         return True
 
 
-def _peer(session, path):
+def _peer(workspace, path):
     if checked(path).stat().st_size > 64000:
         return
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -78,21 +78,23 @@ def _peer(session, path):
         return
     cutoff = time.time() - 600
     recent = {k: t for k, t in edits.items() if isinstance(t, (int, float)) and t > cutoff}
-    active = data["running"] is True and _active(session, path.stem)
+    active = data["running"] is True and _active(workspace, path.stem)
     if active or recent:
         return {"id": path.stem, "title": data["title"], "running": bool(active), "edits": recent}
 
 
-def peers(session):
+def peers(session, workspace=None):
+    # Conflict detection deliberately defaults to this workspace only.
+    workspace = workspace or session.workspace
     try:
-        directory = checked(workspace_root(session.workspace) / "activity")
+        directory = checked(workspace_root(workspace) / "activity")
     except (OSError, ValueError):
         return
     for path in directory.glob("*.json"):
         if path.stem == session.data["id"] or not re.fullmatch(r"[\w-]+", path.stem):
             continue
         try:
-            if row := _peer(session, path):
+            if row := _peer(workspace, path):
                 yield row
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             continue

@@ -536,6 +536,42 @@ def _compact_body(record, result, failed, width, interactive, generic_exit):
     yield from _output_preview(result, failed, generic_exit, width, interactive)
 
 
+def _peer_location(row, detailed):
+    path = str(row.get('workspace', ''))
+    return path if detailed else path.rstrip('/\\').replace('\\', '/').split('/')[-1]
+
+
+def _peer_rows(rows, detailed):
+    short = [str(row.get('id', '')).rsplit('-', 1)[-1] for row in rows]
+    for row, suffix in zip(rows if detailed else rows[:5], short):
+        identifier = row.get('id') if detailed or short.count(suffix) > 1 else suffix
+        yield f"{row.get('title') or '未命名'} · {_peer_location(row, detailed)} · {identifier}"
+        if detailed:
+            for path in row.get('recent_edits', []):
+                yield f'近期编辑：{path}'
+
+
+def _peer_body(name, result, detailed, width):
+    def line(value):
+        text = ' '.join(terminal_text(value).split())
+        return 'class:tool.muted', '  │ ' + (text if detailed else _clip(text, max(8, width - 4))) + '\n'
+
+    if name == 'send_message':
+        yield line(f"已投递（不表示已读） · {result.get('target', '')} · {_peer_location(result, detailed)}")
+        return
+    rows = [row for row in result.get('sessions', []) if isinstance(row, dict)]
+    if not rows:
+        yield line('当前没有其他工作会话')
+        return
+    yield line(f"发现{'至少 ' if result.get('truncated') else ''}{len(rows)} 个工作会话")
+    for text in _peer_rows(rows, detailed):
+        yield line(text)
+    if not detailed and len(rows) > 5:
+        yield line(f'另 {len(rows) - 5} 个已折叠 · Ctrl+T 查看详情')
+    if result.get('truncated'):
+        yield line('已达返回上限，还有其他工作会话')
+
+
 def _tool_content(record, result, detailed, failed, width, interactive, generic_exit):
     if record.streaming and record.name == 'run_command' and not (detailed and record.preview_arguments):
         yield from _command_rows(record.args.get('command'), width, 'class:tool.command')
@@ -566,7 +602,10 @@ def _tool_body(record, result, detailed, failed, width, interactive):
     if result.get("error") and (detailed or not generic_exit):
         error = result["error"] if detailed else _short(result["error"], max(8, width - 4))
         fragments.extend(_block("错误", error, style="class:tool.error"))
-    fragments.extend(_tool_content(record, result, detailed, failed, width, interactive, generic_exit))
+    if record.name in ('list_sessions', 'send_message') and result.get('ok'):
+        fragments.extend(_peer_body(record.name, result, detailed, width))
+    else:
+        fragments.extend(_tool_content(record, result, detailed, failed, width, interactive, generic_exit))
     hint = result.get("guidance") or result.get("next_action")
     if hint and (detailed or not generic_exit):
         fragments.extend(_block("提示", hint))

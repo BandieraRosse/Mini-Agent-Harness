@@ -108,6 +108,53 @@ s.close()
         self.b.enabled = False
         self.assertFalse(self.tools.execute("list_sessions", {})["ok"])
 
+    def test_working_peers_across_projects_and_remote_mailbox(self):
+        from miniagent.presentation import ToolRecord, tool_fragments
+        root = self.root.parent / 'other'
+        root.mkdir()
+        other = Session(root, 'custom', 'fake')
+        self.addCleanup(other.close)
+        other.append({'role': 'user', 'content': '跨目录测试'})
+        remote = Collaboration(other, self.ui)
+        remote.publish()
+        local = Collaboration(self.a, self.ui)
+        local.publish()
+        result = self.tools.execute('list_sessions', {})
+        self.assertEqual([row['workspace'] for row in result['sessions']], [str(self.root), str(root)])
+        record = ToolRecord('list_sessions', {}, result)
+        text = ''.join(part for _, part in tool_fragments(record))
+        self.assertIn('跨目录测试', text)
+        self.assertIn('other', text)
+        self.assertIn(other.data['id'][-8:], text)
+        self.assertIn(str(root), ''.join(part for _, part in tool_fragments(record, detailed=True)))
+        args = dict(target=other.data['id'][-8:], message='coordination')
+        queued = self.tools.execute('send_message', args)
+        self.assertEqual(queued['status'], 'queued')
+        self.assertEqual(next(pending(other))[1]['message'], 'coordination')
+        self.assertFalse(list(pending(self.a)))
+        self.assertIn('已投递', ''.join(s for _, s in tool_fragments(ToolRecord('send_message', args, queued))))
+        remote.publish(running=False)
+        local.publish(running=False)
+        self.assertEqual(self.tools.execute('list_sessions', {})['sessions'], [])
+        remote.publish()
+        other.close()
+        self.assertEqual(self.tools.execute('list_sessions', {})['sessions'], [])
+
+    def test_remote_prefix_collision_does_not_deliver(self):
+        root = self.root.parent / 'another'
+        root.mkdir()
+        other = Session(root, 'custom', 'fake')
+        self.addCleanup(other.close)
+        suffix = self.a.data['id'][-8:]
+        other.data['id'] = 'other-' + suffix
+        other.append({'role': 'user', 'content': 'remote'})
+        with self.assertRaisesRegex(ValueError, '不唯一'):
+            send(self.b, suffix, 'ambiguous')
+        self.assertFalse(list(pending(other)))
+        self.assertFalse(list(pending(self.a)))
+        send(self.b, other.data['id'], 'exact')
+        self.assertEqual(next(pending(other))[1]['message'], 'exact')
+
     def test_cli_send_and_offline_delivery(self):
         with patch("miniagent.config.user_directory", return_value=self.root / "profile"):
             app = self.terminal_app(self.root)

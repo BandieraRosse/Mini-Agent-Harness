@@ -184,6 +184,44 @@ class SessionManagementTests(StorageCase):
         self.assertTrue(local.endswith("…"))
         self.assertLessEqual(get_cwidth(local), 24)
 
+    def test_brief_rows_use_existing_header_journal_and_no_extra_writes(self):
+        self.owner.append(dict(role='user', content='old'))
+        self.owner.append(dict(role='assistant', content='body ' * 4000))
+        self.owner.save()
+        listing = Session(self.root, 'custom', 'fake')
+        self.addCleanup(listing.close)
+        before = {p: p.stat().st_mtime_ns for p in self.owner.directory.parent.rglob('*')}
+        with patch('miniagent.session_catalog.read_checkpoint', side_effect=AssertionError('full parse')):
+            listing.catalog.prewarm(listing)
+            listing.catalog.worker.join(timeout=5)
+            self.assertFalse(listing.catalog.worker.is_alive())
+            self.assertIn(self.owner.path, listing.catalog.rows)
+            row, = listing.list_saved(brief=True)
+            self.assertNotIn('search', row)
+            self.assertNotIn('tokens', row)
+            self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.owner.directory.parent.rglob('*')})
+            with patch('miniagent.sessions.now', return_value='2027-01-02T03:00:00Z'):
+                self.owner.append(dict(role='assistant', content='journal'))
+            self.assertEqual(listing.list_saved(brief=True)[0]['updated_at'], '2027-01-02T03:00:00Z')
+            self.owner.data.update(title='new')
+            self.owner.save()
+            self.assertEqual(listing.list_saved(brief=True)[0]['title'], 'new')
+            self.owner.data.update(archived=True)
+            self.owner.save()
+            self.assertFalse(listing.list_saved(brief=True))
+        self.assertEqual(listing.list_saved(all_sessions=True)[0]['count'], 3)
+
+    def test_legacy_listing_cached_in_memory_without_rewriting(self):
+        self.owner.append(dict(role='user', content='old'))
+        path = self.owner.path
+        original = json.dumps(self.owner.data).encode()
+        path.write_bytes(original)
+        with patch('miniagent.session_catalog.read_checkpoint', wraps=read_checkpoint) as read:
+            self.assertEqual(self.owner.list_saved(brief=True)[0]['title'], 'old')
+            self.assertEqual(self.owner._resolve_id('latest'), self.identifier)
+            read.assert_called_once_with(path)
+        self.assertEqual(path.read_bytes(), original)
+
     def test_resume_orders_by_message_instant_and_shows_names(self):
         with patch("miniagent.sessions.now", return_value="2024-01-02T01:00:00+08:00"):
             self.owner.append(dict(role="user", content="较早任务"))

@@ -279,6 +279,9 @@ class TaskMenu:
                     finish()
                 return
             value = request['options'][request['index']][0]
+            if value is None and request.get('picker'):
+                request['accept_match'] = (lambda key: self.select(request, key)) if 'action' in request else finish
+                return
             if 'action' in request:
                 self.select(request, value)
             elif value is not None:

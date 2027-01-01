@@ -150,6 +150,34 @@ class LiveTerminalTests(LiveTerminalCase):
             self.assertEqual(colors, {"34373d"})
             self.assertEqual(env.ui._input_buffer.text, "")
 
+    def test_session_picker_loads_body_only_after_typing(self):
+        from unittest.mock import Mock
+        from miniagent.session_picker import SessionPicker
+
+        with self.terminal() as env:
+            session = Mock(data={'id': 'current'}, directory=Path.cwd(), viewer=False)
+            session.list_saved.return_value = [dict(id='abc', title='short', updated_at='')]
+            session.saved_row.return_value = dict(search='body keyword')
+            app = SimpleNamespace(ui=env.ui, session=session, load=Mock())
+            manager = SimpleNamespace(app=app, session=session, state=lambda row: '已保存')
+            picker = SessionPicker(manager, '')
+            session.saved_row.assert_not_called()
+            sent = []
+            def rendered(sender, text):
+                request = env.ui._request
+                if not request or not request.get('picker'):
+                    return
+                if not sent:
+                    sent.append('typing')
+                    env.pipe.send_text('keyword')
+                elif len(sent) == 1 and picker.query == 'keyword' and request['options'][0][0] == 'abc':
+                    sent.append('selected')
+                    env.pipe.send_text('\r')
+            self.observe(env.ui, rendered)
+            picker.run()
+            app.load.assert_called_once_with('abc')
+            session.saved_row.assert_called_once_with(Path.cwd() / 'abc.json', searchable=True)
+
     def test_session_picker_types_filters_and_returns_from_details(self):
         from unittest.mock import Mock
         from miniagent.session_manager import SessionManager

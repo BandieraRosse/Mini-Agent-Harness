@@ -62,10 +62,24 @@ def read_workspace(root):
     return path
 
 
-def workspaces():
+def registered_workspaces():
     for root in sorted((home() / "workspaces").glob("*")):
         try:
-            path = read_workspace(checked(root))
+            yield root, read_workspace(checked(root))
+        except (ValueError, OSError, KeyError, TypeError, RuntimeError):
+            continue
+
+
+def peer_workspaces(current):
+    yield current
+    for _, path in registered_workspaces():
+        if path != current and path.is_dir():
+            yield path
+
+
+def workspaces():
+    for root, path in registered_workspaces():
+        try:
             count = sum(1 for _ in checked(root / "sessions").glob("*.json"))
             yield {"path": str(path), "count": count, "exists": path.is_dir()}
         except (ValueError, OSError, KeyError, TypeError, RuntimeError):

@@ -1,4 +1,5 @@
-"""Peer discovery and asynchronous delivery in the current workspace."""
+"""Peer discovery and asynchronous delivery across registered workspaces."""
+from ..storage import peer_workspaces
 from ..collaboration import Collaboration, peers
 from ..job_history import handoff
 from ..mailbox import Inbox, send
@@ -60,9 +61,16 @@ class MessagingTools:
                     (name == "list_sessions" or not session.viewer and self.permission_mode() != "read-only"))
 
     def _list_sessions(self):
-        rows = [{"id": p["id"], "title": p["title"], "status": "running",
-                 "recent_edits": list(p["edits"])[-5:]} for p in peers(self.session) if p["running"]]
-        return {"ok": True, "sessions": rows[:32], "truncated": len(rows) > 32}
+        rows = []
+        for workspace in peer_workspaces(self.workspace):
+            for peer in peers(self.session, workspace):
+                if not peer['running']:
+                    continue
+                if len(rows) == 32:
+                    return {'ok': True, 'sessions': rows, 'truncated': True}
+                rows.append(dict(id=peer['id'], title=peer['title'], workspace=str(workspace),
+                                 status='running', recent_edits=list(peer['edits'])[-5:]))
+        return {'ok': True, 'sessions': rows, 'truncated': False}
 
     def _send_message(self, target, message):
         if self.collaboration and self.collaboration.sent >= 16:

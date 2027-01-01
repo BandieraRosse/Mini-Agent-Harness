@@ -1,4 +1,4 @@
-"""Workspace-local peer messages. Only the recipient's writer acknowledges mail."""
+"""Route peer messages to the recipient workspace. Only the recipient's writer acknowledges mail."""
 import json
 import re
 import threading
@@ -7,11 +7,31 @@ import uuid
 
 from .config import write_private
 from .locks import acquire_lock
-from .storage import checked, workspace_root
+from .storage import checked, peer_workspaces, workspace_root
 
 
 def folder(session, identifier):
     return checked(workspace_root(session.workspace) / "mailboxes" / identifier)
+
+
+def _recipient(session, target):
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', target):
+        raise ValueError('请指定有效的会话 ID。')
+    matches = []
+    for workspace in peer_workspaces(session.workspace):
+        directory = checked(workspace_root(workspace) / 'sessions')
+        for path in directory.glob('*.json'):
+            name = path.stem
+            if not (name.startswith(target) or name.rsplit('-', 1)[-1].startswith(target)):
+                continue
+            if re.fullmatch(r'[A-Za-z0-9_-]+', name) and not path.is_symlink() and path.is_file():
+                matches.append((workspace, name))
+    exact = [item for item in matches if item[1] == target]
+    if not matches:
+        raise ValueError(f'No saved session: {target}')
+    if len(exact or matches) != 1:
+        raise ValueError('会话 ID 不唯一，请输入完整 ID。')
+    return (exact or matches)[0]
 
 
 def send(session, target, message, check_cancelled=lambda: None):
@@ -20,21 +40,22 @@ def send(session, target, message, check_cancelled=lambda: None):
         raise ValueError("请启用会话保存，消息长度为 1–2000 字符。")
     if target == "latest":
         raise ValueError("请指定明确的目标会话 ID。")
-    target = session._resolve_id(target)
+    workspace, target = _recipient(session, target)
+    root = workspace_root(workspace)
     source = session.data["id"]
     if source == target:
         raise ValueError("不能向当前会话发送消息。")
     record = {"from": source, "title": session.redact(session.data.get("title") or "")[:64],
               "message": session.redact(message.strip())}
-    with acquire_lock(session.workspace, "mailbox.lock", check_cancelled=check_cancelled):
-        if not checked(session.directory / f"{target}.json").is_file():
+    with acquire_lock(workspace, "mailbox.lock", check_cancelled=check_cancelled):
+        if not checked(root / 'sessions' / f"{target}.json").is_file():
             raise ValueError("目标会话已删除。")
-        inbox = folder(session, target)
+        inbox = checked(root / 'mailboxes' / target)
         if sum(1 for _ in inbox.glob("*.json")) >= 64:
             raise ValueError("目标会话积压消息过多，请稍后再试。")
         key = f"{time.time_ns()}-{uuid.uuid4().hex}"
         write_private(checked(inbox / f"{key}.json"), json.dumps(record, ensure_ascii=False))
-    return {"ok": True, "target": target, "status": "queued", "message_id": key}
+    return {"ok": True, "target": target, "workspace": str(workspace), "status": "queued", "message_id": key}
 
 
 def pending(session):

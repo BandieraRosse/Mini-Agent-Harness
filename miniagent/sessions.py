@@ -19,6 +19,7 @@ from .security import Redactor
 from . import __version__, goals, window_usage
 from .processes import shell_description
 from .shell_info import shell_info
+from .session_catalog import SessionCatalog, listing, ordered_checkpoint
 from .session_journal import append_event, journal_path, read_checkpoint, read_journal, signature
 from .storage import checked, workspace_root
 from .tables import get_cwidth
@@ -208,6 +209,7 @@ class Session:
     def __init__(self, workspace, provider, model, *, save=True, redact=None):
         self.workspace = Path(workspace).resolve()
         self.enabled = save
+        self.catalog = SessionCatalog()
         self.image_memory = {}
         self.media_write_lock = threading.Lock()
         self.redact = redact or Redactor()
@@ -307,7 +309,7 @@ class Session:
             self.data["updated_at"] = now()
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         journal = journal_path(self.path)
-        text = json.dumps(self.redact.value(self.data), ensure_ascii=False, indent=2) + "\n"
+        text = json.dumps(ordered_checkpoint(self.redact.value(self.data)), ensure_ascii=False, indent=2) + "\n"
         fd, name = tempfile.mkstemp(prefix=".checkpoint-", dir=self.directory)
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
@@ -491,44 +493,37 @@ class Session:
             raise ValueError("诊断日志路径或大小无效")
         return [self.redact(line) for line in path.read_text(encoding="utf-8").splitlines()[:limit]]
 
-    def list_saved(self, *, all_sessions=False, searchable=False):
-        if not self.directory.exists():
+    def saved_row(self, path, *, searchable=False):
+        data = read_checkpoint(path)
+        if data.get('id') != path.stem or Path(data['workspace']) != self.workspace:
+            raise ValueError('Invalid session identity')
+        row = listing(path, data, self.redact)
+        if searchable:
+            row['search'] = _conversation_text(data['messages'])
+        return row
+
+    def list_saved(self, *, all_sessions=False, searchable=False, brief=False):
+        directory = self.directory
+        if not directory.exists():
             return []
         items = []
-        for path in sorted(self.directory.glob("*.json"), reverse=True):
-            if path.is_symlink():
+        for path in sorted(directory.glob('*.json'), reverse=True):
+            if path.is_symlink() or not re.fullmatch(r'[A-Za-z0-9_-]+', path.stem):
                 continue
             try:
-                data = read_checkpoint(path)
-                if not isinstance(data.get("workspace"), str) or Path(data["workspace"]) != self.workspace:
-                    continue
-                if data.get("id") != path.stem or not re.fullmatch(r"[A-Za-z0-9_-]+", path.stem):
-                    continue
-                if not all_sessions and (not data["messages"] or data.get("archived")):
-                    continue
-                row = self._listing(path, data)
-                if searchable:
-                    row["search"] = _conversation_text(data["messages"])
-                items.append(row)
-            except (ValueError, OSError, AttributeError, TypeError):
+                if brief and not (all_sessions or searchable):
+                    row = self.catalog.row(self, path)
+                else:
+                    row = self.saved_row(path, searchable=searchable)
+                if row and (all_sessions or (row.get('count', 1) and not row['archived'])):
+                    items.append(row)
+            except (ValueError, OSError, AttributeError, TypeError, KeyError, RecursionError):
                 continue
         return sorted(items, key=_activity_time, reverse=True)
 
-    def _listing(self, path, data):
-        title = data.get("title") or next((m.get("content", "") for m in data["messages"]
-                      if isinstance(m, dict) and m.get("role") == "user"), "")
-        if not isinstance(title, str) or not isinstance(data.get("updated_at", ""), str):
-            raise ValueError("Invalid session metadata")
-        stamp = data.get("last_message_at") or data.get("updated_at", "")
-        usage = data.get("usage") or {}
-        return dict(id=path.stem, updated_at=str(stamp), title=" ".join(self.redact(title).split())[:90],
-                          archived=bool(data.get("archived")), count=len(data["messages"]),
-                          status=data.get("status"), model=data.get("model"),
-                          tokens=sum(usage.get(k) or 0 for k in ("prompt", "completion")))
-
     def _resolve_id(self, identifier):
         if identifier == "latest":
-            items = self.list_saved()
+            items = self.list_saved(brief=True)
             if not items:
                 raise ValueError("No saved sessions in this project")
             identifier = items[0]["id"]

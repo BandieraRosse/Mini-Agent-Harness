@@ -18,7 +18,8 @@ class RunningSessionTests(LiveTerminalCase, StorageCase):
         with self.terminal() as env:
             reading, release, typed, listed = [threading.Event() for _ in range(4)]
             env.releases.append(release)
-            def slow_list():
+            def slow_list(*, brief):
+                self.assertTrue(brief)
                 reading.set()
                 release.wait(4)
                 return [dict(id='123', title='example', updated_at='')]
@@ -44,7 +45,7 @@ class RunningSessionTests(LiveTerminalCase, StorageCase):
             self.observe(env.ui, inspect)
             env.send(keys)
             self.assertEqual(env.ui.read(), '/resume 123')
-            session.list_saved.assert_called_once_with()
+            session.list_saved.assert_called_once_with(brief=True)
 
     def test_running_resume_filters_and_previews_without_switching_or_mutating(self):
         root = Path(os.environ['MINIAGENT_HOME'])
