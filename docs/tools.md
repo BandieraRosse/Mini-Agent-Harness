@@ -81,7 +81,9 @@
 
 `ok: true` 表示工具成功读取并保存了快照。每次组装模型请求时另加 `media_status`：`attached` 表示本次携带媒体，不代表模型已理解；`previously_attached`（`reason: previously_sent`）表示此前已附带、本次仅保留文字，不是读取失败；`omitted` 表示本次省略，查看 `reason` 和 `next_action`。同批重复观察可按 `attached_to` 找到实际携带媒体的调用 ID。`media_status` 不写入历史，`read_tool_result` 只回读文字。选取规则见[图片与请求预算](architecture.md#图片与请求预算)。
 
-受中转代理带宽限制，内置指令要求仅偶尔针对具体问题调用一次 `view_image` 或 `listen_audio`，每次只看一张图或听一段音频，先记录观察再继续，不反复读取未变媒体。批量、多图对比或反复视听建议用 Codex。底层仍支持只读并行，以下是既有附带规则，不是批量调用建议。连续几批只调用 `view_image` 时，优先发送新图，剩余预算可带上前两批中上次仍附带的图片，合计最多 12 张。用户追加消息、混用或切换工具会结束连续比较。转入其他工作前应记录观察结果。`listen_audio` 片段仍只随下一次工作请求发送。工作回复在本地记录本次附带的工具媒体调用 ID。`history_only` 表示没有发送记录，`auxiliary_request` 表示压缩或目标复核不带图片或音频。确需复查时只重读缺失部分。
+MiniAgent 的多模态能力尚未完全成熟。内置指令要求仅针对具体问题少量调用 `view_image` 或 `listen_audio`，每次只看一张图或听一段音频，立即记录观察结果，避免批量处理、反复检查和不必要的读取。
+
+底层仍支持只读并行，以下是既有附带规则，不是批量调用建议。连续几批只调用 `view_image` 时，优先发送新图，剩余预算可带上前两批中上次仍附带的图片，合计最多 12 张。用户追加消息、混用或切换工具会结束连续比较。转入其他工作前应记录观察结果。`listen_audio` 片段仍只随下一次工作请求发送。工作回复在本地记录本次附带的工具媒体调用 ID。`history_only` 表示没有发送记录，`auxiliary_request` 表示压缩或目标复核不带图片或音频。确需复查时只重读缺失部分。
 
 PCM WAV 返回 `bit_depth`、`source_duration_seconds` 和单段上限 `max_clip_seconds`。以实际 `start_seconds`、`duration_seconds` 为准；`end_of_file` 为假时用 `next_start_seconds` 继续，读完后它为 `null`。超过单段限制返回 `MEDIA_TOO_LARGE`，可按提示设置 `duration_seconds`。MP3 只读整段。图片超限会给出字节和像素上限。需要剪辑、转码或缩图时用项目脚本或经审批的命令，媒体工具不会执行外部程序。
 

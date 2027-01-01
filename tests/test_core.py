@@ -135,7 +135,13 @@ class AgentTests(StorageCase):
         self.assertIn("## Permissions", core)
         self.assertIn('## MiniAgent limitations', core)
         self.assertIn('one image or audio clip at a time', core)
-        self.assertIn('Recommend Codex', core)
+        limitations = core.split('## MiniAgent limitations', 1)[1]
+        self.assertIn('multimodal capabilities are not yet fully mature', limitations)
+        self.assertIn('only for targeted checks', limitations)
+        self.assertIn('record findings immediately', limitations)
+        self.assertIn('Avoid batch processing, repeated inspections', limitations)
+        self.assertNotIn('Codex', limitations)
+        self.assertNotIn('proxy bandwidth', limitations.lower())
         self.assertIn('preflight all targets', core)
         self.assertIn('real user path', core)
         descriptions = {item['function']['name']: item['function']['description'] for item in SCHEMAS}
