@@ -171,6 +171,34 @@ class TerminalTaskTests(LiveTerminalCase):
                 ui.run_action(work, allow_input=True)
             self.assertFalse(ui.has_pending_inputs())
 
+    def test_usage_left_right_switches_pages_in_real_panel(self):
+        from miniagent.panels import UsageTabs
+        with self.terminal() as env:
+            tabs = UsageTabs(SimpleNamespace(ui=env.ui), lambda app, key, panel: panel.print('page:' + key))
+            events = {key: threading.Event() for key in ('summary', 'windows', 'logs')}
+
+            def inspect(app, text):
+                info = app.menu_window.render_info
+                if info:
+                    line = ''.join(part[1] for part in info.ui_content.get_line(0)).strip()
+                    if line.startswith('page:'):
+                        events[line[5:]].set()
+
+            def keys():
+                self.wait(events['summary'])
+                env.pipe.send_text('\x1b[C')
+                self.wait(events['windows'])
+                env.pipe.send_text('\x1b[D\x1b[D')
+                self.wait(events['logs'])
+                env.pipe.send_text('\r')
+
+            self.observe(env.ui, inspect)
+            env.send(keys)
+            env.ui.show_panel(tabs.page(0))
+            self.assertEqual(tabs.index, len(tabs.pages) - 1)
+            self.assertIn('【压缩日志】', tabs.heading(36))
+            self.assertFalse(env.ui.has_pending_inputs())
+
     def test_running_panel_and_shell_do_not_cancel_or_enqueue(self):
         from miniagent import commands
         with self.terminal() as env, patch('miniagent.local_shell.foreground_terminal', return_value=True), \

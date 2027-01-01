@@ -18,7 +18,7 @@
     <p>输入开发任务，或先查看项目和会话信息。</p>
     <div class="choices"><button data-task="/status">查看状态 <code>/status</code></button>
     <button data-task="/skills">可用技能 <code>/skills</code></button>
-    <button data-task="/usage turns">逐轮用量 <code>/usage turns</code></button></div>
+    <button data-task="/usage">会话用量 <code>/usage</code></button></div>
   </div><div id="records"></div></div></section>
   <div class="column bottom">
     <div id="error" role="alert" hidden></div>
@@ -36,7 +36,7 @@
     <footer><span id="permission"></span><span id="saving"></span><button id="budget"></button></footer>
   </div>
 </main>
-<dialog id="details"><button class="x" aria-label="关闭">×</button><h2>会话详情</h2><pre></pre><progress></progress><div><button data-task="/compact">压缩上下文</button><button data-task="/usage turns">逐轮用量</button></div></dialog>
+<dialog id="details"><button class="x" aria-label="关闭">×</button><h2>会话详情</h2><div id="usage-tabs"></div><pre></pre><progress></progress><div><button data-task="/compact">压缩上下文</button><button data-task="/usage">会话用量</button></div></dialog>
 <dialog id="preview"><button class="x" aria-label="关闭">×</button><div></div></dialog>
 <dialog id="library">
   <button class="x" aria-label="关闭">×</button>

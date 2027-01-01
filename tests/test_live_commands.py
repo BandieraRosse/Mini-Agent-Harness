@@ -58,7 +58,7 @@ class LiveCommandTests(StorageCase):
         def initial(*args, **kwargs):
             self.run_local('/model deepseek-v4-pro high')
             self.run_local('/search off')
-            self.run_local('/thinking summary')
+            self.run_local('/settings')['select']('thinking')['select']('summary')
             self.run_local('/rename revised')
             self.run_local('/save')
             self.assertIs(app.agent.client, first)
@@ -78,6 +78,14 @@ class LiveCommandTests(StorageCase):
         self.assertEqual(roles, ['user', 'assistant', 'tool', 'assistant'])
 
     def test_menu_effort_reaches_next_review_and_retry_without_new_prompt(self):
+        self.check_effort('/model')
+
+    def test_thinking_reaches_next_review_and_retry_without_new_prompt(self):
+        self.check_effort('/thinking')
+        self.assertEqual(self.app.config.model, 'deepseek-v4-pro')
+        self.assertEqual(self.ui.thinking_display, 'auto')
+
+    def check_effort(self, command):
         app = self.app
         app.key = 'offline-test'
         app.interactive = True
@@ -90,14 +98,16 @@ class LiveCommandTests(StorageCase):
             if len(sent) in (1, 3):
                 return busy()
             if len(sent) == 2:
-                menu = self.run_local('/model')['select'](app.config.model)
-                menu['select'](next(value for value, label in menu['options'] if label == 'high'))
+                menu = self.run_local(command)
+                if command == '/model':
+                    menu = menu['select'](app.config.model)
+                menu['select'](next(value for value, label in menu['options'] if label == 'high' or value == 'high'))
                 self.run_local('/rename later')
                 return answer('done')
             return answer('{"status":"complete","reason":"verified"}')
         def wait(delay):
             level = 'low' if len(sent) == 1 else 'max'
-            self.run_local('/model deepseek-v4-pro ' + level)
+            self.run_local(('/model deepseek-v4-pro ' if command == '/model' else '/thinking ') + level)
         with patch.object(ChatClient, '_completion_response', side_effect=send), \
                 patch.object(ChatClient, '_sleep_retry', side_effect=wait):
             self.assertTrue(goals.pursue(app.agent, 'test'))
@@ -114,7 +124,8 @@ class LiveCommandTests(StorageCase):
         self.assertIn('echo test', self.run_local('/permissions rules')['panel'].text())
         self.run_local('/permissions reset')
         self.assertFalse(self.ui.approval_rules)
-        for text in ('/api chat', '/settings credentials', '/new', '/provider openai', '/model refresh'):
+        for text in ('/api chat', '/settings credentials', '/new', '/provider openai', '/model refresh',
+                     '/thinking summary', '/thinking high extra'):
             with self.assertRaises(ValueError):
                 self.run_local(text)
         self.run_local('/settings')['select']('disconnect')['select']('exit')

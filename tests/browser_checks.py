@@ -61,7 +61,11 @@ class BrowserChecks(StorageCase):
         self.assertNotIn("上下文 ≈", card)
         self.assertEqual(set(state["shortcuts"]), {"/status", "/usage", "/compact", "/skills"})
         self.assertEqual(web.state(None)["events"], state["events"])
-        card = web.request("/run", dict(session=state["session"], text="/usage budget"))
+        query = dict(session=state['session'], text='/usage')
+        tabs = web.request('/run', query)['tabs']
+        window = web.request('/run', dict(query, usageTab=tabs.index('窗口')))
+        self.assertIn('#1 当前', window['statusCard'])
+        card = web.request('/run', dict(query, usageTab=tabs.index('预算')))
         self.assertIn("其余固定请求", card["statusCard"])
         self.assertEqual(web.state(None)["events"], state["events"])
         self.assertFalse(storage.workspace_root(self.root).exists())

@@ -3,8 +3,8 @@ from .capabilities import capability_status
 from .config import API_MODES, DISPLAYS, key_path, user_directory, write_private
 from .input import COMMON, MenuBack
 from .local_shell import open_shell, running_shell, shell_request
-from .model_menu import SWITCH_SOURCE, pick_model
-from .panels import Panel, TITLES
+from .model_menu import SWITCH_SOURCE, pick_model, thinking
+from .panels import Panel, TITLES, UsageTabs
 from .settings import edit_key, select_source
 from .ui import HELP
 
@@ -256,7 +256,7 @@ def status_rows(app):
     return [(key, ui._safe(value)) for key, value in rows]
 
 
-def info_panel(app, command, argument):
+def info_panel(app, command, argument, *, tab=0):
     panel = Panel(TITLES[command], app.ui._safe, tables=app.ui.editor is not None)
     if command == "/status":
         panel.status(status_rows(app))
@@ -265,7 +265,9 @@ def info_panel(app, command, argument):
         if getattr(app, "agent", None) and app.agent.tools.rag_enabled:
             panel.print("/corpus help 管理语料库；/corpus embedding help 配置向量服务。")
     elif command in ("/usage", "/stats"):
-        show_usage(app, argument, panel)
+        if argument:
+            raise ValueError('/usage 不接受参数，请在面板中切换标签。')
+        return UsageTabs(app, show_usage).page(tab)
     elif command == "/jobs":
         show_jobs(panel, app.processes.list_jobs())
     elif command == "/logs":
@@ -358,7 +360,9 @@ def inspect_session(app, command, argument):
             return
         session.save()
         ui.notice(f"已保存 {session.path}" if session.enabled else "当前为 --no-save 模式，会话仅保存在内存。")
-    elif command in ("/api", "/thinking"):
+    elif command == '/thinking':
+        return thinking(app, argument)
+    elif command == '/api':
         mode_command(app, command, argument)
     elif command == "/search":
         search(app, argument)
@@ -509,6 +513,8 @@ def show_panel(app, command, argument):
     panel = info_panel(app, command, argument)
     if ui.editor is not None:
         ui.show_panel(panel)
+    elif panel.tabs:
+        panel.tabs.plain(ui)
     elif command == "/status":
         ui._write([('', panel.text() + '\n\n')])
     else:
@@ -557,6 +563,9 @@ def show_usage(app, argument, ui=None):
         ui.print(capability_status(app.agent, app.args.vision))
     elif argument == "logs":
         ui.print("\n".join(app.session.recent_logs()) or "当前工作目录暂无压缩诊断记录。")
+    elif argument == 'windows':
+        from .window_usage import show
+        show(ui, app.session.data)
     elif argument == "turns":
         show_turn_statistics(ui, app.session)
     elif argument == "performance":
@@ -566,19 +575,10 @@ def show_usage(app, argument, ui=None):
         ui.print("\n".join(usage.report(usage.summarize(app.session.data))))
     elif argument == "budget":
         ui.print("\n".join(usage.budget(app.agent)))
-    elif argument.split()[:1] == ["history"]:
-        _usage_history(ui, app.session, argument.split()[1:])
+    elif argument == 'history':
+        ui.print('\n'.join(usage.report(usage.history(app.session))))
     else:
-        show_tool_statistics(ui, app.agent, argument)
-
-
-def _usage_history(ui, session, parts):
-    from . import usage
-    if parts and (len(parts) != 1 or not parts[0].isdecimal() or len(parts[0]) > 4 or not int(parts[0])):
-        ui.notice("用法：/usage history [1-9999 天，按会话最后更新时间]")
-        return
-    rows = usage.history(session, int(parts[0]) if parts else None)
-    ui.print("\n".join(usage.report(rows)))
+        show_tool_statistics(ui, app.agent, argument == 'calls')
 
 
 def show_turn_statistics(ui, session):
@@ -606,14 +606,12 @@ def show_turn_statistics(ui, session):
         ui.table(rows)
 
 
-def show_tool_statistics(ui, agent, name):
+def show_tool_statistics(ui, agent, details):
     totals = {}
     automatic_polls = 0
     repeats = {}
     for call_id, call in agent.tool_statistics().items():
         tool = call["name"]
-        if name and tool != name:
-            continue
         row = totals.setdefault(tool, [0, 0, 0, 0, 0])
         arguments, result, outcome = call["arguments"], call["result"], call["outcome"]
         row[0] += 1
@@ -625,13 +623,14 @@ def show_tool_statistics(ui, agent, name):
         automatic_polls += automatic
         if call.get("repeat"):
             repeats[tool] = repeats.get(tool, 0) + 1
-        if name:
+        if details:
             source = "  自动轮询" if automatic else "  相同结果" if call.get("repeat") else ""
-            ui.print(f"{call_id}{source}  {outcome}  参数 {arguments:,} | 结果 {result:,}")
+            ui.print(f"{tool}  {call_id}{source}  {outcome}  参数 {arguments:,} | 结果 {result:,}")
     if not totals:
         ui.notice("当前会话没有匹配的工具调用。")
         return
-    _tool_totals(ui, totals, automatic_polls, repeats)
+    if not details:
+        _tool_totals(ui, totals, automatic_polls, repeats)
 
 
 def _tool_totals(ui, totals, automatic_polls, repeats):

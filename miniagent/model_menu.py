@@ -287,6 +287,43 @@ def _pick_effort(ui, config, families, choice, saved_effort):
     return choice, effort
 
 
+def thinking_options(app):
+    """Map only the active model's available levels to /model arguments."""
+    config = app.config
+    model = config.model
+    families = model_families(config, {model: '', **app.known_models})
+    for group, variants in families.values():
+        if model not in variants.values():
+            continue
+        if variants.keys() != {'auto'}:
+            current = next(k for k, v in variants.items() if v == model)
+            return current, {k: f'{variants[k]} auto' for k in EFFORT_ORDER if k in variants}
+        if not _supports_effort(model, group):
+            raise ValueError('当前模型不支持调整思考档位。')
+        return config.reasoning_effort, {k: f'{model} {k}' for k in effort_levels(config, model)}
+    raise ValueError('找不到当前模型的思考档位。')
+
+
+def thinking(app, argument, *, live=None, picker=None):
+    current, levels = thinking_options(app)
+    if not argument:
+        title = f'思考档位 · {app.ui._safe(app.config.model)}'
+        options = [(k, f'{EFFORT_LABELS[k]} · {k}' + ('（当前）' if k == current else '')) for k in levels]
+        if picker:
+            return picker(title, options, lambda k: live(app, levels[k]),
+                          index=list(levels).index(current) if current in levels else 0)
+        if app.ui.browser:
+            return app.ui.notice(f'当前档位 {current} · 可选：' + ' / '.join(levels))
+        argument = app.ui.choose(title, options, default=current)
+        if not argument:
+            return
+    if argument not in levels:
+        raise ValueError('用法：/thinking [' + '|'.join(levels) + ']')
+    if live:
+        return live(app, levels[argument])
+    app.change_model(levels[argument])
+
+
 def resolve_model_argument(config, menu, model, effort):
     """Map `/model <base> <effort>` to a gateway suffix variant when applicable."""
     effort = effort.strip()

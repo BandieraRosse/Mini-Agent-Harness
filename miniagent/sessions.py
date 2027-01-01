@@ -16,7 +16,7 @@ from .budget import add_usage, usage_counts
 from .locks import LockBusyError, acquire_lock
 from .lifecycle import log_event
 from .security import Redactor
-from . import __version__, goals
+from . import __version__, goals, window_usage
 from .processes import shell_description
 from .shell_info import shell_info
 from .session_journal import append_event, journal_path, read_checkpoint, read_journal, signature
@@ -223,7 +223,7 @@ class Session:
         self.data = {
             "version": 1, "id": datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8],
             "workspace": str(self.workspace), "provider": provider, "model": model,
-            "usage": {}, "created_at": now(), "updated_at": now(), "messages": [],
+            "usage": {}, "current_window": {}, "created_at": now(), "updated_at": now(), "messages": [],
             "summary": "", "context_start": 0, "context_preview_until": 0, "status": "idle",
         }
 
@@ -420,6 +420,7 @@ class Session:
         if not manual:
             goals.account(self, counts)
         add_usage(totals, counts)
+        window_usage.record(self.data, counts)
         if compact:
             compression = totals.get("compression", {}).copy()
             add_usage(compression, counts)
@@ -666,7 +667,7 @@ class Session:
                     or type(row.get("compactions", 0)) is not int
                     or not 0 <= row.get("compactions", 0) <= row["requests"] or row["requests"] < 1):
                 raise ValueError("Invalid turn usage entry")
-        for totals in (usage, usage.get("compression", {}), *turns.values()):
+        for totals in (usage, usage.get("compression", {}), *turns.values(), *window_usage.rows(data)):
             _validate_totals(totals)
 
 

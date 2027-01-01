@@ -128,9 +128,12 @@ class ActivityDisplayTests(unittest.TestCase):
         app.processes.list_jobs.return_value = []
         app.skills.errors = app.skills.entries = app.skills.list.return_value = []
         app.session.data = {}
-        for cmd, arg in (('/jobs', ''), ('/help', ''), ('/logs', ''), ('/skills', ''), ('/usage', 'turns')):
+        for cmd, arg in (('/jobs', ''), ('/help', ''), ('/logs', ''), ('/skills', '')):
             panel = info_panel(app, cmd, arg)
             self.assertTrue(panel.text())
+        self.assertFalse(self.ui.events)
+        panel = info_panel(app, '/usage', '', tab=2)
+        self.assertIn('暂无逐轮用量', panel.text())
         self.assertFalse(self.ui.events)
         panel = Panel("test", str)
         panel.status([('目录', '中文路径/' * 90)])

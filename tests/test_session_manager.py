@@ -61,7 +61,9 @@ class SessionManagementTests(StorageCase):
             self.assertEqual(set(rows), {"目录", "会话", "接口", "能力", "限制"})
             self.assertEqual(rows["目录"], str(self.root))
             self.assertIn(app.session.data["id"], rows["会话"])
-            summary = commands.info_panel(app, "/usage", "summary").text()
+            with self.assertRaisesRegex(ValueError, '不接受参数'):
+                commands.dispatch(app, '/usage summary')
+            summary = commands.info_panel(app, "/usage", "").text()
             self.assertIn("其中压缩请求", summary)
             self.assertIn("Grammar 路由", summary)
         self.assertTrue({"模型", "权限", "估算", "用量"} <= dict(commands.status_rows(app)).keys())
@@ -71,7 +73,7 @@ class SessionManagementTests(StorageCase):
         with patch.object(app.ui, "_busy", True):
             self.assertIn("status", commands.menu_names(app))
             self.assertNotIn("new", commands.menu_names(app))
-            for command in ("/status", "/usage summary", "/logs", "/help", "/skills"):
+            for command in ("/status", "/usage", "/logs", "/help", "/skills"):
                 panel = app.ui.running_command(command)
                 self.assertEqual((panel() if callable(panel) else panel)["kind"], "panel")
             for command in ("/jobs", "/permissions", "/settings", "/model"):
@@ -97,6 +99,17 @@ class SessionManagementTests(StorageCase):
                 work.assert_not_called()
                 commands.manage_jobs(app)
                 work.assert_called_once_with(app, "/cancel", "abc")
+
+    def test_thinking_changes_only_current_model_effort(self):
+        app = self.application()
+        app.change_model('deepseek-v4-pro high')
+        with patch.object(app.ui, 'choose', return_value='low') as picker:
+            commands.dispatch(app, '/thinking')
+            self.assertEqual(picker.call_args.kwargs['default'], 'high')
+        self.assertEqual((app.config.model, app.config.reasoning_effort), ('deepseek-v4-pro', 'low'))
+        with self.assertRaises(ValueError):
+            commands.dispatch(app, '/thinking off')
+        self.assertEqual(app.config.thinking_display, 'auto')
 
     def test_settings_and_resume_management_routes(self):
         app = self.application()

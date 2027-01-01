@@ -5,7 +5,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from . import __version__, profiles, rag
+from . import __version__, profiles, rag, window_usage
 from .api import APIError, ChatClient
 from .config import DEFAULT_OUTPUT_TOKENS, PROVIDERS, Preferences, load_api_key, load_exa_key, load_saved_api_key
 from .config import API_MODES, EFFORTS, DISPLAYS, GRAMMAR_MODES, SEARCH_MODES
@@ -449,9 +449,9 @@ class Application:
         ui.goal_provider = lambda: goals.progress(self.session)
         ui.context_provider = self.agent.context_usage
         ui.window_provider = lambda: self.agent.context_tokens if self.agent.context_chars is None else None
+        ui.compaction_count = lambda: window_usage.count(self.session.data)
         ui.usage_provider = lambda: self.session.data["usage"]
-        ui.turn_usage_provider = lambda: self.session.data.get("turn_usage", {}).get(
-            str((self.session.data.get("active_turn") or {}).get("start")))
+        ui.turn_usage_provider = lambda: window_usage.active_turn(self.session.data)
 
     def _session_config(self, initial):
         data, args = self.session.data, self.args

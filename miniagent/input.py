@@ -47,11 +47,10 @@ COMMANDS = (
     Command("rename", "重命名当前会话", "标题"),
     Command("archive", "归档会话", "[ID]"),
     Command("api", "查看或选择协议", "[auto|responses|chat]", ("auto", "responses", "chat")),
-    Command("thinking", "设置思考显示", "[auto|full|summary|off]", ("auto", "full", "summary", "off")),
+    Command("thinking", "只调整当前模型的思考档位", "[档位]"),
     Command("skills", "刷新或管理 Skill", "[操作]"),
     Command("search", "查看或保存联网搜索和网页读取开关", "[auto|native|bing|exa|off]", ("auto", "native", "bing", "exa", "off", "on")),
-    Command("usage", "查看工具统计、诊断与用量", "[工具名|summary|turns|performance|audit|history [天数]|budget|logs]",
-            ("summary", "turns", "performance", "audit", "history", "budget", "logs")),
+    Command("usage", "用量与诊断 · ← → 切换标签"),
     Command("continue", "恢复等待结果、中断或达到轮次上限的任务"),
     Command("jobs", "查看当前进程及近期命令的状态"),
     Command("shell", "打开本地交互终端，输入 exit 返回会话"),
@@ -84,7 +83,7 @@ def help_text():
             usage = f"/{command.name} {command.arguments}".rstrip()
             lines.append(f"{usage:<27} {command.description}")
     lines.extend(["/resume manage 管理归档与工作区；/skills help 查看 Skill 管理。",
-                  "/usage summary 精确用量；/usage logs 压缩诊断；/cancel JOB_ID 停止进程。"])
+                  "/usage 查看用量；/logs 压缩诊断；/cancel JOB_ID 停止进程。"])
     lines.extend([
         "",
         "增强输入：输入 / 显示菜单；↑/↓ 选择，Tab 补全，Enter 执行。",
@@ -240,6 +239,17 @@ class TaskMenu:
         from prompt_toolkit.filters import Condition
         panel = Condition(lambda: 'panel' in (self.request() or {}))
 
+        tabs_active = Condition(lambda: bool(getattr((self.request() or {}).get('panel'), 'tabs', None)))
+
+        @bindings.add('left', filter=tabs_active, eager=True)
+        @bindings.add('right', filter=tabs_active, eager=True)
+        def switch(event):
+            request = self.request()
+            tabs = request['panel'].tabs
+            step = -1 if event.key_sequence[-1].key == 'left' else 1
+            move_menu(-request['index'])
+            tabs.switch(self, request, event.app, step)
+
         @bindings.add('home', filter=panel, eager=True)
         @bindings.add('end', filter=panel, eager=True)
         def jump(event):
@@ -332,6 +342,8 @@ def menu_hint(request, choosing, live_card=None):
     if live_card is not None:
         return live_card.footer()
     if request and 'panel' in request:
+        if request['panel'].tabs:
+            return ' ← → 切换标签 · ↑↓ 滚动 · PgUp/PgDn 翻页 · Enter / Esc 关闭'
         return ' ↑↓ 滚动 · PgUp/PgDn 翻页 · Home/End 首尾 · Enter / Esc 关闭'
     if request and request.get('preview'):
         return ' 输入搜索 · ↑↓ 选择 · Enter 只读预览 · Esc 关闭'

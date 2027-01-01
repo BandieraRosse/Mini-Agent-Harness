@@ -147,7 +147,9 @@ def _settings(app, argument):
         return choose('运行中设置', options, lambda key: _settings(app, key))
     key, _, value = argument.partition(' ')
     if key == 'thinking':
-        return choose('思考内容显示', [(v, v) for v in DISPLAYS], lambda v: _mode(app, '/thinking', v))
+        def display(v):
+            _defer(app, '/settings thinking', lambda: _configure(app, lambda: app.set_mode(thinking_display=v)))
+        return choose('思考内容显示', [(v, v) for v in DISPLAYS], display)
     if key == 'markdown_mode':
         if not value:
             return choose('正文标记', commands.MARKDOWN_OPTIONS, lambda v: _settings(app, f'{key} {v}'),
@@ -208,11 +210,12 @@ _HANDLERS = {
     '/shell': commands.shell_menu, '/sudo': lambda app, arg: sudo_command(app, arg, running=True),
     '/send': _send, '/jobs': _jobs, '/cancel': _cancel,
     '/permissions': _permissions, '/approval': _permissions, '/model': _model,
+    '/thinking': lambda app, arg: model_menu.thinking(app, arg, live=_model, picker=choose),
     '/media': _media, '/image': _media, '/settings': _settings, '/compact': _compact,
     '/diff': lambda app, arg: lambda: workspace_diff.show(app, arg, running=True),
 }
 _DEFERRED = {'/rename', '/save'}
-_MODES = {'/thinking', '/search'}
+_MODES = {'/search'}
 NAMES = frozenset(name[1:] for name in set(_HANDLERS) | TITLES.keys() | _DEFERRED | _MODES)
 
 

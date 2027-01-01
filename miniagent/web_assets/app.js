@@ -157,7 +157,7 @@ function render(s) {
   $("#model").textContent=(s.agent?s.agent+" · ":"")+s.provider+" / "+s.model+" · "+s.effort;
   $("#manage").disabled=s.busy || s.viewer;
   const [used,total]=s.context;
-  $("#budget").textContent="上下文 ≈ "+used.toLocaleString()+" / "+total.toLocaleString();
+  $("#budget").textContent="上下文 ≈ "+used.toLocaleString()+" / "+total.toLocaleString()+" · 已压缩 "+s.compactions+" 次";
   if(!$("#details").open)$("#details pre").textContent=[s.workspace,s.session,s.status,s.stats].join("\n\n");
   $("progress").max=total;
   $("progress").value=used;
@@ -206,7 +206,22 @@ async function poll() {
   }catch(e){error(e.message)}
   finally{polling=false}
 }
-async function run(text) {
+function usageTabs(labels=[],index=0) {
+  const nav=$("#usage-tabs");
+  nav.replaceChildren(...labels.map((label,i)=>{
+    const button=document.createElement("button");
+    button.textContent=label;
+    button.disabled=i===index;
+    button.onclick=()=>run("/usage",i);
+    return button;
+  }));
+  $("#details").onkeydown=event=>{
+    if(!labels.length || !["ArrowLeft","ArrowRight"].includes(event.key))return;
+    event.preventDefault();
+    run("/usage",(index+(event.key==="ArrowLeft"?-1:1)+labels.length)%labels.length);
+  };
+}
+async function run(text,usageTab=0) {
   if(sending || state.busy || !text.trim())return;
   document.body.classList.remove("open");
   $("#details").close();
@@ -216,9 +231,10 @@ async function run(text) {
   const task=!text.trim().startsWith("/");
   const selected=files;
   try {
-    const result=await api("run",{text,files:task?await Promise.all(selected.map(encode)):[]});
+    const result=await api("run",{text,usageTab,files:task?await Promise.all(selected.map(encode)):[]});
     if(input.value===text){input.value="";input.style.height=""}
     if(result.statusCard){
+      usageTabs(result.tabs,usageTab);
       $("#details h2").textContent=result.title;
       $("#details pre").textContent=result.statusCard;
       $("#details").showModal();
@@ -260,6 +276,7 @@ $("#deny").onclick=()=>control("approve",{id:state.approval.id,allow:false});
 $("#commands").onclick=()=>$("#actions").hidden=!$("#actions").hidden;
 document.querySelectorAll("[data-task]").forEach(b=>b.onclick=()=>run(b.dataset.task));
 $("#budget").onclick=$("#info").onclick=()=>{
+  usageTabs();
   $("#details h2").textContent="会话详情";
   $("#details pre").textContent=[state.workspace,state.session,state.status,state.stats].join("\n\n");
   $("#details").showModal();

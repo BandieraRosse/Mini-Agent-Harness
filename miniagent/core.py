@@ -118,6 +118,9 @@ class Agent:
         return bounded
 
     def _save_context(self, **updates):
+        if 'context_start' in updates:
+            from .window_usage import checkpoint
+            updates.update(checkpoint(self.session.data))
         previous = {key: self.session.data[key] for key in updates if key in self.session.data}
         self.session.data.update(updates)
         try:

@@ -227,6 +227,13 @@ class SettingsTests(unittest.TestCase):
             "gpt-6.3-astra", "gemini-4-neon", "claude-opus-5-5", "claude-haiku-5-5", "gpt-image-2",
         ])
 
+        from miniagent.model_menu import thinking
+        app = Mock(config=config, known_models=menu)
+        thinking(app, 'low')
+        app.change_model.assert_called_once_with('claude-opus-5-5-low auto')
+        with self.assertRaises(ValueError):
+            thinking(app, 'max')
+
         # Multi-variant suffix family: menu highlights base entry, second step shows real tiers only.
         ui = Mock()
         ui.choose.side_effect = ["claude-opus-5-5", "medium"]

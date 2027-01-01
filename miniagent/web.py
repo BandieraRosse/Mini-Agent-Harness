@@ -129,7 +129,8 @@ class Workspace:
                          search=app.config.search_mode if app.args.search else None,
                          effort=app.config.reasoning_effort,
                          session=session.data["id"], status=session.data["status"], sessions=session.list_saved(),
-                         context=app.agent.context_usage(), stats=self.ui.statistics(include_compression=True),
+                         context=app.agent.context_usage(), compactions=self.ui.compaction_count(),
+                         stats=self.ui.statistics(include_compression=True),
                          viewer=session.viewer, resume=not session.viewer and app.agent.can_continue, vision=app.args.vision,
                          media={str(i): len(m["images"]["hashes"]) for i, m in enumerate(session.messages, 1)
                                 if m.get("images")})
@@ -163,9 +164,9 @@ class Workspace:
             raise ValueError("请先在终端 /settings 保存 API key，重启 Web 服务。")
         if batch:
             images.require_media(self.app.config, self.app.args.vision, batch)
-        if is_panel(command, text[len(command):].strip()):
-            panel = commands.info_panel(self.app, command, text[len(command):].strip())
-            return {"statusCard": panel.text(), "title": panel.title}
+        argument = text[len(command):].strip()
+        if is_panel(command, argument):
+            return self._panel_card(command, argument, data.get('usageTab', 0))
         self.base_revision = self.ui.revision
         self.base_events = len(self.ui.events) if command not in LOCAL else 0
         self.busy = True
@@ -173,6 +174,13 @@ class Workspace:
         self.worker = threading.Thread(target=self.run, args=(text, batch))
         self.worker.start()
         return {}
+
+    def _panel_card(self, command, argument, tab):
+        panel = commands.info_panel(self.app, command, argument, tab=tab)
+        card = {'statusCard': panel.text(), 'title': panel.title}
+        if panel.tabs:
+            card['tabs'] = [name for _, name in panel.tabs.pages]
+        return card
 
     def _check_write(self):
         if self.app.session.viewer:

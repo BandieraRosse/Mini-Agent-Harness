@@ -103,6 +103,9 @@ progress{width:100%;accent-color:var(--mint);margin-bottom:18px}
 .remove{color:#ffaba5}
 .hunk{color:#99bdff}
 nav button.selected:disabled{opacity:1}
+#usage-tabs{display:flex;flex-wrap:wrap;gap:4px}
+#usage-tabs:empty{display:none}
+#usage-tabs button:disabled{background:#233431;color:var(--mint);opacity:1}
 .literal{color:#a1dfce;font:14px/1.7 ui-monospace,Consolas,monospace;background:#1c262b}
 .strong{font-weight:700;color:#fff}
 .link{color:#a6caf9;text-decoration:underline}

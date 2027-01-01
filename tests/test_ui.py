@@ -288,6 +288,8 @@ class UITests(unittest.TestCase):
             terminal.usage({})
             terminal.usage({'prompt_tokens': 12, 'completion_tokens': 5})
         terminal.window_provider = lambda: 300000
+        terminal.compaction_count = lambda: 3
+        self.assertIn('已压缩 3 次', terminal.statistics(columns=100))
         self.assertIn('300,000/256,000', terminal.statistics())
         self.assertIn('配置窗口 300,000', terminal.statistics(include_compression=True))
         self.assertIn('距自动压缩 ≈0 tokens', terminal.statistics())

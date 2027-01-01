@@ -106,7 +106,7 @@ class CLIInteractionTests(StorageCase):
         self.assertEqual(results[1]["error_code"], "PATH_DENIED")
 
         status, output, requests, _ = self.invoke(
-            "/resume latest\n/usage\n/stats write_file\n/usage audit\n/usage history 7\n/usage budget\n/quit\n")
+            "/resume latest\n/usage\n/quit\n")
         self.assertIn("PATH_DENIED 1", output)
         self.assertIn("其余固定请求", output)
         self.assertIn("会话 1 · 跳过 0", output)
@@ -122,10 +122,12 @@ class CLIInteractionTests(StorageCase):
                           "input_tokens_details": {"cached_tokens": 0}}
         status, _, _, _ = self.invoke("one\ntwo\n/quit\n", [first, completion()])
         self.assertEqual(status, 0)
-        status, output, requests, _ = self.invoke("/resume latest\n/stats turns\n/quit\n")
+        status, output, requests, _ = self.invoke("/resume latest\n/usage\n/quit\n")
         self.assertEqual((status, requests), (0, []))
         self.assertIn("#1  请求 1 次 | 输入 1,200（含缓存 0） | 输出 13（含推理 未知）", output)
         self.assertIn("#3  请求 1 次 | 输入 未知", output)
+        self.assertIn('按压缩分窗', output)
+        self.assertIn('#1 当前  2  1,200+未知', output)
 
     def test_stats_distinguishes_automatic_polls_after_resume(self):
         session = Session(self.workspace, "custom", "fake")
@@ -139,7 +141,7 @@ class CLIInteractionTests(StorageCase):
             session.save()
         finally:
             session.close()
-        status, output, requests, _ = self.invoke("/resume latest\n/stats poll_command\n/quit\n")
+        status, output, requests, _ = self.invoke("/resume latest\n/stats\n/quit\n")
         self.assertEqual(status, 0)
         self.assertEqual(requests, [])
         self.assertIn("模型发起 1 次 | 自动轮询 1 次", output)

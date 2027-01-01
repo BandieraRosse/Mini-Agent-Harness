@@ -42,6 +42,7 @@ class CompressionTests(CompactionCase):
         self.agent.compact(True)
         self.assertEqual(self.client.complete.call_count, 2)
         self.assertNotIn("private original", str(self.client.complete.call_args))
+        self.assertEqual([r['requests'] for r in self.session.data['closed_windows']], [2])
         self.assertTrue(self.session.data["summary"].endswith("short"))
         self.assertEqual(self.session.active_refs(), {1: None, 2: None})
 
@@ -53,6 +54,36 @@ class CompressionTests(CompactionCase):
         self.assertTrue(self.session.data["context_failure"])
         self.assertEqual(self.session.active_refs(), {1: None, 2: None})
         self.assertIn("already ran", self.session.data["context_observation"])
+
+    def test_window_boundary_rolls_back_on_save_failure(self):
+        self.raw.append(dict(role='user', content='first'))
+        self.reply()
+        self.session.save = Mock(side_effect=OSError('checkpoint failed'))
+        with self.assertRaisesRegex(OSError, 'checkpoint failed'):
+            self.agent.compact(True)
+        self.assertNotIn('closed_windows', self.session.data)
+        self.assertEqual(self.session.data['current_window']['requests'], 1)
+
+    def test_window_usage_commits_with_compaction_and_reloads_journal(self):
+        from miniagent import window_usage
+        from miniagent.panels import Panel
+        self.session.append(dict(role='user', content='first'))
+        self.session.record_usage(dict(input_tokens=150, output_tokens=30, prompt_cache_hit_tokens=100))
+        self.reply()
+        self.client.complete.return_value['usage'] = dict(input_tokens=100, output_tokens=10)
+        self.assertTrue(self.agent.compact(True))
+        self.assertEqual(window_usage.count(self.session.data), 1)
+        self.assertEqual(self.session.data['closed_windows'][0]['requests'], 2)
+        self.session.record_usage(dict(input_tokens=200, output_tokens=20))
+        self.session.append(dict(role='assistant', content='done'))
+        restored = Session(self.session.workspace, 'deepseek', 'test', save=False).load(self.session.data['id'])
+        self.addCleanup(restored.close)
+        panel = Panel('windows', str)
+        window_usage.show(panel, restored.data)
+        self.assertIn('#1  2  250  100+未知  40  未知  290', panel.text())
+        self.assertIn('#2 当前  1  200  未知  20  未知  220', panel.text())
+        with self.assertRaisesRegex(ValueError, 'window usage'):
+            restored._check_usage(dict(restored.data, current_window={'requests': -1}), restored.messages)
 
     def test_auto_compaction_at_total_input_limit_before_request_budget(self):
         self.agent.fixed = [dict(role='system', content='fixed instructions')]
@@ -67,6 +98,7 @@ class CompressionTests(CompactionCase):
         self.assertTrue(self.agent.compact())
         self.client.complete.assert_called_once()
         self.assertEqual(self.agent.ui.compaction.call_args.args[0].target, 20000)
+        self.assertEqual(len(self.session.data['closed_windows']), 1)
         self.assertLess(self.agent.context_usage()[0], 256000)
 
     def test_display_limit_tracks_both_reserves_without_recounting_history(self):
@@ -418,6 +450,7 @@ class CompressionTests(CompactionCase):
             self.agent.compact(True)
         restored = Session(self.session.workspace, "deepseek", "test", save=False).load(self.session.data["id"])
         self.addCleanup(restored.close)
+        self.assertEqual(len(restored.data['closed_windows']), 2)
         failure = restored.data["compaction_failure"]
         self.assertIn("6001 字符", failure["reason"])
         self.assertEqual(failure["usage"]["completion"], 3198)
@@ -594,6 +627,9 @@ class CompressionTests(CompactionCase):
                     before = copy.deepcopy(self.session.data)
                     with self.assertRaisesRegex(ValueError, "40001.*暂停"):
                         self.agent.compact(True)
+                    # The rejected result still consumed one request, without closing the window.
+                    before['current_window'] = dict(requests=1, prompt_missing=True, completion_missing=True,
+                                                    cached_missing=True, reasoning_missing=True)
                     self.assertEqual(self.session.data, before)
                     continue
                 self.agent.compact(True)

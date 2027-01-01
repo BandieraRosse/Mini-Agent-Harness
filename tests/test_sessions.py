@@ -64,6 +64,22 @@ class SessionTests(StorageCase):
         with self.assertRaisesRegex(ValueError, "message usage"):
             Session(self.workspace, "deepseek", "test", save=False).load("latest")
 
+    def test_legacy_window_counts_survive_new_boundary_without_guessing_tokens(self):
+        from miniagent import window_usage
+        from miniagent.panels import Panel
+        del self.session.data['current_window']
+        self.session.data.update(compact_round=2, usage={'prompt': 400})
+        self.session.append(dict(role='user', content='old'))
+        restored = self.reopen()
+        self.assertEqual(window_usage.count(restored.data), 2)
+        restored.record_usage({'input_tokens': 10})
+        restored.data.update(window_usage.checkpoint(restored.data))
+        panel = Panel('windows', str)
+        window_usage.show(panel, restored.data)
+        self.assertIn('#4 当前  0', panel.text())
+        self.assertIn('#3  1+未知  10+未知', panel.text())
+        self.assertNotIn('400', panel.text())
+
     def test_old_session_marks_historical_usage_unknown(self):
         del self.session.data["usage"]
         self.session.append({"role": "user", "content": "old"})

@@ -99,8 +99,8 @@ class Terminal(LiveTranscript):
         self.local_usage = {}
         self.goal_provider = lambda: None
         self.turn_usage_provider = self.usage_provider = None
-        self.window_provider = None
-        self.context_provider = None
+        self.compaction_count = lambda: 0
+        self.window_provider = self.context_provider = None
         self._header = None
         self._startup_events = 0
         self._app = None
@@ -193,6 +193,7 @@ class Terminal(LiveTranscript):
         if self.context_provider is not None:
             used, limit = self.context_provider()
             context = f'上下文 ≈{used:,}/{limit:,}（{used / limit:.1%}）'
+            context += f' · 已压缩 {self.compaction_count()} 次'
             window = self.window_provider() if self.window_provider else None
             if window is not None:
                 context += f' · 距自动压缩 ≈{max(0, limit - used):,} tokens'
