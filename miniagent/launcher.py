@@ -1,5 +1,6 @@
 """Lightweight entry point that avoids importing the full CLI in the foreground launcher."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -78,12 +79,31 @@ def _fast_workspace(arguments):
     return target if target.is_dir() else None
 
 
+def shortcut_available():
+    """Only recommend the matching sibling executable, never a namesake on PATH."""
+    import filecmp
+    import shutil
+
+    source = Path(os.environ.pop('MINIAGENT_LAUNCHER', ''))
+    if source.stem.lower() != 'miniagent':
+        return False
+    shortcut = source.with_name('ma' + source.suffix)
+    try:
+        found = shutil.which('ma')
+        return bool(found and not shortcut.is_symlink() and shortcut.samefile(found)
+                    and filecmp.cmp(source, shortcut, shallow=False))
+    except OSError:
+        return False
+
+
 def main(argv=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments == ["--version"]:
         print(f"MiniAgent {__version__}")
         return 0
     if argv is None:
+        if Path(sys.argv[0]).stem.lower() in ('miniagent', 'ma'):
+            os.environ['MINIAGENT_LAUNCHER'] = str(Path(sys.argv[0]).absolute())
         workspace = _fast_workspace(arguments)
         if workspace is not None:
             from . import background

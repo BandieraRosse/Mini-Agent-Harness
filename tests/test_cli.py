@@ -1,6 +1,7 @@
 import copy
 import io
 import json
+import os
 import tempfile
 import unittest
 from tests.storage_case import StorageCase
@@ -362,6 +363,23 @@ class CLITests(StorageCase):
         self.assertIn("previous task", output)
         self.assertEqual(requests, [])
         self.assertEqual(key_count, 0)
+
+    def test_shortcut_hint_only_for_interactive_long_command_with_matching_shortcut(self):
+        suffix = '.cmd' if os.name == 'nt' else ''
+        full = self.workspace / ('miniagent' + suffix)
+        short = self.workspace / ('ma' + suffix)
+        full.write_bytes(b'launcher')
+        short.write_bytes(b'launcher')
+        short.chmod(0o755)
+        for source, tty, expected in [(full, True, True), (short, True, False), (full, False, False),
+                                      (None, True, False)]:
+            if source is None:
+                short.write_bytes(b'other')
+            with patch.dict(os.environ, {'MINIAGENT_LAUNCHER': str(source or full), 'PATH': str(self.workspace)}):
+                code, output, _, _ = self.invoke(['--no-save', '--no-update-check', '--provider', 'deepseek'],
+                                                  stdin='/exit\n', tty=tty)
+                self.assertEqual(code, 0, output)
+                self.assertEqual('直接输入 ma' in output, expected, output)
 
     def test_interactive_clear_starts_new_memory_and_help_does_not_call_model(self):
         code, output, requests, _ = self.invoke(["--no-save"], [completion("first answer"), completion("second answer")],

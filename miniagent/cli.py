@@ -293,13 +293,13 @@ class Application:
 
     def start_terminal(self):
         args, ui = self.args, self.ui
-        self.configure_terminal()
-        self.update_header()
-        ui.notice("/model 切换来源、网关和模型 · /settings 配置密钥与偏好 · /search 联网 · / 查看命令")
-        ui.mark_startup()
         task = args.prompt or args.task
         interactive = not task and not args.goal and ui.tty
-        selected = self.initial_source() if interactive and not (args.resume or args.manager) else None
+        self.configure_terminal()
+        self.update_header()
+        home = interactive and not (args.resume or args.manager)
+        commands.welcome(ui, home)
+        selected = self.initial_source() if home else None
         self.initialize(interactive)
         commands.startup_notices(self)
         if selected:

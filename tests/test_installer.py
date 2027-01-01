@@ -156,12 +156,13 @@ class InstallerTests(unittest.TestCase):
     def test_windows_install_upgrade_and_failed_download_preserve_launcher(self):
         prefix = self.root / "中文 app % name!"
         manifest, data = self.bundle()
-        with patch.object(self.installer, "WINDOWS", True):
+        with patch.object(self.installer, "WINDOWS", True), patch.dict(os.environ, {'PATH': str(self.bin_dir)}):
             for downloads in ([manifest, data], [manifest]):
                 with patch.object(self.installer, "download", side_effect=downloads) as download:
                     installed, launcher = self.installer.install("https://example.test", prefix, self.bin_dir)
                 self.assertEqual(download.call_count, len(downloads))
                 self.assertEqual(launcher.name, "miniagent.cmd")
+                self.assertEqual((self.bin_dir / 'ma.cmd').read_bytes(), launcher.read_bytes())
                 text = launcher.read_text(encoding="utf-8")
                 self.assertIn("setlocal DisableDelayedExpansion", text)
                 self.assertIn("中文 app %% name!", text)
@@ -238,13 +239,27 @@ class InstallerTests(unittest.TestCase):
             download.assert_not_called()
         self.assertEqual(launcher.read_text(encoding="utf-8"), "@echo existing\n")
 
+    def test_shortcut_preserves_existing_command_and_respects_path(self):
+        self.bin_dir.mkdir()
+        shortcut = self.bin_dir / 'ma'
+        with patch.object(self.installer, 'WINDOWS', False), patch('sys.stderr', new_callable=io.StringIO) as err:
+            shortcut.write_bytes(b'\xffother')
+            self.installer.install_shortcut(self.bin_dir, 'new')
+            self.assertEqual(shortcut.read_bytes(), b'\xffother')
+            shortcut.unlink()
+            with patch('shutil.which', return_value='/usr/bin/ma'):
+                self.installer.install_shortcut(self.bin_dir, 'new')
+            self.assertFalse(shortcut.exists())
+            self.assertEqual(err.getvalue().count('Skipping ma'), 2)
+
     def test_posix_install_still_generates_shell_launcher(self):
         manifest, data = self.bundle()
         with patch.object(self.installer, "WINDOWS", False), \
-                patch.object(self.installer.shutil, "which", return_value="/bin/sh"), \
+                patch.object(self.installer.shutil, "which", side_effect={'sh': '/bin/sh'}.get), \
                 patch.object(self.installer, "download", side_effect=[manifest, data]):
             _, launcher = self.installer.install("https://example.test", self.root / "app", self.bin_dir)
         self.assertEqual(launcher.name, "miniagent")
+        self.assertEqual((self.bin_dir / 'ma').read_bytes(), launcher.read_bytes())
         self.assertTrue(launcher.read_text(encoding="utf-8").startswith("#!/bin/sh\n"))
 
     def test_termux_launcher_shell(self):

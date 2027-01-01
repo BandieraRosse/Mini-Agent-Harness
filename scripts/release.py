@@ -140,6 +140,10 @@ def activate(manifest, commit, prefix, bin_dir, *, extra_checks=False):
     if launcher.is_symlink():
         raise ValueError("Refusing a linked launcher")
     with tempfile.TemporaryDirectory(dir=bin_dir) as tmp:
+        shortcut = bin_dir / 'ma'
+        shortcut_backup = Path(tmp) / 'ma'
+        if install.managed_launcher(shortcut):
+            shutil.copy2(shortcut, shortcut_backup)
         backup = Path(tmp) / "launcher"
         if launcher.exists():
             shutil.copy2(launcher, backup)
@@ -159,6 +163,10 @@ def activate(manifest, commit, prefix, bin_dir, *, extra_checks=False):
                 os.replace(backup, launcher)
             elif launcher.exists() and install.LAUNCHER_MARKER in launcher.read_text():
                 launcher.unlink()
+            if shortcut_backup.exists():
+                os.replace(shortcut_backup, shortcut)
+            elif install.managed_launcher(shortcut):
+                shortcut.unlink()
             raise
 
 

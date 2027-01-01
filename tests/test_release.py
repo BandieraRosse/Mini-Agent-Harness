@@ -140,9 +140,13 @@ class ReleaseTests(unittest.TestCase):
     def test_failed_switch_restores_manifest_and_launcher(self):
         self.current.write_bytes(b"original manifest")
         self.launcher.write_bytes(b"original launcher")
+        shortcut = self.root / 'ma'
+        original = release.install.launcher_text(self.root)
+        shortcut.write_text(original, encoding='utf-8')
 
         def broken_install(*args):
             self.launcher.write_bytes(b"wrong launcher")
+            shortcut.write_bytes(b'wrong shortcut')
             raise ValueError("wrong digest")
 
         for failure in ("verify_source", "install_checked"):
@@ -151,6 +155,7 @@ class ReleaseTests(unittest.TestCase):
                 release.activate(manifest(), "a", self.root, self.root, extra_checks=True)
             self.assertEqual(self.current.read_bytes(), b"original manifest")
             self.assertEqual(self.launcher.read_bytes(), b"original launcher")
+            self.assertEqual(shortcut.read_text(encoding='utf-8'), original)
 
     def test_failure_before_publish_leaves_source_untouched(self):
         self.current.write_bytes(b"old")

@@ -63,6 +63,14 @@ def permissions(ui, argument):
     ui.notice(f"权限模式: {argument}")
 
 
+def welcome(ui, home):
+    from .launcher import shortcut_available
+    if shortcut_available() and home:
+        ui.print('快捷启动：下次直接输入 ma 即可启动 MiniAgent', '33')
+    ui.notice("/model 切换来源、网关和模型 · /settings 配置密钥与偏好 · /search 联网 · / 查看命令")
+    ui.mark_startup()
+
+
 def startup_notices(app):
     # Restoring a session clears earlier notices, so configure the title here.
     if app.policy and not app.session.viewer:

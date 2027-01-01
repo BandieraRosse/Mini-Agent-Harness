@@ -1,5 +1,7 @@
 # 终端交互
 
+`ma` 与 `miniagent` 接受相同参数。用 `miniagent` 进入交互首页且 PATH 中的 `ma` 与其匹配时，显示黄色快捷启动提示；用 `ma` 启动、恢复会话或直接执行任务时不显示。
+
 输入 `/skills help` 查看工作区 Skill 管理命令。可选的[本地知识库](knowledge.md)默认不出现在帮助、命令补全或管理面板中。
 
 [文档索引](README.md) · [仓库首页](../README.md) · [Agent 开发入口](../AGENTS.md)

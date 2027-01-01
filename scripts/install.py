@@ -51,13 +51,14 @@ def launcher_text(release):
                 "rem " + LAUNCHER_MARKER + "\n"
                 'for /f "tokens=2 delims=:" %%G in (\'chcp\') do set "miniagent_cp=%%G"\n'
                 'chcp 65001 >nul\n'
+                'set "MINIAGENT_LAUNCHER=%~f0"\n'
                 f'"{python}" "{entry}" %*\n'
                 'set "miniagent_exit=%errorlevel%"\n'
                 'chcp %miniagent_cp% >nul\nexit /b %miniagent_exit%\n')
     shell = shutil.which("sh") or "/bin/sh"
     if any(char.isspace() for char in shell):
         raise ValueError("Unsupported whitespace in launcher shell path")
-    return ("#!" + shell + "\n" + LAUNCHER_MARKER + "\nexec " + shlex.quote(sys.executable)
+    return ("#!" + shell + "\n" + LAUNCHER_MARKER + '\nexport MINIAGENT_LAUNCHER="$0"\nexec ' + shlex.quote(sys.executable)
             + " " + shlex.quote(str(release / "agent.py")) + ' "$@"\n')
 
 
@@ -436,6 +437,42 @@ def _precompile(release):
         pass
 
 
+def managed_launcher(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open('rb') as handle:
+        marker = ('rem ' if WINDOWS else '') + LAUNCHER_MARKER
+        return marker.encode() in handle.read(512).splitlines()
+
+
+def write_launcher(launcher, text):
+    fd, name = tempfile.mkstemp(prefix='.miniagent-', dir=launcher.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\r\n' if WINDOWS else '\n') as handle:
+            handle.write(text)
+        os.chmod(name, 0o755)
+        os.replace(name, launcher)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def install_shortcut(bin_dir, text):
+    shortcut = bin_dir / ('ma.cmd' if WINDOWS else 'ma')
+    try:
+        if shortcut.exists() or shortcut.is_symlink():
+            if not managed_launcher(shortcut):
+                print(f'Skipping ma: existing command at {shortcut}', file=sys.stderr)
+                return
+        else:
+            conflict = shutil.which('ma')
+            if conflict:
+                print(f'Skipping ma: command already on PATH: {conflict}', file=sys.stderr)
+                return
+        write_launcher(shortcut, text)
+    except OSError as exc:
+        print(f'Skipping ma: {exc}', file=sys.stderr)
+
+
 def install(url, prefix, bin_dir, *, expected=None, direct=False, on_progress=None, cancel_event=None):
     def report(stage, **fields):
         if on_progress is not None:
@@ -450,11 +487,8 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False, on_progress=No
     route = "direct" if direct else "system proxy settings"
     prefix, bin_dir = Path(prefix).expanduser().resolve(), Path(bin_dir).expanduser().resolve()
     launcher = bin_dir / ("miniagent.cmd" if WINDOWS else "miniagent")
-    if launcher.exists() or launcher.is_symlink():
-        if launcher.is_symlink() or not launcher.is_file():
-            raise ValueError(f"Existing command is not managed by MiniAgent: {launcher}")
-        if LAUNCHER_MARKER not in launcher.read_text(encoding="utf-8"):
-            raise ValueError(f"Existing command is not managed by MiniAgent: {launcher}")
+    if (launcher.exists() or launcher.is_symlink()) and not managed_launcher(launcher):
+        raise ValueError(f"Existing command is not managed by MiniAgent: {launcher}")
 
     check_cancelled()
     report("manifest", host=host, route=route)
@@ -521,14 +555,8 @@ def install(url, prefix, bin_dir, *, expected=None, direct=False, on_progress=No
     (release / '.launcher-directory').write_text(str(bin_dir), encoding='utf-8')
     bin_dir.mkdir(parents=True, exist_ok=True)
     text = launcher_text(release)
-    fd, name = tempfile.mkstemp(prefix=".miniagent-", dir=bin_dir)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n" if WINDOWS else "\n") as handle:
-            handle.write(text)
-        os.chmod(name, 0o755)
-        os.replace(name, launcher)
-    finally:
-        Path(name).unlink(missing_ok=True)
+    write_launcher(launcher, text)
+    install_shortcut(bin_dir, text)
     report("done", reused=reused, version=manifest["version"],
            downloaded=downloaded, total=manifest["size"], sha256=manifest["sha256"], verified=True)
     return manifest, launcher
