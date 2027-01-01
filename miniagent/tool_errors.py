@@ -19,6 +19,7 @@ NEXT_ACTIONS = {
     "APPROVAL_DENIED": "Respect the denial; do not retry through another tool.",
     "APPROVAL_FAILED": "Resolve the approval failure before requesting the action again.",
     "COMMAND_DENIED": "Respect the command restriction; do not bypass it.",
+    "POWERSHELL_ALIAS_COLLISION": "Rename the helper and all its calls, or use full cmdlet names directly.",
     "JOB_LIMIT": "Wait for or cancel an existing job before starting another.",
     "UNKNOWN_JOB": "Inspect actual state; do not replay the command automatically.",
     "INVALID_OFFSET": "Use a returned next_offset or tail_start_offset.",

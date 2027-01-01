@@ -23,7 +23,7 @@ from .command_job import _Job
 from .command_output import InvalidOffset, find_retained, output_page, retention_info
 from .tool_errors import tool_failure
 from .sudo import SudoGrant
-from .shell_info import failure_hint
+from .shell_info import failure_hint, remove_alias_collision
 from .windows_job import _WindowsJob
 
 
@@ -275,6 +275,11 @@ class ProcessManager:
         directory, cwd_error = self._resolve_cwd(cwd)
         if cwd_error is not None:
             return None, cwd_error
+        for command in commands:
+            if alias := remove_alias_collision(self.shell, command):
+                return None, self._error(
+                    f"PowerShell alias '{alias}' resolves to Remove-Item instead of your function.",
+                    "POWERSHELL_ALIAS_COLLISION")
         for command in commands:
             self._check_cancelled(getattr(self, 'cancel_event', None))
             if self._destructive_git(command):

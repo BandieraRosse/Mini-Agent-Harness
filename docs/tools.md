@@ -194,6 +194,8 @@ Linux 交互终端中，用户先输入 `/sudo` 后，`run_command` 可显式指
 
 模型结果包含 `output`、`ok`、`complete`，终态带上可用的 `exit_code`。任务仍在运行或日志可继续读取时，模型收到 `job_id` 和适用的游标。普通失败带 `error_code`，超时、取消或捕获故障带额外诊断。终端和归档还保留 `elapsed`、`timeout`、`remaining`、`cwd`、`status` 等字段。`elapsed` 为已运行秒数，`timeout` 为启动时设置的总运行时限，`remaining` 为距离该期限的剩余秒数（最少为 0，终态统一为 0）。轮询不会重置期限，终态耗时不再增长。非零退出码、超时和取消都会令 `ok` 为 `false`。
 
+仅当实际 Shell 为 PowerShell 或 pwsh 时，`run_command` 在审批和启动前检查主命令与 `then` 的常见直接函数声明。若函数名与 `Remove-Item` 的别名 `rd`、`ri`、`rm`、`rmdir`、`del`、`erase` 冲突，整组返回 `POWERSHELL_ALIAS_COLLISION`，请同时改名函数和调用点。别名优先于同名函数，可能把读取变成删除。此检查不禁止正常删除，不执行额外进程，不解析动态代码或外部脚本，也不是安全沙箱。
+
 Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profile 并设置 UTF-8）；两者均不可用时才回退 cmd。POSIX 从 PATH 查找 `sh`，找不到时回退 `/bin/sh`，不依赖登录 Shell；这也允许使用 Termux 自己的解释器。运行环境上下文提供实际可执行文件路径、可识别的 PowerShell 版本和常用程序的 PATH 探测结果。内部发现 `rg` 不代表命令行可用；优先用文件工具定位。PowerShell 常见解析错误、缺少程序或上游管道提前关闭时可附 `shell_hint`，不改变失败状态。
 
 ### poll_command 的等待模式

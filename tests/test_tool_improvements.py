@@ -181,6 +181,30 @@ class CommandTests(ToolCase):
         self.assertIsNone(find_retained(split, b'abcd', 0))
         self.assertEqual(find_retained(split, b'xx', 3), 18)
 
+    def test_powershell_alias_collision_precedes_approval_and_launch(self):
+        command = 'function rd($p) { Get-Content -LiteralPath $p }; rd sample.txt'
+        with patch.object(self.manager, '_launch') as launch:
+            for shell in ('powershell.exe', '7/pwsh.exe'):
+                self.manager.shell = shell
+                for args in (dict(command=command), dict(command='echo start', then=[command], background=True)):
+                    result = self.call('run_command', **args)
+                    self.assertEqual(result['error_code'], 'POWERSHELL_ALIAS_COLLISION')
+                    self.assertIn('Remove-Item', result['error'])
+            launch.assert_not_called()
+        self.approve.assert_not_called()
+
+    def test_remove_alias_detection_is_shell_and_declaration_specific(self):
+        check = shell_info.remove_alias_collision
+        for alias in ('RD', 'rm', 'ri', 'rmdir', 'del', 'erase'):
+            self.assertEqual(check('pwsh', f'echo ok; Function script:{alias} {{}}'), alias)
+        for shell in ('sh', 'cmd.exe', 'bash'):
+            self.assertIsNone(check(shell, 'function rd() {}'))
+            self.assertNotIn('Aliases override', shell_info.shell_context(shell))
+        for command in ('function rd-text {}', 'Remove-Item sample.txt', 'rd sample.txt',
+                        '# example; function rd {}', "echo 'example; function rm {}'",
+                        '<#\nfunction rd {}\n#>', 'function Read-Doc($p) { Get-Content $p }'):
+            self.assertIsNone(check('powershell.exe', command), command)
+
     def test_environment_and_failure_hints(self):
         with patch('miniagent.shell_info.shutil.which', return_value=None):
             text = shell_info.shell_context('powershell.exe')

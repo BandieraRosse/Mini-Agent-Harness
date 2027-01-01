@@ -5,6 +5,19 @@ import re
 import shutil
 
 
+# Common literal declarations only. Skip comments and quoted examples, not a PowerShell parser.
+_PS_DECLARATIONS = re.compile(
+    r'''`.|<#.*?#>|#[^\n]*|'(?:''|[^'])*'|"(?:`.|[^"`])*"'''
+    r'|(?:^|[;{}])[ \t]*function\s+(?:(?:global|local|script|private):)?'
+    r'(rd|ri|rm|rmdir|del|erase)(?=\s*[({])', re.I | re.M | re.S)
+
+
+def remove_alias_collision(shell, command):
+    if Path(shell).stem.lower() not in ('powershell', 'pwsh') or 'function' not in command.lower():
+        return None
+    return next((m[1] for m in _PS_DECLARATIONS.finditer(command) if m[1]), None)
+
+
 def shell_info(shell):
     path = Path(shell)
     name = path.stem.lower()
@@ -35,6 +48,7 @@ def shell_context(shell):
     if info['shell'] == 'powershell':
         lines.append('Windows PowerShell: no &&, || or Bash brace expansion. Use then for separate checks.')
     if info['shell'] in ('powershell', 'pwsh'):
+        lines.append('Prefer full cmdlet names. Aliases override functions: avoid r, rd, ri, rm, rmdir, del, erase as helper names.')
         lines.append('Avoid native commands piped to Select-Object -First (early close can fail); '
                      'use native limits or max_output_bytes.')
     return '\n'.join(lines)
