@@ -24,7 +24,8 @@ from .config import DEFAULT_OUTPUT_TOKENS
 from .tools.dispatch import execute_calls as _dispatch_tool_calls, execute_tool_call, timed_execute, observation, track_job
 from .reply import (ReplyGuard, continuation_prompt, discard_reply, failure_diagnostic,
                     request_work, review_goal, validate_reply)
-from .budget import CONTEXT_TOKENS, PromptCalibration, context_usage_key, estimate_tokens, model_history, request_size, tool_statistics, usage_counts
+from .budget import (AUTO_COMPACT_TOKENS, CONTEXT_TOKENS, PromptCalibration, context_usage_key,
+                     estimate_tokens, model_history, request_size, tool_statistics, usage_counts)
 from .prompts import active_messages, collect_turn_skills, fixed_messages, inject_sudo_notice
 from .responses import sync_cache_key
 from .tools.messaging import SessionChannel
@@ -71,13 +72,15 @@ class Agent:
     def context_usage(self):
         key = context_usage_key(self, images.budget(self.session, self.vision, self.client.config))
         if self._usage_cache is None or self._usage_cache[0] != key:
-            self._usage_cache = (key, (self._request_size(self.request_messages(fit=False), tokens=True), self.context_tokens))
-        return self._usage_cache[1]
+            self._usage_cache = (key, self._request_size(self.request_messages(fit=False), tokens=True))
+        limit = self.compaction_threshold() if self.context_chars is None else self.context_tokens
+        return self._usage_cache[1], limit
 
     def compaction_threshold(self):
         b = self.compaction_budgets
         reserve = b.index + b.instructions + b.output + b.margin
-        return min(self.input_budget, max(self.input_budget // 2, self.context_tokens - reserve))
+        compact_limit = max(self.input_budget // 2, self.context_tokens - reserve)
+        return min(AUTO_COMPACT_TOKENS, self.input_budget, compact_limit)
 
     def tool_statistics(self):
         return tool_statistics(self.session.messages)

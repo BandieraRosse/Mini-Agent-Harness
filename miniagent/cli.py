@@ -114,7 +114,7 @@ def parser(*, web=False):
                         help="Maximum model rounds per run (default: unlimited)")
     result.add_argument("--max-output-tokens", type=positive_int,
                         help="Output limit per request (default up to 32768, capped at half the context by default)")
-    result.add_argument("--context-tokens", type=positive_int, default=CONTEXT_TOKENS, help="Context window in estimated tokens, default 256000")
+    result.add_argument("--context-tokens", type=positive_int, default=CONTEXT_TOKENS, help="Context window in estimated tokens, default %(default)s")
     result.add_argument("--context-chars", type=positive_int, default=None, help="Legacy character-budget override; prefer --context-tokens")
     permissions = result.add_mutually_exclusive_group()
     permissions.add_argument("--trust", action="store_true", help="Approve commands and edits for this invocation")
@@ -448,7 +448,7 @@ class Application:
         profiles.bind(self, refresh_skills=False)
         ui.goal_provider = lambda: goals.progress(self.session)
         ui.context_provider = self.agent.context_usage
-        ui.threshold_provider = lambda: self.agent.compaction_threshold() if self.agent.context_chars is None else None
+        ui.window_provider = lambda: self.agent.context_tokens if self.agent.context_chars is None else None
         ui.usage_provider = lambda: self.session.data["usage"]
         ui.turn_usage_provider = lambda: self.session.data.get("turn_usage", {}).get(
             str((self.session.data.get("active_turn") or {}).get("start")))

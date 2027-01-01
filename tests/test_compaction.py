@@ -54,6 +54,34 @@ class CompressionTests(CompactionCase):
         self.assertEqual(self.session.active_refs(), {1: None, 2: None})
         self.assertIn("already ran", self.session.data["context_observation"])
 
+    def test_auto_compaction_at_total_input_limit_before_request_budget(self):
+        self.agent.fixed = [dict(role='system', content='fixed instructions')]
+        self.raw.extend([dict(role='user', content='inspect'), dict(role='assistant', content='')])
+        self.raw[-1]['content'] = '字' * (255999 - self.agent.context_usage()[0])
+        self.assertEqual(self.agent.context_usage(), (255999, 256000))
+        self.assertFalse(self.agent.compact())
+        self.client.complete.assert_not_called()
+        self.raw[-1]['content'] += '字'
+        self.assertEqual(self.agent.context_usage(), (256000, 256000))
+        self.reply()
+        self.assertTrue(self.agent.compact())
+        self.client.complete.assert_called_once()
+        self.assertEqual(self.agent.ui.compaction.call_args.args[0].target, 20000)
+        self.assertLess(self.agent.context_usage()[0], 256000)
+
+    def test_display_limit_tracks_both_reserves_without_recounting_history(self):
+        self.agent.context_tokens = 256000
+        self.assertEqual(self.agent.context_usage()[1], 236000)
+        self.client.config.max_tokens = 32768
+        self.assertEqual(self.agent.context_usage()[1], 219136)
+        self.agent.context_tokens = 300000
+        self.client.config.max_tokens = 65536
+        self.assertEqual(self.agent.context_usage()[1], 230368)
+        self.agent.context_tokens = 512000
+        self.assertEqual(self.agent.context_usage()[1], 256000)
+        self.agent.context_chars = 10000
+        self.assertEqual(self.agent.context_usage()[1], 512000)
+
     def test_automatic_compression_uses_a_paired_preview_when_a_tool_overflows_the_window(self):
         self.agent.context_tokens = 32768
         self.raw.append(dict(role="user", content="preserve the original task"))

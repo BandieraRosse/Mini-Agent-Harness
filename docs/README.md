@@ -18,7 +18,7 @@ MiniAgent 是面向日常编程的轻量终端工具，重点是可靠的核心�
 | [开发指南](development.md) | 本地开发、验证、文档维护 | 修改代码或文档 |
 | [使用指南](usage.md) | [目标模式](usage.md#目标模式)、[请求重试](usage.md#生命周期日志与请求重试)、协议选择、模型思考档位、联网模式、API key 与会话恢复 | 运行 MiniAgent |
 | [Gemini 接入运维记录](gemini-integration-runbook.md) | CLIProxy 的 Antigravity 路由、服务验证与排错 | 维护 Google 订阅接入 |
-| [架构与开发](architecture.md) | 消息阶段与结束判定、只读并行、256k 预算、增量保存和权限 | 理解内部机制 |
+| [架构与开发](architecture.md) | 消息阶段与结束判定、只读并行、上下文预算与自动压缩、增量保存和权限 | 理解内部机制 |
 | [浏览器与集中存储](usage.md#本地浏览器) | 本机服务、工作目录、审批和会话 | 使用 Web 界面或查找日志 |
 | [媒体输入](usage.md#图片输入) | 图片、音视频、剪贴板、截图和会话归档 | 发送或复用附件 |
 | [Agent Skills](usage.md#agent-skills) | 系统 Skill、创建、校验、安装、更新和调用 | 复用任务指令 |

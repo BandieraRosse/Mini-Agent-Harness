@@ -248,7 +248,7 @@ class AgentTests(StorageCase):
         self.tools.schemas = [{'type': 'function', 'function': {'name': 'example_tool'}}]
         self.session.append({'role': 'user', 'content': 'current input'})
         self.assertEqual(agent.context_usage(),
-                         (estimate_tokens([*agent.request_messages(), self.tools.schemas]), 256000))
+                         (estimate_tokens([*agent.request_messages(), self.tools.schemas]), agent.compaction_threshold()))
 
     def test_context_and_request_counts_survive_resume(self):
         from miniagent.ui import Terminal

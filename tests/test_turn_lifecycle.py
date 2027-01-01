@@ -636,7 +636,7 @@ class TurnLifecycleTests(StorageCase):
         display.finish({'content': 'premature success'}, admitted=False)
         self.assertEqual(pieces, [])
 
-    def test_256k_batch_budget_pages_results_without_losing_archive_or_pairing(self):
+    def test_default_batch_budget_pages_results_without_losing_archive_or_pairing(self):
         calls = [call(str(i), "{}", "search_text") for i in range(4)]
         self.session.messages.extend([{"role": "user", "content": "inspect"}, completion(None, calls)["choices"][0]["message"]])
         for entry in calls:
@@ -644,7 +644,8 @@ class TurnLifecycleTests(StorageCase):
                                           "content": json.dumps({"ok": True, "output": "x" * 220000})})
         archive = copy.deepcopy(self.session.messages)
         agent = self.agent()
-        self.assertEqual(agent.context_tokens, 256000)
+        self.assertEqual(agent.context_tokens, 300000)
+        self.assertEqual(agent.compaction_threshold(), 256000)
         messages = agent.request_messages()
         self.assertLessEqual(agent._size([*messages, self.tools.schemas]), agent.input_budget)
         self.assertEqual(validate_and_repair(messages), messages)
@@ -688,7 +689,7 @@ class TurnLifecycleTests(StorageCase):
     def test_unicode_output_reserve_is_counted_in_token_budget(self):
         from miniagent.budget import estimate_tokens
         agent = self.agent()
-        self.assertEqual(agent.input_budget, 256000 - 32768 - 4096)
+        self.assertEqual(agent.input_budget, 300000 - 32768 - 4096)
         self.assertGreater(estimate_tokens('\u4e2d' * 500), estimate_tokens('a' * 500))
 
 

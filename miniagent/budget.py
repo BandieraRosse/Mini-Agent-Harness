@@ -8,7 +8,8 @@ _HAN = re.compile(r"[\u4e00-\u9fff]+")
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])")
 _EXCESS_BLANKS = re.compile(r"(?:\r?\n){3,}")
 
-CONTEXT_TOKENS = 256_000
+CONTEXT_TOKENS = 300_000
+AUTO_COMPACT_TOKENS = 256_000
 READ_DEDUP_MIN_CHARS = 200
 EDIT_TOOLS = {"write_file", "edit_file"}
 LEGACY_EDIT_TOOLS = {"create_file", "replace_text", "apply_patch", "repair_patch"}

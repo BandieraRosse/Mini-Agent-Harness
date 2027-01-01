@@ -99,7 +99,7 @@ class Terminal(LiveTranscript):
         self.local_usage = {}
         self.goal_provider = lambda: None
         self.turn_usage_provider = self.usage_provider = None
-        self.threshold_provider = None
+        self.window_provider = None
         self.context_provider = None
         self._header = None
         self._startup_events = 0
@@ -191,11 +191,13 @@ class Terminal(LiveTranscript):
     def statistics(self, *, include_compression=False, columns=None):
         context = '上下文占用未知'
         if self.context_provider is not None:
-            used, window = self.context_provider()
-            context = f'上下文 ≈{used:,}/{window:,}（{used / window:.1%}）'
-            threshold = self.threshold_provider() if self.threshold_provider else None
-            if threshold is not None:
-                context += f' · 距自动压缩 ≈{max(0, threshold - used):,} tokens'
+            used, limit = self.context_provider()
+            context = f'上下文 ≈{used:,}/{limit:,}（{used / limit:.1%}）'
+            window = self.window_provider() if self.window_provider else None
+            if window is not None:
+                context += f' · 距自动压缩 ≈{max(0, limit - used):,} tokens'
+                if include_compression:
+                    context += f' · 配置窗口 {window:,}'
         totals = self.usage_provider() if self.usage_provider else self.local_usage
         if columns is not None and not include_compression:
             from .terminal_layout import usage_line

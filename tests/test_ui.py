@@ -287,7 +287,9 @@ class UITests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             terminal.usage({})
             terminal.usage({'prompt_tokens': 12, 'completion_tokens': 5})
-        terminal.threshold_provider = lambda: 236000
+        terminal.window_provider = lambda: 300000
+        self.assertIn('300,000/256,000', terminal.statistics())
+        self.assertIn('配置窗口 300,000', terminal.statistics(include_compression=True))
         self.assertIn('距自动压缩 ≈0 tokens', terminal.statistics())
         self.assertIn('输入 12+未知', terminal.statistics())
         self.assertIn('输入 12（缓存 未知） · 输出 5（推理 未知）',
