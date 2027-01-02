@@ -68,8 +68,11 @@ class SessionManagementTests(StorageCase):
             self.assertIn('本会话累计: 0 tokens', summary)
             self.assertIn('上下文:', summary)
             self.assertNotIn('Grammar 路由', summary)
+            timing = commands.info_panel(app, '/usage', '', tab=4)
+            self.assertIn('会话性能', timing.text())
+            self.assertIn('延迟未知', timing.text())
             with self.assertRaisesRegex(ValueError, '无效用量标签'):
-                commands.info_panel(app, '/usage', '', tab=4)
+                commands.info_panel(app, '/usage', '', tab=5)
         self.assertTrue({"模型", "权限", "估算", "用量"} <= dict(commands.status_rows(app)).keys())
 
     def test_running_commands_distinguish_panels_menus_and_idle_only_operations(self):

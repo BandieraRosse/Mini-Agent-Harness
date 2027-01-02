@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 
 from miniagent import background, commands, context, input as input_mod, launcher, model_cache, skills, updates
 from miniagent.api import ChatClient
+from miniagent import performance
 from miniagent.config import Config
 from miniagent.core import Agent
 from miniagent.presentation import ToolRecord
@@ -428,7 +429,13 @@ class HotPathAndKeepAliveTests(unittest.TestCase):
                 self.assertEqual(peers[0], peers[1])
 
                 # Chunked SSE POST reuses that exact same TCP connection.
-                res = c1.complete([{"role": "user", "content": "hi"}], stream=True)
+                session = SimpleNamespace(data={}, messages=[])
+                res = performance.complete(session, c1, 'work', [{"role": "user", "content": "hi"}], stream=True)
+                row, = session.data['request_metrics']['0']
+                performance.validate_rows([row])
+                self.assertNotIn('connect_ms', row)
+                for key in ('send_ms', 'headers_ms'):
+                    self.assertLessEqual(row[key], row['request_ms'])
                 self.assertEqual(res["choices"][0]["message"]["content"], "hi")
                 self.assertEqual(peers[0], peers[2])
 

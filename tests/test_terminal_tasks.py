@@ -175,7 +175,7 @@ class TerminalTaskTests(LiveTerminalCase):
         from miniagent.panels import UsageTabs
         with self.terminal() as env:
             tabs = UsageTabs(SimpleNamespace(ui=env.ui), lambda app, key, panel: panel.print('page:' + key))
-            events = {key: threading.Event() for key in ('summary', 'tools', 'windows')}
+            events = {key: threading.Event() for key in ('summary', 'tools', 'windows', 'performance')}
             headers = {}
 
             def inspect(app, text):
@@ -192,21 +192,23 @@ class TerminalTaskTests(LiveTerminalCase):
                 env.pipe.send_text('\x1b[C')
                 self.wait(events['tools'])
                 env.pipe.send_text('\x1b[D\x1b[D')
+                self.wait(events['performance'])
+                env.pipe.send_text('\x1b[D')
                 self.wait(events['windows'])
                 env.pipe.send_text('\r')
 
             self.observe(env.ui, inspect)
             env.send(keys)
             env.ui.show_panel(tabs.page(0))
-            self.assertEqual(tabs.index, len(tabs.pages) - 1)
+            self.assertEqual(tabs.index, len(tabs.pages) - 2)
             lines = [''.join(part[1] for part in row) for row in headers['tools']]
-            self.assertTrue(any('会话用量  2/4' in line and '工具' not in line for line in lines))
-            self.assertTrue(any('【工具】' in line and '2/4' not in line for line in lines))
-            self.assertEqual(tabs.heading(16), '会话用量  4/4')
+            self.assertTrue(any('会话用量  2/5' in line and '工具' not in line for line in lines))
+            self.assertTrue(any('【工具】' in line and '2/5' not in line for line in lines))
+            self.assertEqual(tabs.heading(16), '会话用量  4/5')
             for width in (16, 36, 80):
                 bar = tabs.bar(width)
                 self.assertEqual([text for style, text in bar if style == 'class:tab-active'], ['【窗口】'])
-                self.assertNotIn('4/4', ''.join(text for _, text in bar))
+                self.assertNotIn('4/5', ''.join(text for _, text in bar))
             self.assertFalse(env.ui.has_pending_inputs())
 
     def test_running_panel_and_shell_do_not_cancel_or_enqueue(self):

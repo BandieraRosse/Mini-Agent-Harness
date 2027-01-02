@@ -86,7 +86,7 @@ def summary_rows(ui):
 
 
 class UsageTabs:
-    pages = (('summary', '概览'), ('tools', '工具'), ('turns', '逐轮'), ('windows', '窗口'))
+    pages = (('summary', '概览'), ('tools', '工具'), ('turns', '逐轮'), ('windows', '窗口'), ('performance', '性能'))
     # Piped output is also consumed by diagnostic scripts.
     export_pages = (('diagnostics', '概览'), ('windows', '窗口'), ('turn_report', '逐轮'), ('tool_report', '工具'),
                     ('calls', '明细'), ('performance', '性能'), ('budget', '预算'), ('audit', '审计'),

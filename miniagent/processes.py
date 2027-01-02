@@ -19,7 +19,8 @@ import time
 from typing import Callable
 import uuid
 
-from .command_job import _Job
+from .performance import command_time
+from .command_job import _Job, command_timeout
 from .command_output import InvalidOffset, find_retained, output_page, retention_info
 from .tool_errors import tool_failure
 from .sudo import SudoGrant
@@ -32,12 +33,6 @@ RUNNING_OUTPUT_BYTES = 2 * 1024
 SUCCESS_OUTPUT_BYTES = 16 * 1024
 FAILURE_OUTPUT_BYTES = 24 * 1024
 MAX_JOBS = 32
-
-
-def command_timeout(purpose: str, timeout: float | None) -> float:
-    if timeout is not None:
-        return timeout
-    return 86400 if purpose in ("service", "launch") else 600
 
 
 def _default_wait(incremental: bool, wait_ms: int | None) -> str:
@@ -311,7 +306,8 @@ class ProcessManager:
             return error
         original = (command, *then)
         commands = prepare_commands(self.shell, original, sudo)
-        directory, error = self._approved_directory(commands, cwd, sudo)
+        with command_time('command_check_ms'):
+            directory, error = self._approved_directory(commands, cwd, sudo)
         if error is not None:
             return error
         self._check_cancelled(cancel_event)
@@ -320,10 +316,12 @@ class ProcessManager:
         limit = max_output_bytes // parts if max_output_bytes is not None else None
         job = None
         try:
-            job = self._launch(commands, directory, timeout, sudo, purpose, continuing)
-            self._start_reader(job)
-            job.monitor.start()
-            result = self._initial_observation(job, background, yield_time_ms, limit, output_mode)
+            with command_time('command_launch_ms'):
+                job = self._launch(commands, directory, timeout, sudo, purpose, continuing)
+            with command_time('command_wait_ms'):
+                self._start_reader(job)
+                job.monitor.start()
+                result = self._initial_observation(job, background, yield_time_ms, limit, output_mode)
             if commands != original:
                 result.setdefault('shell_hint', 'Added -Wait to Select-Object -First for finite Git output.')
             return result

@@ -375,7 +375,7 @@ class Agent:
         self._run_calls(calls)
 
     def _run_calls(self, calls):
-        with performance.elapsed(self.session, 'tool_wall_ms'), closing(self.execute_calls(calls)) as dispatch:
+        with performance.tool_batch(self.session), closing(self.execute_calls(calls)) as dispatch:
             self._observe_calls(dispatch)
 
     def run(self, prompt=None, *, interactive=None, attachments=()):

@@ -670,7 +670,8 @@ def _validate_totals(totals):
     if not isinstance(totals, dict):
         raise ValueError("Invalid session usage totals")
     for key in ("prompt", "completion", "cached", "reasoning", "sent_bytes", "received_bytes",
-                "background_wait_ms", "longest_wait_ms", "tool_wall_ms", "work_ms"):
+                "background_wait_ms", "longest_wait_ms", "tool_wall_ms", "work_ms",
+                "command_check_ms", "command_launch_ms", "command_wait_ms"):
         value = totals.get(key, 0)
         if type(value) is not int or value < 0 or type(totals.get(key + "_missing", False)) is not bool:
             raise ValueError("Invalid session usage count")

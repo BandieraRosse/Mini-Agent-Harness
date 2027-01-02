@@ -426,11 +426,13 @@ class Transport:
             sent_at = time.monotonic()
             try:
                 try:
-                    conn.request(req.get_method(), req.selector, req.data, headers,
-                                 encode_chunked=req.has_header("Transfer-encoding"))
+                    with performance.transport_time('send_ms'):
+                        conn.request(req.get_method(), req.selector, req.data, headers,
+                                     encode_chunked=req.has_header("Transfer-encoding"))
                 except OSError as err:
                     raise urllib.error.URLError(err)
-                resp = conn.getresponse()
+                with performance.transport_time('headers_ms'):
+                    resp = conn.getresponse()
                 break
             except (urllib.error.URLError, OSError, http.client.HTTPException):
                 _close_quietly(conn)

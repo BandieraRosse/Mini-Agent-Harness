@@ -65,7 +65,9 @@ class BrowserChecks(StorageCase):
         tabs = web.request('/run', query)['tabs']
         window = web.request('/run', dict(query, usageTab=tabs.index('窗口')))
         self.assertIn('#1 当前', window['statusCard'])
-        self.assertEqual(tabs, ['概览', '工具', '逐轮', '窗口'])
+        self.assertEqual(tabs, ['概览', '工具', '逐轮', '窗口', '性能'])
+        timing = web.request('/run', dict(query, usageTab=tabs.index('性能')))
+        self.assertIn('无请求计时记录', timing['statusCard'])
         with self.assertRaisesRegex(ValueError, '无效用量标签'):
             web.request('/run', dict(query, usageTab=len(tabs)))
         self.assertEqual(web.state(None)["events"], state["events"])

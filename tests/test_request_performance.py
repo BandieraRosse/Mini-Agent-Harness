@@ -153,6 +153,44 @@ class PerformanceTests(CompactionCase):
         self.assertEqual(self.session.data['usage']['background_wait_ms'], 3000)
         self.assertEqual(self.session.data['usage']['longest_wait_ms'], 3000)
 
+    def test_command_stages_are_local_and_denial_never_records_launch(self):
+        from miniagent.processes import ProcessManager
+        manager = ProcessManager(self.session.workspace, lambda *_: False, str)
+        self.addCleanup(manager.close)
+        with performance.tool_batch(self.session):
+            self.assertEqual(manager.run('echo test')['error_code'], 'APPROVAL_DENIED')
+        usage = self.session.data['usage']
+        self.assertIn('command_check_ms', usage)
+        self.assertNotIn('command_launch_ms', usage)
+        self.assertIn('创建作业 未知', '\n'.join(performance.report(self.session.data)))
+        manager.approve = lambda *_: True
+        with performance.tool_batch(self.session):
+            result = manager.run('echo test')
+        self.assertTrue(result['ok'], result)
+        for key in ('command_check_ms', 'command_launch_ms', 'command_wait_ms'):
+            self.assertLessEqual(usage[key], usage['tool_wall_ms'] + 1)
+            self.assertNotIn(key, result)
+        Session._check_usage(self.session.data, self.session.messages)
+        usage['command_wait_ms'] = -1
+        with self.assertRaises(ValueError):
+            Session._check_usage(self.session.data, self.session.messages)
+
+    def test_transport_stage_accumulates_failure_and_omits_old_samples(self):
+        with patch.object(performance, 'ms', return_value=25):
+            def fail():
+                with performance.transport_time('send_ms'):
+                    pass
+                with performance.transport_time('headers_ms'):
+                    raise TimeoutError()
+            self.client.complete.side_effect = fail
+            with self.assertRaises(TimeoutError):
+                performance.complete(self.session, self.client, 'work')
+        rows = self.session.data['request_metrics']['0']
+        rows.append(dict(kind='work', request_ms=100))
+        self.assertEqual(rows[0]['headers_ms'], 25)
+        report = '\n'.join(performance.report(self.session.data))
+        self.assertIn('等响应头 0.025s · P50 0.025s · P95 0.025s · n=1', report)
+
     def test_performance_panel_separates_compaction_and_accepts_old_sessions(self):
         data = self.session.data
         data['compact_reports'] = [None, {'elapsed': 1, 'diagnostics': {'requests': 'bad'}}]

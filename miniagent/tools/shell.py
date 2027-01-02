@@ -4,7 +4,8 @@ from __future__ import annotations
 import time
 
 from ..job_history import resolve
-from ..processes import SUCCESS_OUTPUT_BYTES, command_timeout
+from ..command_job import command_timeout
+from ..processes import SUCCESS_OUTPUT_BYTES
 from ..tool_errors import ToolError, tool_failure
 from .files import MAX_FILE_BYTES
 

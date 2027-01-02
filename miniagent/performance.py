@@ -10,11 +10,12 @@ from . import retry as retry_policy
 
 # One logical completion may span multiple HTTP attempts and protocol fallbacks.
 _current = ContextVar('request_clock', default=None)
+_tool_session = ContextVar('tool_session', default=None)
 KINDS = {'work', 'review', 'compact', 'compact_tool', 'repair', 'shorten', 'legacy'}
 FIELDS = frozenset('started_ms request_ms first_event_ms first_output_ms last_output_ms max_output_gap_ms generation_ms prepare_ms '
                    'serialize_ms retry_count retry_wait_ms fallback_count failed estimate media_tokens '
                    'overload_retries rate_limit_retries server_retries partial_retries '
-                   'connect_ms body_bytes sent_bytes received_bytes media_match calibrated '
+                   'connect_ms send_ms headers_ms body_bytes sent_bytes received_bytes media_match calibrated '
                    'prompt completion cached reasoning'.split())
 
 
@@ -94,6 +95,15 @@ def add(key, value=1):
         row[key] = row.get(key, 0) + value
 
 
+@contextmanager
+def transport_time(key):
+    start = monotonic()
+    try:
+        yield
+    finally:
+        add(key, ms(start))
+
+
 def retry(service, partial):
     add('retry_count')
     if service in retry_policy.LABELS:
@@ -113,6 +123,27 @@ def elapsed(session, key):
         totals[key] = totals.get(key, 0) + duration
         if key == 'background_wait_ms':
             totals['longest_wait_ms'] = max(totals.get('longest_wait_ms', 0), duration)
+
+
+@contextmanager
+def tool_batch(session):
+    # Only the dispatch thread owns session totals, never a background monitor.
+    token = _tool_session.set(session)
+    try:
+        with elapsed(session, 'tool_wall_ms'):
+            yield
+    finally:
+        _tool_session.reset(token)
+
+
+@contextmanager
+def command_time(key):
+    session = _tool_session.get()
+    if session is None:
+        yield
+        return
+    with elapsed(session, key):
+        yield
 
 
 def complete(session, client, kind, *args, metrics=None, report=None, **kwargs):
@@ -265,6 +296,14 @@ def _stream_progress(rows):
         yield f'流式请求最长无输出间隔（含首尾） {_seconds(max(gaps))} · ≥120s 的请求 {sum(g >= 120000 for g in gaps)} 次'
 
 
+def _stages(rows):
+    for key, label in [('prepare_ms', '请求前准备'), ('request_ms', '请求全程'),
+                       ('send_ms', '发送（含建连）'), ('headers_ms', '等响应头')]:
+        total = _sum(rows, key)
+        if total is not None:
+            yield f'{label} {_seconds(total)} · {_latency(rows, key)}'
+
+
 def report(data):
     usage = data.get('usage', {})
     saved = [r for group in data.get('request_metrics', {}).values() for r in group]
@@ -278,6 +317,10 @@ def report(data):
            f"上下文压缩记录 {len(compactions)} 次 · {_seconds(compact_ms)}")
     yield (f"工具墙钟 {_seconds(usage.get('tool_wall_ms'))} · 后台等待 {_seconds(usage.get('background_wait_ms'))}"
            f" · 最长单次 {_seconds(usage.get('longest_wait_ms'))}")
+    if 'command_check_ms' in usage:
+        yield (f"命令 · 检查与审批 {_seconds(usage['command_check_ms'])}"
+               f" · 创建作业 {_seconds(usage.get('command_launch_ms'))}"
+               f" · 等首次返回 {_seconds(usage.get('command_wait_ms'))}")
     if not rows:
         yield '无请求计时记录，延迟未知。'
         return
@@ -289,7 +332,8 @@ def report(data):
     yield from _failure_details(rows)
     yield '首事件 ' + _latency(rows, 'first_event_ms') + ' · 首输出 ' + _latency(rows, 'first_output_ms')
     yield from _stream_progress(rows)
-    yield (f"准备 {_seconds(_sum(rows, 'prepare_ms'))} · 序列化 {_seconds(_sum(rows, 'serialize_ms'))}"
+    yield from _stages(rows)
+    yield (f"序列化 {_seconds(_sum(rows, 'serialize_ms'))}"
            f" · 建连 {_seconds(_sum(rows, 'connect_ms'))} · 首输出至结束 {_seconds(_sum(rows, 'generation_ms'))}")
     if body := _sum(rows, 'body_bytes'):
         yield f'序列化请求正文 {body:,} B'

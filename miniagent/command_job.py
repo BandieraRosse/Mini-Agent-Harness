@@ -11,6 +11,12 @@ import time
 from .windows_job import _WindowsJob
 
 
+def command_timeout(purpose: str, timeout: float | None) -> float:
+    if timeout is not None:
+        return timeout
+    return 86400 if purpose in ("service", "launch") else 600
+
+
 class _Job:
     def __init__(self, job_id: str, process: subprocess.Popen, cwd: Path,
                  timeout: float, windows_job: _WindowsJob | None) -> None:
