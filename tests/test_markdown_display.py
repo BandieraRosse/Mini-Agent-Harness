@@ -206,6 +206,42 @@ T_{\text{进入}}
             self.assertEqual(math[-1], inline)
             self.assertNotIn('\\', ''.join(text for _, text in parts))
 
+    def test_angular_impulse_reply(self):
+        source = r'''\[
+\Delta \mathbf L=\mathbf r\times\mathbf J
+\]
+
+其中：
+
+• \(\mathbf r\)：重心到受力点的向量，也就是力臂。
+• \(\mathbf J\)：受到的冲量。
+• \(\Delta \mathbf L\)：角动量的变化。
+
+再根据转动惯量得到角速度变化：
+
+\[
+\Delta\boldsymbol{\omega}=I^{-1}\Delta\mathbf L
+\]'''
+        record = TextRecord(source, markdown=True)
+        parts = list(record.render(enhanced=True))
+        self.assertEqual([t.strip() for style, t in parts if style == 'class:md.math'],
+                         ['Δ L = r × J', 'r', 'J', 'Δ L', 'Δω = I⁻¹ΔL'])
+        self.assertEqual(''.join(t for _, t in record.render(enhanced=False)), source)
+
+    def test_symbol_arguments_and_accents(self):
+        for body, expected in [
+            (r'\mathbf\omega_1+\bm{\tau}+\boldsymbol\alpha', 'ω₁ + τ + α'),
+            (r'\mathit x^2+\mathrm d', 'x² + d'),
+            (r'\vec{r}_1+\hat n+\dot{x}+\ddot x+\bar\omega', 'r⃗₁ + n̂ + ẋ + ẍ + ω̄'),
+            (r'\vec\mathbf r', 'r⃗'),
+            (r'\bm{x+y}^2', '(x + y)²'),
+        ]:
+            self.assertEqual(list(markdown_fragments(r'\(' + body + r'\)')), [('class:md.math', expected)])
+        for body in (r'\mathbf', r'\mathbf ^2', r'\bm\unknown', r'\hat{ab}', r'\vec{x+y}',
+                     r'\boxed x', r'\frac a b', r'\mathbf' * 20 + ' x'):
+            source = r'\(' + body + r'\)'
+            self.assertEqual(list(markdown_fragments(source)), [('', source)])
+
     def test_numeric_scripts_and_transparent_commands(self):
         for body, expected in [
             (r'\operatorname{Speedup}=\frac{\mathbf{A}_1}{\mathit{B}_{10}}', 'Speedup = A₁ / B₁₀'),

@@ -7,7 +7,11 @@ from .math_layout import render_display
 _MAX_LENGTH = 4096
 _PAIRS = {r'\[': r'\]', '$$': '$$', '[': ']'}
 _COMMAND = re.compile(r'\\(?:(?:text|mathrm|frac|sqrt|operatorname|boxed)\s*\{|begin\{aligned\})')
-_WRAPPERS = {r'\mathbf', r'\mathit', r'\mathrm', r'\boxed'}
+_FONTS = {r'\mathbf', r'\mathit', r'\mathrm', r'\boldsymbol', r'\bm'}
+_ACCENTS = {
+    r'\vec': '\u20d7', r'\hat': '\u0302', r'\dot': '\u0307', r'\ddot': '\u0308', r'\bar': '\u0304',
+}
+_WRAPPERS = _FONTS | _ACCENTS.keys() | {r'\boxed'}
 _SCRIPTS = {
     '^': str.maketrans('0123456789+-', '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻'),
     '_': str.maketrans('0123456789+-', '₀₁₂₃₄₅₆₇₈₉₊₋'),
@@ -75,9 +79,37 @@ def _script(marker, tokens, depth):
     return marker + (value if value.isalnum() else f'({value})')
 
 
-def _wrapped(tokens, depth, parts):
-    value = _argument(tokens, depth)
-    # Dropping a box in a product or before a power must not change its scope.
+def _decorated(command, tokens, depth):
+    # Symbol commands (including Greek letters) have already become single tokens.
+    if tokens and tokens[-1] == ' ':
+        tokens.pop()
+    if depth >= 16 or not tokens:
+        raise ValueError
+    token = tokens[-1]
+    if token == '{':
+        value = _argument(tokens, depth)
+    elif token in _FONTS or token in _ACCENTS:
+        value = _decorated(tokens.pop(), tokens, depth + 1)
+    elif len(token) == 1 and token.isalnum():
+        value = tokens.pop()
+    else:
+        raise ValueError
+    if command in _FONTS:
+        return value
+    # A combining mark on the last character would misrepresent a whole group.
+    if len(value) != 1 or not value.isalnum():
+        raise ValueError
+    return value + _ACCENTS[command]
+
+
+def _wrapped(command, tokens, depth, parts):
+    if command == r'\boxed':
+        value = _argument(tokens, depth)
+    else:
+        value = _decorated(command, tokens, depth)
+        if command in _ACCENTS:
+            return value
+    # Dropping a wrapper in a product or before a power must not change its scope.
     if (not tokens or tokens[-1] == '}') and (not parts or parts[-1].strip() == '='):
         return value
     return _operand(value)
@@ -92,7 +124,7 @@ def _expression(tokens, depth=0):
         elif token == r'\sqrt':
             parts.append(f'√({_argument(tokens, depth)})')
         elif token in _WRAPPERS:
-            parts.append(_wrapped(tokens, depth, parts))
+            parts.append(_wrapped(token, tokens, depth, parts))
         elif token.endswith('}'):
             parts.append(token.partition('{')[2][:-1].replace(r'\%', '%'))
         elif token in _SCRIPTS:
