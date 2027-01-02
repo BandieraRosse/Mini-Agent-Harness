@@ -32,7 +32,7 @@ from .composer import (PasteStore, handle_composer_selection_key, paste_highligh
 from .input import (MenuBack, menu_hint, register_approval, TaskMenu, cancel_hint, highlight_command,
                     register_completion_bindings, register_editing_bindings, register_paging)
 from .terminal_layout import (FrameState, InputTabs, TranscriptActivity, TranscriptSelection, _transcript_layout,
-                              draw_transcript_bar, fold_rows, follow_frame, highlight_range, pinned_user, root_layout)
+                              draw_transcript_bar, fold_rows, follow_frame, TranscriptLines, pinned_user, root_layout)
 from .session_picker import register_picker_keys
 from .terminal_mouse import mouse_position, wheel_direction, within_window
 from .transcript import format_duration
@@ -274,10 +274,10 @@ def build_app(terminal, styles):
             return '  '
         return ''
 
-    def content():
-        nonlocal snapshot, rows, row_starts, cached
+    def content(width):
+        nonlocal snapshot, rows, row_starts, cached, viewport_width
         nonlocal user_rows, indented, history_generation, shown_approval
-        width = viewport_width
+        viewport_width = width
         with terminal._lock:
             if history_generation != terminal._history_generation:
                 history_generation = terminal._history_generation
@@ -302,15 +302,8 @@ def build_app(terminal, styles):
              user_rows, indented) = _transcript_layout(fragments)
             rows, row_starts = drag.wrap(fragment_list_to_text(snapshot), width, line_prefix)
             cached = (fragments, width, targets)
-        if not held:
-            return snapshot
-        start, end = sorted((selection['start'], selection['end']))
-        return highlight_range(snapshot, start, end)
-
-    # The transcript cursor anchors scrolling. Only the composer receives focus.
-    def anchor():
-        index = len(rows) - 1 if terminal._scroll_line is None else terminal._scroll_line
-        return rows[min(len(rows) - 1, max(0, index))]
+        bounds = tuple(sorted((selection['start'], selection['end']))) if held else None
+        return snapshot, bounds, rows
 
     def click_target(event):
         entry = fold_map.get(event.position.y)
@@ -336,11 +329,7 @@ def build_app(terminal, styles):
         terminal.toggle_record(target)
         activity.observed = None
 
-    class TranscriptControl(FormattedTextControl):
-        def create_content(self, width, height):
-            nonlocal viewport_width
-            viewport_width = max(1, width)
-            return super().create_content(width, height)
+    class TranscriptControl(TranscriptLines):
 
         def mouse_handler(self, mouse_event):
             release = selection['dragging'] and mouse_event.event_type == MouseEventType.MOUSE_UP
@@ -459,8 +448,7 @@ def build_app(terminal, styles):
             self.vertical_scroll = point.y
             self.vertical_scroll_2 = index - row_starts[point.y]
 
-    body = TranscriptWindow(TranscriptControl(content, get_cursor_position=anchor,
-                                             show_cursor=False), wrap_lines=True, get_line_prefix=line_prefix)
+    body = TranscriptWindow(TranscriptControl(terminal, content), wrap_lines=True, get_line_prefix=line_prefix)
 
     def scroll_by(amount):
         info = body.render_info
@@ -672,7 +660,10 @@ def build_app(terminal, styles):
         _menu_pane(terminal, menu_window, frame), footer, columns, frame=frame)
     app = UnifiedApplication(layout=Layout(root, focused_element=control), key_bindings=bindings,
                       full_screen=True, mouse_support=True, style=Style.from_dict(styles),
-                      min_redraw_interval=0.03, terminal_size_polling_interval=0.1,
+                      # Coalesce by timer only. On Windows the postponed redraw can
+                      # repeatedly wake its own event loop while waiting for idle.
+                      min_redraw_interval=0.03, max_render_postpone_time=None,
+                      terminal_size_polling_interval=0.1,
                       input=terminal.editor.app.input, output=terminal.editor.app.output)
     frame.bind(app, lambda: highlight_command(buffer))
     app.bind_status(terminal, signals, refresh_status)

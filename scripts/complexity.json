@@ -49,7 +49,7 @@
     "CCN": 19
   },
   "miniagent/terminal_app.py:build_app": {
-    "NLOC": 117
+    "NLOC": 115
   },
   "miniagent/tools/files.py:FileTools._commit": {
     "CCN": 17

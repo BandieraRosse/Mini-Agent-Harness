@@ -12,6 +12,38 @@ from tests.terminal_case import LiveTerminalCase
 
 
 class TranscriptRenderingTests(LiveTerminalCase):
+    def test_status_frames_reuse_lines_but_scroll_and_append_stay_live(self):
+        from prompt_toolkit.application.current import set_app
+        from prompt_toolkit.formatted_text import split_lines
+        with self.terminal() as env:
+            ui = env.ui
+            ui.print('line\n' * 300)
+            app = ui._make_app()
+            control = app.transcript_window.content
+            with set_app(app), patch('miniagent.terminal_layout.split_lines', wraps=split_lines) as split:
+                control.preferred_height(80, 20, True, None)
+                first = control.create_content(80, 20)
+                self.assertGreater(first.cursor_position.y, 290)
+                ui._scroll_line = 2
+                for _ in range(3):
+                    app.render_counter += 1
+                    self.assertEqual(control.create_content(80, 20).cursor_position.y, 2)
+                self.assertEqual(split.call_count, 1)
+                ui.print('new line')
+                app.render_counter += 1
+                updated = control.create_content(80, 20)
+                self.assertGreater(updated.line_count, first.line_count)
+                self.assertEqual(split.call_count, 2)
+
+    def test_tabs_measure_only_the_prefix_of_the_tabbed_line(self):
+        from miniagent.terminal_layout import _expand_transcript_tabs, get_cwidth
+        with patch('miniagent.terminal_layout.get_cwidth', wraps=get_cwidth) as width:
+            history = 'no tabs here\n' * 1000
+            expanded, tabs = _expand_transcript_tabs([('', history + '中'), ('', 'a\tend')])
+            self.assertEqual(width.call_count, 2)
+            self.assertEqual(expanded[-1], ('', 'a end'))
+            self.assertEqual(tabs, [(len(history) + 2, len(history) + 3)])
+
     def test_transcript_margin_groups_tabs_and_copy_after_restore(self):
         from miniagent.terminal_layout import _copy_transcript_range, _transcript_layout, InputTabs
         task = '中文\t\te\u0301\t😀\tX\nnext'

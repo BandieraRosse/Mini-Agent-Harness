@@ -9,7 +9,8 @@ from prompt_toolkit.data_structures import Point
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.layout import Window
 from prompt_toolkit.layout.containers import ConditionalContainer, Float, FloatContainer, HSplit
-from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.formatted_text import split_lines
+from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UIControl
 from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import Processor, Transformation
 from prompt_toolkit.layout.screen import Char, WritePosition
@@ -262,6 +263,38 @@ def draw_transcript_bar(screen, handlers, position, user, title):
     return split if user else position.width
 
 
+class TranscriptLines(UIControl):
+    """Measure and paint one snapshot per frame; reuse styled lines across redraws."""
+
+    def __init__(self, terminal, content):
+        self.terminal = terminal
+        self.content = content
+        self.frame = self.source = self.bounds = None
+
+    def _prepare(self, width):
+        frame = (get_app().render_counter, width)
+        if self.frame == frame:
+            return
+        snapshot, bounds, self.rows = self.content(max(1, width))
+        if self.source is not snapshot or self.bounds != bounds:
+            fragments = highlight_range(snapshot, *bounds) if bounds else snapshot
+            self.lines = list(split_lines(fragments))
+            self.source, self.bounds = snapshot, bounds
+        self.frame = frame
+
+    def preferred_height(self, width, max_available_height, wrap_lines, get_line_prefix):
+        self._prepare(width)
+        return min(len(self.rows), max_available_height)
+
+    def create_content(self, width, height):
+        self._prepare(width)
+        index = self.terminal._scroll_line
+        last = len(self.rows) - 1
+        anchor = self.rows[last if index is None else min(last, max(0, index))]
+        return UIContent(get_line=self.lines.__getitem__, line_count=len(self.lines),
+                         cursor_position=anchor, show_cursor=False)
+
+
 class TranscriptActivity:
     """Track changes to the live transcript while its viewport is held."""
 
@@ -423,22 +456,31 @@ def _expand_transcript_tabs(fragments, tab_width=4):
     """Expand tabs across style boundaries and remember their display ranges."""
     if not any('\t' in text for _, text in fragments):
         return fragments, []
-    expanded, tabs = [], []
+    expanded, tabs, pending = [], [], []
     column = offset = 0
     for style, text in fragments:
-        parts = []
         if style == 'class:user' and text.startswith('› '):
+            pending.clear()
             column = -get_cwidth('› ')
         elif style in {'class:diff.add', 'class:diff.remove'} and text.startswith(('    +', '    -')):
+            pending.clear()
             column = -1  # The diff marker is outside the source text.
-        for char in text:
-            if char == '\t':
+        parts = text.split('\t')
+        for index, part in enumerate(parts):
+            # Measure only when a tab actually needs the current column.
+            if '\n' in part:
+                pending.clear()
+                column = 0
+            pending.append(part.rpartition('\n')[2])
+            offset += len(part)
+            if index + 1 < len(parts):
+                column += sum(get_cwidth(Char.display_mappings.get(c, c)) for s in pending for c in s)
+                pending.clear()
                 count = tab_width - column % tab_width
                 tabs.append((offset, offset + count))
-                char = ' ' * count
-            column = 0 if char == '\n' else column + get_cwidth(Char.display_mappings.get(char, char))
-            offset += len(char)
-            parts.append(char)
+                parts[index] += ' ' * count
+                column += count
+                offset += count
         expanded.append((style, ''.join(parts)))
     return expanded, tabs
 
