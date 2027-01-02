@@ -263,6 +263,25 @@ def draw_transcript_bar(screen, handlers, position, user, title):
     return split if user else position.width
 
 
+def _reuse_transcript_lines(previous, lines, snapshot):
+    """Reuse complete rows only up to a matching fragment ending in a newline."""
+    start = cut = row = 0
+    for index, (old, new) in enumerate(zip(previous, snapshot)):
+        if old != new:
+            break
+        row += new[1].count('\n')
+        if new[1].endswith('\n'):
+            start, cut = index + 1, row
+    if not start:
+        return list(split_lines(snapshot))
+    # split_lines carries the newline's style into the next row, even at EOF.
+    tail = snapshot[start:]
+    tail.insert(0, (snapshot[start - 1][0], ''))
+    result = lines[:cut]
+    result.extend(split_lines(tail))
+    return result
+
+
 class TranscriptLines(UIControl):
     """Measure and paint one snapshot per frame; reuse styled lines across redraws."""
 
@@ -277,8 +296,11 @@ class TranscriptLines(UIControl):
             return
         snapshot, bounds, self.rows = self.content(max(1, width))
         if self.source is not snapshot or self.bounds != bounds:
-            fragments = highlight_range(snapshot, *bounds) if bounds else snapshot
-            self.lines = list(split_lines(fragments))
+            if self.source is not None and self.bounds is None and bounds is None:
+                self.lines = _reuse_transcript_lines(self.source, self.lines, snapshot)
+            else:
+                fragments = highlight_range(snapshot, *bounds) if bounds else snapshot
+                self.lines = list(split_lines(fragments))
             self.source, self.bounds = snapshot, bounds
         self.frame = frame
 

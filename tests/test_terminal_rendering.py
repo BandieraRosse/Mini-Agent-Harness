@@ -34,6 +34,51 @@ class TranscriptRenderingTests(LiveTerminalCase):
                 updated = control.create_content(80, 20)
                 self.assertGreater(updated.line_count, first.line_count)
                 self.assertEqual(split.call_count, 2)
+                self.assertIs(updated.get_line(0), first.get_line(0))
+                tail = ''.join(text for _, text in split.call_args.args[0])
+                self.assertIn('new line', tail)
+                self.assertNotIn('line\n' * 300, tail)
+
+    def test_reuse_stops_at_changed_style_or_partial_row_and_preserves_old_frame(self):
+        from prompt_toolkit.formatted_text import split_lines
+        from miniagent.terminal_layout import _reuse_transcript_lines
+        prefix = [('a', '中\n\n'), ('b', 'partial')]
+        old = prefix + [('c', ' tail\n'), ('d', 'end')]
+        lines = list(split_lines(old))
+        for new in [prefix[:1], prefix, prefix + [('c', ' changed\n')],
+                    old + [('', ' more')], [('x', '中\n\n'), *old[1:]], []]:
+            with self.subTest(new=new):
+                result = _reuse_transcript_lines(old, lines, new)
+                self.assertEqual(result, list(split_lines(new)))
+                self.assertEqual(lines, list(split_lines(old)))
+
+    def test_stream_rollback_and_history_restore_replace_visible_lines(self):
+        from prompt_toolkit.application.current import set_app
+        from prompt_toolkit.formatted_text import split_lines
+        with self.terminal() as env:
+            ui = env.ui
+            ui.print('stable\n' * 30)
+            app = ui._make_app()
+            control = app.transcript_window.content
+
+            def frame():
+                app.render_counter += 1
+                content = control.create_content(80, 20)
+                lines = [content.get_line(i) for i in range(content.line_count)]
+                self.assertEqual(lines, list(split_lines(control.source)))
+                return ''.join(text for _, text in control.source)
+
+            with set_app(app):
+                ui.begin_request()
+                ui.stream('provisional output ' * 20)
+                self.assertIn('provisional', frame())
+                ui.reconcile_preview(None)
+                self.assertNotIn('provisional', frame())
+                ui.end_request()
+                ui.restore([{'role': 'user', 'content': 'replacement'}])
+                restored = frame()
+                self.assertIn('replacement', restored)
+                self.assertNotIn('stable', restored)
 
     def test_tabs_measure_only_the_prefix_of_the_tabbed_line(self):
         from miniagent.terminal_layout import _expand_transcript_tabs, get_cwidth
