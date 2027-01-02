@@ -3,21 +3,44 @@ import json
 from pathlib import Path
 import threading
 
+from . import session_checkpoint as snapshots
 from .session_journal import read_checkpoint, read_journal, signature
 
 
-# Keep existing scalar fields before the large arrays on the next normal save.
-_HEADER = ('version', 'id', 'workspace', 'model', 'title', 'archived', 'status',
-           'updated_at', 'last_message_at', '_journal_seq', 'messages')
+def oversized_row(path):
+    # Never treat an unavailable record as empty (bulk cleanup) or read its body.
+    return dict(id=path.stem, updated_at='', title='超过安全读取上限，请保留原文件',
+                archived=False, status='oversized', model='—', count='—', tokens='—', search='')
 
 
-def ordered_checkpoint(data):
-    return {key: data[key] for key in _HEADER if key in data} | data
+def _file_sizes(paths):
+    for path in paths:
+        try:
+            if not path.is_symlink() and path.is_file():
+                yield path.stat().st_size
+        except FileNotFoundError:
+            continue  # The writer may have rotated its journal.
+
+
+def storage_label(path):
+    """Measure only the selected session's files, never load media or follow links."""
+    records = sum(_file_sizes([path, path.with_suffix('.jsonl')]))
+    records += sum(_file_sizes(snapshots.history_dir(path).glob('*')))
+    media = path.with_suffix('.media')
+    if media.is_symlink() or media.resolve() != media:
+        raise ValueError('Unsafe session media directory')
+    sizes = list(_file_sizes(media.glob('*')))
+    attachments = sum(sizes)
+    return (f'合计 {(records + attachments) / 1048576:.2f} MiB · 记录 {records / 1048576:.2f} MiB'
+            f' · 附件 {len(sizes)} 个 {attachments / 1048576:.2f} MiB')
 
 
 def _metadata(path):
     with path.open('rb') as stream:
-        prefix, _, body = stream.read(8192).partition(b',\n  "messages": [')
+        head = stream.read(8192)
+        prefix, _, body = head.partition(b',\n  "messages": [')
+        if not body:
+            prefix, _, body = head.partition(b',\n  "tail": [')
     if body.startswith(b'\n    {'):
         fields = json.loads(prefix + b'}')
         if fields.get('title') and 'last_message_at' in fields and 'status' in fields:
@@ -63,12 +86,17 @@ class SessionCatalog:
         # Serialize one file, not the whole scan, with the foreground picker.
         with self.lock:
             stamp = signature(path)
-            if not stamp[0] or stamp[0][2] > 32_000_000:
+            if not stamp[0]:
                 return None
+            if stamp[0][2] > snapshots.FILE_LIMIT:
+                return oversized_row(path)
             saved = self.rows.get(path)
             if saved and saved[0] == stamp:
                 return dict(saved[1], title=session.redact(saved[1]['title']))
-            data = _metadata(path)
+            try:
+                data = _metadata(path)
+            except snapshots.CapacityError:
+                return oversized_row(path)
             if not data or data.get('id') != path.stem or Path(data['workspace']) != session.workspace:
                 return None
             row = listing(path, data, session.redact, brief=True)

@@ -89,7 +89,7 @@ def fixed_messages(workspace):
         f"MiniAgent source: {Path(__file__).resolve().parent}\n"
         f"Preferences: {user_directory() / 'config.json'}\n"
         f"MiniAgent data for this workspace: {workspace_root(workspace)}\n"
-        "sessions/ holds .json checkpoints and any newer .jsonl entries. "
+        "sessions/ holds .json checkpoints, optional .history/ segments and newer .jsonl entries. "
         "logs/compact.log records compaction.\n"
         "Resolve file paths and command cwd from the workspace root. "
         "Shell commands are not sandboxed. Background jobs belong to this process only."

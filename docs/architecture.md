@@ -17,7 +17,7 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 | 回合 `core.Agent` | 结果配对、队列与必需作业通过收尾检查 | 中断补齐调用组，不凭空宣告完成 | `turn_lifecycle`、`core` |
 | 模型协议 `api.ChatClient`、`responses`、`chat` | 完整响应解析校验后交给运行时 | 流式预览不可执行，失败不重复提交副作用 | `api_transport`、`retry`、`protocol_modes` |
 | 上下文 `compaction`、`budget` | 运行时接受校验后的活跃视图 | 不以摘要覆盖原始归档 | `compaction`、`compaction_reports` |
-| 会话 `sessions`、`session_journal` | 写锁下持久化增量或检查点 | 恢复只读历史，不重跑命令 | `sessions`、`session_manager` |
+| 会话 `sessions`、`session_journal`、`session_checkpoint` | 写锁下持久化增量或原子替换主检查点 | 恢复只读历史，不重跑命令 | `sessions`、`session_checkpoint`、`session_manager` |
 | 编辑 `tools.files` | 权限、预检、写前复核后发布单个文件 | 不匹配不写；已成功的其他调用不随之撤销 | `file_edits`、`writer_locks` |
 | 作业 `processes.ProcessManager` | 进程退出、捕获结束与模型观察是不同事件 | 丢失进程记录时报告未知，不猜成功 | `processes`、`turn_lifecycle` |
 | 终端 `ui.Terminal`、`composer.PendingQueue` | 队列加锁取出时转交运行时 | 撤回不抢已取消息，退出不保留内存队列 | `composer`、`terminal_tasks` |
@@ -73,7 +73,7 @@ MiniAgent 面向日常编程，优先保证执行可靠性、响应速度和维�
 | --- | --- |
 | `miniagent/session_manager.py` | 会话菜单、读写角色切换、文件变化检测及查看端同步 |
 | `miniagent/lifecycle.py`、`terminal_runtime.py` | 生命周期日志、活动计时、终端往返检测、界面线程和输入交接 |
-| `miniagent/sessions.py` | JSONL 增量日志、原子 JSON 检查点、会话列表与恢复 |
+| `miniagent/sessions.py`、`session_checkpoint.py`、`session_journal.py` | 会话恢复、分段检查点与 JSONL 增量日志 |
 | `miniagent/storage.py`、`locks.py` | 按用户的集中状态布局与协作进程写锁 |
 | `miniagent/web.py`、`web_assets/` | 本机浏览器适配：单 Application、单活动回合 |
 | `miniagent/images.py`、`capture.py`、`clipboard.py` | 附件快照与内容块、本地截图抓取、剪贴板读写 |
@@ -217,7 +217,11 @@ Chat Completions 的无前缀正文缓冲到完整响应通过校验。工具调
 
 `web.py` 在本机提供固定静态资源和带令牌、Host、Origin 校验的 POST 接口。`Workspace` 串行调度一个 `Application`，`BrowserUI` 复用终端记录、审批等待和取消机制。页面在 `web_assets/`，以文本节点显示不可信内容。无变化时只返回空对象，执行期间可复用此前的记录，恢复与重连获取完整状态。新增浏览器操作时在服务端显式允许，工具审批继续由核心执行路径控制。
 
-文件位于用户状态目录的 `workspaces/<目录名-摘要>/sessions/`：`<ID>.json` 是完整检查点，`<ID>.jsonl` 是其后的增量消息及状态。首次保存建立检查点，后续每条消息追加并 flush/fsync；每 32 次追加或显式保存、结束、压缩时，以同目录临时文件、flush/fsync、`os.replace` 更新完整检查点。恢复时合并两者，不能只查看旧检查点来判断最新状态。检查点序号避免“快照已替换、旧日志未清理”造成重复；只忽略崩溃留下的末尾未完成行，完整损坏行或序号断裂报错。`session_journal.py` 负责读取检查点和日志并计算文件签名。
+文件位于用户状态目录的 `workspaces/<目录名-摘要>/sessions/`。`<ID>.json` 是主检查点，`<ID>.jsonl` 是其后的增量消息及状态。首次保存建立检查点，后续逐条追加并 flush/fsync。累计 32 次追加、再追加将超过 32,000,000 字节、显式保存、结束或压缩时，提交新检查点。序号避免“快照已替换、旧日志未清理”造成重复；只忽略崩溃留下的末尾未完成行，完整损坏行或序号断裂报错。
+
+`session_checkpoint.py` 逐消息脱敏、编码并按约 2 MiB 分批，不拆单条消息。单批保留 v1 的 `messages`；多批采用 v2，末批 `tail`、消息总数和有序分段清单放在主文件。较早的批次写入 `<ID>.history/` 中按序号与明文摘要命名的 gzip 文件。保存时重新计算内容，未变的分段不重复写；同一写入者只缓存已验证分段的文件标识、修改时间和大小。先提交分段，最后以同目录临时文件、flush/fsync、`os.replace` 替换主文件，再清理旧增量。未被清单引用的文件不参与恢复。
+
+恢复只按清单读取，校验路径、大小、SHA-256 和消息总数。每个文件和单段解压大小上限 128,000,000 字节，主文件与解压历史合计上限 256,000,000 字节，写入超限不替换主文件。先还原全量消息，再合并增量并按原规则校验、修复。物理分段与模型上下文边界独立；引用、消息编号和工具调用的配对均以完整历史为准。`python -m experiments.session_storage` 离线比较存储耗时、字节数和 Windows x64 的进程提交内存；可用 `--checkpoint` 指向本机已脱敏的检查点。
 
 首次写入或可写恢复前，进程按会话 ID 取得独占写锁。终端和 Web 空闲且没有受管进程运行时，先保存并记录文件签名，再释放写锁。下次写入前重新加锁，签名有变化则重新加载。普通恢复遇到占用时跟进历史，允许向前台任务转发文本，释放后自动恢复可写；显式查看保持只读。Ctrl+C 转入后台时，工作进程在 `locks/` 发布本次任务的随机标识，`/takeover` 用匹配的标识请求取消。接管必须等原进程释放锁并重新读取检查点，不强制夺锁。查看端用文件标识、修改时间和大小检测变化。仅日志变化时复用已有检查点并按序号合并新记录，检查点替换后重新装载。读取期间若文件又变化，下一次轮询重试。查看端保留运行状态和待返回的工具调用，只有可写恢复会修复中断。运行状态以检查点和操作系统锁为准，无需常驻管理服务或额外运行状态文件。
 

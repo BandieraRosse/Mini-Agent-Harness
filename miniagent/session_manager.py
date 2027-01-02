@@ -11,6 +11,8 @@ from .collaboration import activity_path
 from .lifecycle import log_event
 from .input import MenuBack
 from .session_title import TitleRequest
+from .session_catalog import storage_label
+from .session_checkpoint import history_dir
 from .session_journal import journal_path, read_checkpoint, signature
 from .sessions import Session
 from .storage import checked, workspaces
@@ -220,6 +222,7 @@ class SessionManager:
             data = read_checkpoint(path)
             if data.get("id") != identifier or (empty_only and data["messages"]):
                 raise ValueError("会话已变更，已取消删除。")
+            history = history_dir(path)
             media = checked(path.with_suffix(".media"))
             journal = journal_path(path)
             with acquire_lock(self.session.workspace, "mailbox.lock", check_cancelled=lambda: None):
@@ -229,6 +232,8 @@ class SessionManager:
                     shutil.rmtree(inbox)
                 path.unlink()
             journal.unlink(missing_ok=True)
+            if history.is_dir():
+                shutil.rmtree(history)
             if media.is_dir():
                 shutil.rmtree(media)
 
@@ -312,16 +317,20 @@ class SessionManager:
         self.app.ui.notice(f"✉ 已投递至 {result['target']}（不表示已读）")
 
     def actions(self, row, *, back=False):
+        storage = storage_label(self.session.directory / (row['id'] + '.json'))
         options = [("resume", "恢复"), ("view", "只读查看"), ("name", "重命名"),
                    ("archive", "取消归档" if row["archived"] else "归档"), ("delete", "删除")]
         if row["id"] == self.session.data["id"] and not self.session.viewer:
             options[1] = ("detach", "释放控制权并只读查看")
         elif getattr(self.app, "agent", None) and self.app.agent.tools._allowed("send_message"):
             options.append(("send", "发送消息"))
+        options.append(('storage', storage))
         while True:
             action = self.app.ui.choose(
                 f"{row['model']} · {row['count']} 条 · {row['tokens']} tokens · {row['id']} · {row['title']}",
                 options, back=back)
+            if action == 'storage':
+                return self.app.ui.notice(storage)
             try:
                 return self._act(row, action)
             except MenuBack:

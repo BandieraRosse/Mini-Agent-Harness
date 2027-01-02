@@ -1,5 +1,6 @@
 """Exercise keyboard input against the actual prompt_toolkit applications."""
 import os
+import tempfile
 import time
 import threading
 import unittest
@@ -183,8 +184,8 @@ class LiveTerminalTests(LiveTerminalCase):
         from miniagent.session_manager import SessionManager
         from miniagent.session_picker import SessionPicker
 
-        with self.terminal() as env:
-            session = Mock(data={"id": "current"}, viewer=False)
+        with self.terminal() as env, tempfile.TemporaryDirectory() as directory:
+            session = Mock(data={"id": "current"}, viewer=False, directory=Path(directory).resolve())
             session.list_saved.return_value = [
                 dict(id=name, title=name, search=body, updated_at="", model="model",
                      count=1, tokens=4, archived=False)
@@ -212,6 +213,7 @@ class LiveTerminalTests(LiveTerminalCase):
             picker.run()
             self.assertEqual(picker.query, "命中")
             self.assertEqual(len(seen), 3)
+            self.assertIn('附件 0 个', dict(seen[1]['options'])['storage'])
             app.load.assert_called_once_with("b")
             self.assertEqual(list(env.ui.editor.history.get_strings()), [])
 

@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import tempfile
 import threading
 import uuid
 from contextlib import ExitStack
@@ -19,8 +18,9 @@ from .security import Redactor
 from . import __version__, goals, window_usage
 from .processes import shell_description
 from .shell_info import shell_info
-from .session_catalog import SessionCatalog, listing, ordered_checkpoint
-from .session_journal import append_event, journal_path, read_checkpoint, read_journal, signature
+from .session_catalog import SessionCatalog, listing, oversized_row
+from .session_checkpoint import CapacityError, write_snapshot
+from .session_journal import append_event, journal_path, journal_record, read_checkpoint, read_journal, signature
 from .storage import checked, workspace_root
 from .tables import get_cwidth
 from .tool_errors import tool_failure
@@ -210,6 +210,7 @@ class Session:
         self.workspace = Path(workspace).resolve()
         self.enabled = save
         self.catalog = SessionCatalog()
+        self._verified_parts = {}
         self.image_memory = {}
         self.media_write_lock = threading.Lock()
         self.redact = redact or Redactor()
@@ -309,25 +310,14 @@ class Session:
             self.data["updated_at"] = now()
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         journal = journal_path(self.path)
-        text = json.dumps(ordered_checkpoint(self.redact.value(self.data)), ensure_ascii=False, indent=2) + "\n"
-        fd, name = tempfile.mkstemp(prefix=".checkpoint-", dir=self.directory)
+        self._verified_parts = write_snapshot(self.path, self.data, self.redact, self._verified_parts)
+        # Sequence numbers make leftover records harmless after a committed replace.
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-                stream.write(text)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(name, self.path)
-            # Sequence numbers make leftover records harmless if this cleanup
-            # fails or the process dies between checkpoint and journal removal.
-            try:
-                journal.unlink(missing_ok=True)
-            except OSError:
-                pass
-            self._pending_appends = 0
-            self.dirty = False
-        finally:
-            if os.path.exists(name):
-                os.unlink(name)
+            journal.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self._pending_appends = 0
+        self.dirty = False
 
     def log_compaction(self, report, elapsed):
         """Keep recent diagnostics separate from conversations and journals."""
@@ -400,9 +390,13 @@ class Session:
         sequence = self.data.get('_journal_seq', 0) + 1
         self.data.update(_journal_seq=sequence, updated_at=now())
         event = self.redact.value(append_event(self.data, counts))
+        line = journal_record(self.path, event)
+        if line is None:
+            self.save()
+            return
         fd = os.open(journal_path(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, 'a', encoding='utf-8', newline='\n') as stream:
-            stream.write(json.dumps(event, ensure_ascii=False) + '\n')
+        with os.fdopen(fd, 'ab') as stream:
+            stream.write(line)
             stream.flush()
             os.fsync(stream.fileno())
         self.dirty = False
@@ -494,7 +488,10 @@ class Session:
         return [self.redact(line) for line in path.read_text(encoding="utf-8").splitlines()[:limit]]
 
     def saved_row(self, path, *, searchable=False):
-        data = read_checkpoint(path)
+        try:
+            data = read_checkpoint(path)
+        except CapacityError:
+            return oversized_row(path)
         if data.get('id') != path.stem or Path(data['workspace']) != self.workspace:
             raise ValueError('Invalid session identity')
         row = listing(path, data, self.redact)

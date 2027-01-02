@@ -1,6 +1,10 @@
 """Checkpoint and append-only journal readers for shared session snapshots."""
 import json
 
+from . import session_checkpoint as snapshots
+
+JOURNAL_LIMIT = 32_000_000
+
 JOURNAL_FIELDS = ("provider", "model", "updated_at", "last_message_at", "last_user_input_at",
                   "summary", "context_start", "status", "active_turn", "paused_turns", "usage", "current_window", "window_offset",
                   "context_measurement",
@@ -58,12 +62,14 @@ def _merge_usage(data, event):
 
 
 def read_checkpoint(path):
-    if path.is_symlink() or path.stat().st_size > 32_000_000:
-        raise ValueError('Unsafe or oversized session file')
-    data = json.loads(path.read_text(encoding='utf-8'))
-    if not isinstance(data, dict) or not isinstance(data.get('messages'), list):
-        raise ValueError('Invalid session checkpoint')
-    return read_journal(path, data)
+    return read_journal(path, snapshots.read_snapshot(path))
+
+
+def journal_record(path, event):
+    line = (json.dumps(event, ensure_ascii=False) + '\n').encode('utf-8')
+    journal = journal_path(path)
+    size = journal.stat().st_size if journal.exists() else 0
+    return line if size + len(line) <= min(JOURNAL_LIMIT, snapshots.FILE_LIMIT) else None
 
 
 def read_journal(path, data):
@@ -73,10 +79,14 @@ def read_journal(path, data):
     journal = journal_path(path)
     if not journal.exists():
         return data
-    if journal.stat().st_size > 32_000_000:
-        raise ValueError('Oversized session journal')
+    snapshots.check_size(journal.stat().st_size, snapshots.FILE_LIMIT)
+    with journal.open('rb') as stream:
+        return _apply_records(data, stream, checkpoint)
+
+
+def _apply_records(data, stream, checkpoint):
     last = checkpoint
-    for line in journal.read_bytes().splitlines(keepends=True):
+    for line in stream:
         if not line.endswith(b'\n'):
             break  # A crash may leave one incomplete final append, including UTF-8.
         event = json.loads(line)

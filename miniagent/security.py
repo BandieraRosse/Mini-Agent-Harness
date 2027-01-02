@@ -28,7 +28,11 @@ class Redactor:
         return text
 
     def __call__(self, text):
-        return re.sub(r"\bsk-[A-Za-z0-9_-]{16,}\b", "[REDACTED]", self._redact_known(text))
+        text = self._redact_known(text)
+        # Avoid a full word-boundary regex scan over every saved tool result.
+        if 'sk-' not in text:
+            return text
+        return re.sub(r"\bsk-[A-Za-z0-9_-]{16,}\b", "[REDACTED]", text)
 
     def value(self, value):
         if isinstance(value, str):
