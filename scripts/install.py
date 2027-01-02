@@ -456,21 +456,47 @@ def write_launcher(launcher, text):
         Path(name).unlink(missing_ok=True)
 
 
-def install_shortcut(bin_dir, text):
+def install_shortcut(bin_dir, text, *, quiet=False):
     shortcut = bin_dir / ('ma.cmd' if WINDOWS else 'ma')
     try:
         if shortcut.exists() or shortcut.is_symlink():
             if not managed_launcher(shortcut):
-                print(f'Skipping ma: existing command at {shortcut}', file=sys.stderr)
-                return
+                if not quiet:
+                    print(f'Skipping ma: existing command at {shortcut}', file=sys.stderr)
+                return False
+            if shortcut.read_bytes() == text.replace('\n', '\r\n' if WINDOWS else '\n').encode():
+                return True
         else:
             conflict = shutil.which('ma')
             if conflict:
-                print(f'Skipping ma: command already on PATH: {conflict}', file=sys.stderr)
-                return
+                if not quiet:
+                    print(f'Skipping ma: command already on PATH: {conflict}', file=sys.stderr)
+                return False
         write_launcher(shortcut, text)
+        return True
     except OSError as exc:
-        print(f'Skipping ma: {exc}', file=sys.stderr)
+        if not quiet:
+            print(f'Skipping ma: {exc}', file=sys.stderr)
+        return False
+
+
+def repair_shortcut(release, source):
+    """Only repair the active release, including launchers from pre-ma updaters."""
+    digest = (release / '.release-sha256').read_text(encoding='ascii')
+    if not re.fullmatch('[0-9a-f]{64}', digest) or not existing_release(release, digest):
+        return False
+    directory = Path((release / '.launcher-directory').read_text(encoding='utf-8'))
+    primary = directory / ('miniagent.cmd' if WINDOWS else 'miniagent')
+    if not directory.is_absolute() or not managed_launcher(primary):
+        return False
+    text = launcher_text(release)
+    legacy = text.replace('set "MINIAGENT_LAUNCHER=%~f0"\n', '').replace('export MINIAGENT_LAUNCHER="$0"\n', '')
+    current = primary.read_text(encoding='utf-8')
+    if current not in (text, legacy) or not install_shortcut(directory, text, quiet=True):
+        return False
+    shortcut = directory / ('ma.cmd' if WINDOWS else 'ma')
+    found = shutil.which('ma')
+    return bool(found and shortcut.samefile(found) and (source == primary or (not source and current == legacy)))
 
 
 def install(url, prefix, bin_dir, *, expected=None, direct=False, on_progress=None, cancel_event=None):

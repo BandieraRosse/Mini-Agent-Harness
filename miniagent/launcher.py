@@ -84,7 +84,15 @@ def shortcut_available():
     import filecmp
     import shutil
 
-    source = Path(os.environ.pop('MINIAGENT_LAUNCHER', ''))
+    invoked = os.environ.pop('MINIAGENT_LAUNCHER', '')
+    release = Path(__file__).resolve().parent.parent
+    if (release / '.launcher-directory').is_file():
+        try:
+            from . import _installer
+            return _installer.repair_shortcut(release, Path(invoked) if invoked else None)
+        except (ImportError, OSError, ValueError):
+            return False
+    source = Path(invoked)
     if source.stem.lower() != 'miniagent':
         return False
     shortcut = source.with_name('ma' + source.suffix)

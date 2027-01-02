@@ -239,6 +239,45 @@ class InstallerTests(unittest.TestCase):
             download.assert_not_called()
         self.assertEqual(launcher.read_text(encoding="utf-8"), "@echo existing\n")
 
+    def test_legacy_update_repairs_only_active_managed_shortcut(self):
+        from miniagent import launcher
+        manifest, data = self.bundle()
+        env = {'PATH': str(self.bin_dir) + os.pathsep + os.environ['PATH'], 'MINIAGENT_LAUNCHER': ''}
+        with patch.dict(os.environ, env), patch.object(self.installer, 'download', side_effect=[manifest, data]):
+            prefix = self.root / 'app'
+            with patch.object(self.installer, 'install_shortcut'):
+                _, primary = self.installer.install('https://example.test', prefix, self.bin_dir)
+            release = next((prefix / 'releases').iterdir())
+            shortcut = primary.with_name('ma' + primary.suffix)
+            text = self.installer.launcher_text(release)
+            legacy = ''.join(line for line in text.splitlines(True) if 'MINIAGENT_LAUNCHER' not in line)
+            self.installer.write_launcher(primary, legacy)
+            which = shutil.which
+
+            def lookup(name):
+                return which(name, path=str(self.bin_dir)) if name == 'ma' else which(name)
+
+            with patch.object(launcher, '__file__', str(release / 'miniagent/launcher.py')), \
+                    patch('miniagent._installer', self.installer, create=True), patch('shutil.which', lookup):
+                with patch.object(self.installer, 'write_launcher', side_effect=PermissionError):
+                    self.assertFalse(launcher.shortcut_available())
+                self.assertTrue(launcher.shortcut_available())
+                self.assertEqual(shortcut.read_text(encoding='utf-8'), text)
+                with patch.object(self.installer, 'write_launcher') as write:
+                    os.environ['MINIAGENT_LAUNCHER'] = str(shortcut)
+                    self.assertFalse(launcher.shortcut_available())
+                    write.assert_not_called()
+                self.installer.write_launcher(shortcut, legacy)
+                self.assertTrue(launcher.shortcut_available())
+                self.assertEqual(shortcut.read_text(encoding='utf-8'), text)
+                shortcut.write_bytes(b'other')
+                self.assertFalse(launcher.shortcut_available())
+                self.assertEqual(shortcut.read_bytes(), b'other')
+                shortcut.unlink()
+                self.installer.write_launcher(primary, self.installer.launcher_text(self.root))
+                self.assertFalse(launcher.shortcut_available())
+                self.assertFalse(shortcut.exists())
+
     def test_shortcut_preserves_existing_command_and_respects_path(self):
         self.bin_dir.mkdir()
         shortcut = self.bin_dir / 'ma'
