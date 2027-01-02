@@ -6,6 +6,7 @@ import time
 
 from .config import write_private
 from .locks import acquire_lock, LockBusyError
+from .mailbox import MessageWindow
 from .sessions import truncate_title
 from .storage import checked, workspace_root
 
@@ -112,7 +113,7 @@ class Collaboration:
         self.notified = notified if notified is not None else {}
         self.background_checked = False
         self.failed = False
-        self.sent = 0
+        self.sent = MessageWindow()
 
     def publish(self, running=True):
         try:

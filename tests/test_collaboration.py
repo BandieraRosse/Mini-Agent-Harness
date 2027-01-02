@@ -91,6 +91,42 @@ s.close()
         self.assertIn("✉ 来自", restored(session.messages[-1]["content"]))
         self.assertFalse(path.exists())
 
+    def test_send_window_reopens_one_slot_at_a_time(self):
+        inbox = self.agent([]).inbox
+        inbox.start()
+        self.addCleanup(inbox.finish)
+        args = {'target': self.a.data['id'], 'message': 'update'}
+        with patch('miniagent.mailbox.time.monotonic', return_value=100) as clock:
+            self.assertFalse(self.tools.execute('send_message', dict(args, message=' '))['ok'])
+            self.assertTrue(self.tools.execute('send_message', args)['ok'])
+            clock.return_value = 160
+            for _ in range(15):
+                self.assertTrue(self.tools.execute('send_message', args)['ok'])
+            clock.return_value = 699.9
+            blocked = self.tools.execute('send_message', args)
+            self.assertFalse(blocked['ok'])
+            self.assertIn('1 秒后', str(blocked))
+            clock.return_value = 700
+            self.assertTrue(self.tools.execute('send_message', args)['ok'])
+            self.assertFalse(self.tools.execute('send_message', args)['ok'])
+        self.assertEqual(len(list(pending(self.a))), 17)
+
+    def test_receive_window_defers_mail_until_next_safe_point_with_capacity(self):
+        inbox = self.agent([]).inbox
+        for i in range(17):
+            send(self.a, self.b.data['id'], str(i))
+        with patch('miniagent.mailbox.time.monotonic', return_value=100) as clock:
+            for _ in range(4):
+                self.assertTrue(inbox.drain())
+            self.assertFalse(inbox.waiting())
+            self.assertFalse(inbox.drain())
+            self.assertEqual(len(list(pending(self.b))), 1)
+            clock.return_value = 700
+            self.assertTrue(inbox.waiting())
+            self.assertTrue(inbox.drain())
+        self.assertEqual(len({m['peer_id'] for m in self.b.messages if 'peer_id' in m}), 17)
+        self.assertEqual(list(pending(self.b)), [])
+
     def test_permissions_redaction_and_scoping(self):
         self.b.redact.add("private-value")
         args = {"target": self.a.data["id"], "message": "private-value"}

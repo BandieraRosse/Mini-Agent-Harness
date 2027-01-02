@@ -1,5 +1,7 @@
 """Route peer messages to the recipient workspace. Only the recipient's writer acknowledges mail."""
+from collections import deque
 import json
+import math
 import re
 import threading
 import time
@@ -88,6 +90,20 @@ def restored(content):
         return "✉ " + content
 
 
+class MessageWindow:
+    """Count successful deliveries in the last ten minutes of this turn."""
+    def __init__(self):
+        self.times = deque(maxlen=16)
+
+    def record(self):
+        self.times.append(time.monotonic())
+
+    def retry_after(self):
+        if len(self.times) < self.times.maxlen:
+            return 0
+        return max(0, math.ceil(self.times[0] + 600 - time.monotonic()))
+
+
 class Inbox:
     def __init__(self, session, ui):
         self.session = session
@@ -98,10 +114,10 @@ class Inbox:
         self.unread = 0
         self.next_preview = 0.0
         self.next_check = 0.0
-        self.received = 0
+        self.received = MessageWindow()
 
     def waiting(self):
-        if not self.session.enabled or self.session.viewer or self.received >= 16 or time.monotonic() < self.next_check:
+        if not self.session.enabled or self.session.viewer or self.received.retry_after() or time.monotonic() < self.next_check:
             return False
         if any(path.stem not in self.acknowledged for path, _ in pending(self.session)):
             return True
@@ -129,7 +145,7 @@ class Inbox:
 
     def drain(self):
         session = self.session
-        if not session.enabled or session.viewer or session.shared or self.received >= 16:
+        if not session.enabled or session.viewer or session.shared or self.received.retry_after():
             return False
         with self.lock:
             return self._consume()
@@ -146,7 +162,7 @@ class Inbox:
                     row, ensure_ascii=False)
                 session.append({"role": "user", "content": content, "peer_id": path.stem})
                 delivered += 1
-                self.received += 1
+                self.received.record()
                 self._display(path, row)
             try:
                 path.unlink(missing_ok=True)
@@ -157,6 +173,6 @@ class Inbox:
                 if path.stem not in self.acknowledged:
                     self.acknowledged.add(path.stem)
                     self.ui.notice("会话消息已保存，暂时无法清理信箱。")
-            if delivered >= 4 or self.received >= 16:
+            if delivered >= 4 or self.received.retry_after():
                 break
         return bool(delivered)

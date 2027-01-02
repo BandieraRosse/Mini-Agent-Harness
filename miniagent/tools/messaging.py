@@ -2,7 +2,7 @@
 from ..storage import peer_workspaces
 from ..collaboration import Collaboration, peers
 from ..job_history import handoff
-from ..mailbox import Inbox, send
+from ..mailbox import Inbox, MessageWindow, send
 
 
 class SessionChannel(Inbox):
@@ -26,7 +26,7 @@ class SessionChannel(Inbox):
         return f"✉ {self.unread}" if self.unread else ""
 
     def start(self):
-        self.received = 0
+        self.received = MessageWindow()
         if isinstance(self.tools, MessagingTools) and self.tools.messaging_allowed("list_sessions"):
             self.activity = self.tools.collaboration = Collaboration(self.session, self.ui, notified=self._session_notified())
             self.activity.publish()
@@ -73,10 +73,10 @@ class MessagingTools:
         return {'ok': True, 'sessions': rows, 'truncated': False}
 
     def _send_message(self, target, message):
-        if self.collaboration and self.collaboration.sent >= 16:
-            raise ValueError("本轮已发送 16 条协作消息，请停止自动往返。")
+        if self.collaboration and (delay := self.collaboration.sent.retry_after()):
+            raise ValueError(f"最近 10 分钟已发送 16 条协作消息，本条未投递。{delay} 秒后可再发，请合并更新，勿自动重试。")
         result = send(self.session, target, self.redact(message), self._check_cancelled)
         if self.collaboration:
-            self.collaboration.sent += 1
+            self.collaboration.sent.record()
             self.collaboration.ui.notice(f"✉ 已投递至 {result['target']}\n{self.redact(message)}")
         return result
