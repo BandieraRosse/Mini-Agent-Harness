@@ -17,6 +17,8 @@ class Activity:
 
     def reset(self, phase='', *, sent=0, retry_until=0, reconnecting=False):
         self.started = monotonic()
+        self.last_delta = self.started
+        self.tracking = False
         self.sent = sent
         self.received = self.units = 0
         self.retry_until = retry_until
@@ -29,6 +31,7 @@ class Activity:
             self.reset(f'正在重连（第 {reconnect_attempt} 次尝试）', sent=sent, reconnecting=True)
         else:
             self.reset('正在等待模型响应', sent=sent)
+        self.tracking = True
         self._notify()
 
     def retry(self, number, limit, delay, status=None):
@@ -49,6 +52,7 @@ class Activity:
 
     def waiting_tail(self):
         if self.phase != '正在等待响应收尾':
+            self.tracking = False
             self.phase = '正在等待响应收尾'
             self.reconnecting = False
             self._notify()
@@ -70,6 +74,7 @@ class Activity:
         from .budget import token_units
         previous_phase, previous_units = self.phase, self.units
         self.reconnecting = False
+        self.last_delta = monotonic()
         self.units += token_units(part)
         self.phase = PHASES[kind]
         if self.phase != previous_phase or not previous_units:
@@ -81,14 +86,19 @@ class Activity:
             if self.reconnecting:
                 return f'{self.phase} · {wait:.1f}s 后重试（恢复后自动继续）· Esc 暂停'
             return f'{self.phase} · {wait:.1f}s 后重试 · Esc 暂停'
-        parts = [self.phase, f'{int(monotonic() - self.started)}s']
+        now = monotonic()
+        parts = [self.phase, f'{int(now - self.started)}s']
+        quiet = int(now - self.last_delta)
+        if self.tracking and quiet >= 120:
+            reason = '无新增输出' if self.units else '未见首个输出'
+            parts.append(f'{quiet}s {reason} · Esc 暂停')
         if self.sent:
             parts.append('↑ ' + byte_count(self.sent))
         if self.received:
             parts.append('↓ ' + byte_count(self.received))
         if self.units:
             parts.append(f'≈{(self.units + 5) // 6:,} tokens')
-        if self.reconnecting:
+        if self.reconnecting and quiet < 120:
             parts.append('Esc 暂停')
         return ' · '.join(parts)
 

@@ -11,7 +11,7 @@ from . import retry as retry_policy
 # One logical completion may span multiple HTTP attempts and protocol fallbacks.
 _current = ContextVar('request_clock', default=None)
 KINDS = {'work', 'review', 'compact', 'compact_tool', 'repair', 'shorten', 'legacy'}
-FIELDS = frozenset('started_ms request_ms first_event_ms first_output_ms generation_ms prepare_ms '
+FIELDS = frozenset('started_ms request_ms first_event_ms first_output_ms last_output_ms max_output_gap_ms generation_ms prepare_ms '
                    'serialize_ms retry_count retry_wait_ms fallback_count failed estimate media_tokens '
                    'overload_retries rate_limit_retries server_retries partial_retries '
                    'connect_ms body_bytes sent_bytes received_bytes media_match calibrated '
@@ -76,8 +76,16 @@ def event(*, output=False):
     start, row = clock
     if 'first_event_ms' not in row:
         row['first_event_ms'] = ms(start)
-    if output and 'first_output_ms' not in row:
-        row['first_output_ms'] = ms(start)
+    if output:
+        now = ms(start)
+        row.setdefault('first_output_ms', now)
+        _output_gap(row, now)
+        row['last_output_ms'] = now
+
+
+def _output_gap(row, now):
+    gap = now - row.get('last_output_ms', 0)
+    row['max_output_gap_ms'] = max(row.get('max_output_gap_ms', 0), gap)
 
 
 def add(key, value=1):
@@ -124,6 +132,8 @@ def complete(session, client, kind, *args, metrics=None, report=None, **kwargs):
     finally:
         _current.reset(token)
         row['request_ms'] = ms(start)
+        if 'first_event_ms' in row:
+            _output_gap(row, row['request_ms'])
         if 'first_output_ms' in row:
             row['generation_ms'] = row['request_ms'] - row['first_output_ms']
         # Group by the next archive slot, including failed/auxiliary requests without a reply.
@@ -249,6 +259,12 @@ def _failure_details(rows):
                f" · 重试 {last.get('retry_count', 0)} 次" + (f"（{last['retry_reason']}）" if last.get('retry_reason') else ''))
 
 
+def _stream_progress(rows):
+    gaps = [r['max_output_gap_ms'] for r in rows if r.get('max_output_gap_ms') is not None]
+    if gaps:
+        yield f'流式请求最长无输出间隔（含首尾） {_seconds(max(gaps))} · ≥120s 的请求 {sum(g >= 120000 for g in gaps)} 次'
+
+
 def report(data):
     usage = data.get('usage', {})
     saved = [r for group in data.get('request_metrics', {}).values() for r in group]
@@ -272,6 +288,7 @@ def report(data):
     yield from _retry_details(rows)
     yield from _failure_details(rows)
     yield '首事件 ' + _latency(rows, 'first_event_ms') + ' · 首输出 ' + _latency(rows, 'first_output_ms')
+    yield from _stream_progress(rows)
     yield (f"准备 {_seconds(_sum(rows, 'prepare_ms'))} · 序列化 {_seconds(_sum(rows, 'serialize_ms'))}"
            f" · 建连 {_seconds(_sum(rows, 'connect_ms'))} · 首输出至结束 {_seconds(_sum(rows, 'generation_ms'))}")
     if body := _sum(rows, 'body_bytes'):

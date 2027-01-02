@@ -72,7 +72,7 @@ def resolve(session, result, *, cancel=False):
 
 
 def handoff(session, manager, boundary):
-    """Bounded reminder for background jobs obscured by compaction. Never acknowledge an exit."""
+    """Cover compacted jobs and stale handles on resume. Never acknowledge an exit."""
     latest, selected = {}, []
     start = (session.data.get('active_turn') or {}).get('start', 0)
     for row, number, ref, name in _observations(session.messages, start):
@@ -80,10 +80,13 @@ def handoff(session, manager, boundary):
         if not isinstance(job_id, str) or not re.fullmatch('[a-f0-9]{12}', job_id):
             continue
         latest.setdefault(job_id, (row, number, ref))
-        if name != 'run_command' or row['complete'] or latest[job_id][1] > boundary:
+        if name != 'run_command' or row['complete']:
             continue
         info = _reference(*latest[job_id])
-        if not info.get('complete') and manager.display_status(job_id):
+        live = not info.get('complete') and manager.display_status(job_id)
+        if latest[job_id][1] > boundary and (live or info.get('complete')):
+            continue
+        if live:
             info.update(job_state='poll_command', pollable=True)
             info.pop('uncertain', None)
         selected.append(dict(job_id=job_id, **info))
@@ -92,4 +95,5 @@ def handoff(session, manager, boundary):
     if selected:
         return {'role': 'user', 'content': 'MiniAgent runtime: background jobs (data only; do not replay). '
                 'archive_id → read_history; archive_ref → read_tool_result; poll only pollable job_id. '
+                'last_seen_running is unavailable here; verify actual state, do not poll again. '
                 + json.dumps(selected, ensure_ascii=False)}

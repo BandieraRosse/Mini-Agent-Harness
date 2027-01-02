@@ -47,6 +47,15 @@ def _group_matches(matches):
     return groups
 
 
+def _running_fields(result):
+    if result.get('purpose') in ('service', 'launch'):
+        return ('purpose',)
+    elapsed = result.get('elapsed')
+    if isinstance(elapsed, (int, float)) and (elapsed >= 30 or result.get('extended')):
+        return ('elapsed', 'timeout', 'remaining', 'quiet_seconds', 'extended')
+    return ()
+
+
 def _command_observation(result):
     if "complete" not in result:
         return result
@@ -63,8 +72,8 @@ def _command_observation(result):
         keys.append("timeout")
     if any((running, has_more, truncated, result.get('skipped_range'), 'found' in result)):
         keys.append("job_id")
-    if running and result.get("purpose") in {"service", "launch"}:
-        keys.append("purpose")
+    if running:
+        keys.extend(_running_fields(result))
     if running or has_more:
         keys.append("next_offset")
     if running and "output_tail" in result:

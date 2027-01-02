@@ -94,7 +94,13 @@ class ShellTools:
         return self.process_manager.completion_blockers()
 
     def _poll_command(self, job_id: str, find: str | None = None, **options) -> dict:
-        if find is not None:
+        if 'total_timeout' in options:
+            if find is not None or len(options) != 1:
+                raise ToolError('Use total_timeout with job_id alone; extension returns immediately.')
+            if not self._allowed('run_command'):
+                raise ToolError('Extending a task requires run_command permission.', 'PERMISSION_DENIED')
+            return self.process_manager.extend_task(job_id, options['total_timeout'])
+        elif find is not None:
             if 'output_mode' in options or 'wait_ms' in options or options.get('wait') not in (None, 'immediate'):
                 raise ToolError('find reads immediately; omit wait and output_mode.')
             result = self.process_manager.find_output(job_id, find, options.get('offset', 0), options.get('max_output_bytes'))

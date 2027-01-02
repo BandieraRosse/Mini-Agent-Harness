@@ -23,7 +23,7 @@ from .command_job import _Job
 from .command_output import InvalidOffset, find_retained, output_page, retention_info
 from .tool_errors import tool_failure
 from .sudo import SudoGrant
-from .shell_info import failure_hint, remove_alias_collision
+from .shell_info import shell_arguments as _shell_arguments, prepare_commands, failure_hint, remove_alias_collision
 from .windows_job import _WindowsJob
 
 
@@ -52,21 +52,6 @@ def shell_description() -> str:
         return (shutil.which("pwsh") or shutil.which("powershell")
                 or os.environ.get("COMSPEC", "cmd.exe"))
     return shutil.which("sh") or "/bin/sh"
-
-
-def _shell_arguments(shell: str, command: str) -> list[str]:
-    if os.name != "nt":
-        return [shell, "-c", command]
-    if Path(shell).stem.lower() in {"pwsh", "powershell"}:
-        # PowerShell 5 defaults to legacy encodings. Use a consistent UTF-8
-        # boundary for its own output and for native programs attached to it.
-        prefix = ("[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); "
-                  "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
-                  "$OutputEncoding = [Console]::OutputEncoding; "
-                  "$ErrorActionPreference = 'Stop'; $global:LASTEXITCODE = 0;\n")
-        return [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-                prefix + command + "\nexit $LASTEXITCODE"]
-    return [shell, "/d", "/s", "/c", command]
 
 
 class ProcessManager:
@@ -324,7 +309,8 @@ class ProcessManager:
         timeout = command_timeout(purpose, timeout)
         if error := self._command_error(command, timeout, background, cwd):
             return error
-        commands = (command, *then)
+        original = (command, *then)
+        commands = prepare_commands(self.shell, original, sudo)
         directory, error = self._approved_directory(commands, cwd, sudo)
         if error is not None:
             return error
@@ -337,7 +323,10 @@ class ProcessManager:
             job = self._launch(commands, directory, timeout, sudo, purpose, continuing)
             self._start_reader(job)
             job.monitor.start()
-            return self._initial_observation(job, background, yield_time_ms, limit, output_mode)
+            result = self._initial_observation(job, background, yield_time_ms, limit, output_mode)
+            if commands != original:
+                result.setdefault('shell_hint', 'Added -Wait to Select-Object -First for finite Git output.')
+            return result
         except BaseException as exc:
             if job is not None:
                 job.cancel()
@@ -526,6 +515,8 @@ class ProcessManager:
                       "elapsed": round(elapsed, 3), "timeout": job.timeout,
                       "remaining": round(max(0, job.timeout - elapsed), 3) if not complete else 0,
                       **page, **retention_info(job)}
+            if not complete:
+                result['quiet_seconds'] = max(0, int(job.started + elapsed - job.last_output))
             result["output"] = self._safe(page["output"])
             if job.step_count:
                 result.update(steps=[dict(s) for s in job.steps], remaining_steps=job.step_count - len(job.steps))
@@ -573,6 +564,14 @@ class ProcessManager:
             if hit is not None:
                 result.update(match_offset=hit, next_match_offset=hit + len(needle))
             return result
+
+    def extend_task(self, job_id, total_timeout):
+        job = self._jobs.get(job_id)
+        if job is None:
+            return self._error('No live task in this process.', 'UNKNOWN_JOB', uncertain=True, job_id=job_id)
+        if error := job.extend(total_timeout):
+            return self._error(error)
+        return dict(self.poll(job_id, wait='immediate'), extended=True)
 
     def _poll_wait(self, job: _Job, wait: str, wait_ms: int | None, offset: int) -> None:
         if wait_ms is not None:

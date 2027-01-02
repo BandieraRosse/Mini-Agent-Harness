@@ -58,6 +58,7 @@ class ToolMetrics:
         self.epochs = _versions(data)
         self.version = '未知'
         self.jobs = {}
+        self.output_sizes = {}
         self.pending = {}
 
     def advance(self, index, message):
@@ -71,11 +72,25 @@ class ToolMetrics:
     def _command(self, name, result):
         if result.get('job_state'):
             return  # Archive references are not new observations.
+        self._poll_progress(name, result)
         steps = result.get('steps')
         # Foreground steps own separate jobs; background steps share the parent.
         jobs = [s for s in steps if isinstance(s, dict) and s.get('job_id')] if isinstance(steps, list) else []
         for item in jobs or [result]:
             self._job(name, item)
+
+    def _poll_progress(self, name, result):
+        key, size = result.get('job_id'), result.get('total_bytes')
+        if not isinstance(key, str) or type(size) is not int:
+            return
+        previous = self.output_sizes.get(key)
+        self.output_sizes[key] = size
+        if name == 'poll_command' and result.get('complete') is False and previous is not None:
+            row = self.rows['poll_progress']
+            row['running'] += 1
+            if previous == size:
+                row['unchanged'] += 1
+                row['empty'] += not (result.get('output') or result.get('output_tail'))
 
     def _job(self, name, result):
         key = result.get('job_id')
@@ -142,6 +157,8 @@ def metrics_report(rows):
         yield (f"命令任务 · 启动 {r['started']} · 成功 {r['passed']} · 非零 {r['nonzero']} · 超时 {r['timeout']}"
                f" · 取消 {r['cancelled']} · 其他失败 {r['capture'] + r['other']} · 未见终态 {r['pending']}"
                f" · 重复查看终态 {r['repeat_terminal']}")
+    if r := rows.get('poll_progress'):
+        yield f"运行中轮询（可比较） {r['running']} · 日志未增长 {r['unchanged']} · 其中空返回 {r['empty']}"
     if r := rows.get('recovery'):
         delay = f"{r['ms']/r['timed']/1000:.1f}s" if r['timed'] else '未知'
         yield (f"编辑冲突 {r['conflicts']} · 同轮同路径后续成功 {r['resolved']}/{r['episodes']}"

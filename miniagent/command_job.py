@@ -78,13 +78,33 @@ class _Job:
                 except ProcessLookupError:
                     pass
 
+    def extend(self, total_timeout):
+        with self.lock:
+            if self.elevated or self.purpose != 'task':
+                return 'Only non-elevated tasks support extending the deadline.'
+            if self.done.is_set() or self.reason or time.monotonic() >= self.started + self.timeout:
+                return 'Task ended or deadline passed. Poll its outcome without total_timeout.'
+            if type(total_timeout) not in (int, float) or not self.timeout < total_timeout <= 86400:
+                return 'total_timeout must increase the total runtime limit, up to 86400 seconds.'
+            self.timeout = total_timeout
+            return None
+
+    def _wait_deadline(self):
+        while True:
+            deadline = self.started + self.timeout
+            try:
+                self.process.wait(timeout=max(0.001, deadline - time.monotonic()))
+                return
+            except subprocess.TimeoutExpired:
+                with self.lock:
+                    if self.started + self.timeout > deadline and self.reason is None:
+                        continue
+                    self.reason = self.reason or 'timed_out'
+                    return
+
     def wait_step(self):
         try:
-            self.process.wait(timeout=max(0.001, self.timeout - (time.monotonic() - self.started)))
-        except subprocess.TimeoutExpired:
-            with self.lock:
-                if self.reason is None:
-                    self.reason = 'timed_out'
+            self._wait_deadline()
         finally:
             # Descendants may hold stdout even after the shell exits.
             self.finish_step()

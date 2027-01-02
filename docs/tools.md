@@ -134,6 +134,8 @@ rg 运行根目录含 `.git` 时以该仓库为边界，避免外层仓库的忽
 | `write_file(path, content)` | 创建新文件或完整覆盖已有 UTF-8 文件（含零字节空文件），自动创建缺失父目录。支持工作区外的绝对路径、`~/`、`..` 和有效目录链接，审批及结果显示实际外部路径；拒绝覆盖符号链接。 |
 | `edit_file(path, edits, reuse?)` | 对已有 UTF-8 文件（含工作区外绝对路径、`~/` 与 `..`，审批标明 `Edit outside workspace`，拒绝通过符号链接写入）执行 1–64 处局部替换。`edits` 为非空数组 `[{"old_text": "...", "new_text": "..."}, ...]`，所有项基于原始文件预检并原子提交。 |
 
+Windows 覆盖已有文件时，如果替换操作返回 WinError 5、32 或 33，分别等待 30、80、150 毫秒，最多再试三次。每次重试前检查取消、目标路径、原内容和暂存内容，不改权限、不解锁文件。持续失败时停止并报告，不重跑整个工具调用。
+
 新建文件优先通过临时文件和硬链接完整发布；Python 缺少硬链接接口或文件系统不支持时，回退为独占创建。覆盖已有文件或 `edit_file` 修改先在同目录暂存临时文件并保留原文件权限，再通过 `os.replace` 原子替换。
 
 例如，读取 `src/main.py` 后，可用 `edit_file` 一次完成同一文件的多处替换：
@@ -177,8 +179,12 @@ Linux 交互终端中，用户先输入 `/sudo` 后，`run_command` 可显式指
 | 工具及参数 | 行为 |
 | --- | --- |
 | `run_command(command, cwd=".", timeout?, background?, max_output_bytes?, purpose="task", output_mode?, then?, continue_on_error?)` | 普通任务默认等到退出。有独立并行工作时可设 `background=true` 立即返回 `job_id`。`service` 和 `launch` 默认立即返回。`timeout` 限制进程总运行时间，普通任务默认 600 秒，`service` 和 `launch` 默认 86,400 秒。显式值须大于 0 且不超过 86,400 秒。 |
-| `poll_command(job_id, wait?, offset?, max_output_bytes?, output_mode?, find?)` | 只传 `job_id` 时默认 `completion` 并返回增量日志。显式传 `offset` 或 `output_mode` 时默认 `immediate`，不推进增量游标。 |
+| `poll_command(job_id, wait?, offset?, max_output_bytes?, output_mode?, find?, total_timeout?)` | 只传 `job_id` 时默认 `completion` 并返回增量日志。显式传 `offset` 或 `output_mode` 时默认 `immediate`，不推进增量游标。 |
 | `cancel_command(job_id)` | 取消进程及其子进程。任务状态返回 `cancelled`，未完成的命令为 `ok: false`。 |
+
+长构建和全量测试宜在启动时设置足够的 `timeout`。对仍在运行且未到期的普通非提权任务，可单独调用 `poll_command(job_id, total_timeout=1800)`，将**从启动算起**的总时限增加到 1800 秒，立即返回增量日志。需要同时允许执行和轮询，不适用于只读模式。总时限只能增加且不超过 86,400 秒；不会重启任务，也不恢复已超时的任务。运行满 30 秒的普通任务在轮询结果中向模型提供已用时间、剩余时间和距上次日志输出的秒数。
+
+恢复回合时，即使未压缩，MA 也会提示当前进程不可查询的未完成任务。`last_seen_running` 仅指上次观察时还在运行，不代表现在仍在运行。应检查实际状态，不能自动重放。工具统计区分日志未增长和空返回；未增长不代表故障，可能正在读取旧分页。
 
 ### run_command 的多步验证与执行环境
 
@@ -190,11 +196,13 @@ Linux 交互终端中，用户先输入 `/sudo` 后，`run_command` 可显式指
 
 `then` 增加 1–7 步，支持非提权前台或后台 `task`，不可指定 `yield_time_ms`。各步在同一 `cwd` 启动新 Shell，不继承前一步对变量或目录的修改，逐步执行权限与破坏性 Git 检查。共享 `timeout`，前台输出预算默认合计 16 KiB，按步骤均分（总预算至少 256 字节，步骤标题另计）。默认遇错停止；`continue_on_error=true` 只允许普通非零退出后继续，整组仍失败。前台 `steps` 依序记录退出码、任务 ID 和分页信息，`remaining_steps` 是未尝试的步数。前台等待被暂停时跟踪当前任务 ID，收取终态后仍需另行处理剩余步骤，不会自动重放。
 
-`background=true` 配合 `then` 时，全部步骤逐一通过审批后才启动第一步，只返回一个 `job_id`。后台自动推进，合并日志按步标记，`steps` 记录各步状态和日志字节偏移。暂停等待不暂停执行；取消或超时终止当前进程树并跳过后续步骤。普通命令字符串不解析或拆分，仍按 Shell 返回的退出码判断。
+`background=true` 配合 `then` 时，全部步骤逐一通过审批后才启动第一步，只返回一个 `job_id`。后台自动推进，合并日志按步标记，`steps` 记录各步状态和日志字节偏移。暂停等待不暂停执行；取消或超时终止当前进程树并跳过后续步骤。命令字符串不拆成多个进程，仍按 Shell 返回的退出码判断。
 
-模型结果包含 `output`、`ok`、`complete`，终态带上可用的 `exit_code`。任务仍在运行或日志可继续读取时，模型收到 `job_id` 和适用的游标。普通失败带 `error_code`，超时、取消或捕获故障带额外诊断。终端和归档还保留 `elapsed`、`timeout`、`remaining`、`cwd`、`status` 等字段。`elapsed` 为已运行秒数，`timeout` 为启动时设置的总运行时限，`remaining` 为距离该期限的剩余秒数（最少为 0，终态统一为 0）。轮询不会重置期限，终态耗时不再增长。非零退出码、超时和取消都会令 `ok` 为 `false`。
+模型结果包含 `output`、`ok`、`complete`，终态带上可用的 `exit_code`。任务仍在运行或日志可继续读取时，模型收到 `job_id` 和适用的游标。普通失败带 `error_code`，超时、取消或捕获故障带额外诊断。终端和归档还保留 `elapsed`、`timeout`、`remaining`、`cwd`、`status` 等字段。`elapsed` 为已运行秒数，`timeout` 为当前总运行时限，`remaining` 为距离该期限的剩余秒数（最少为 0，终态统一为 0）。轮询不会重置期限，终态耗时不再增长。非零退出码、超时和取消都会令 `ok` 为 `false`。
 
 仅当实际 Shell 为 PowerShell 或 pwsh 时，`run_command` 在审批和启动前检查主命令与 `then` 的常见直接函数声明。若函数名与 `Remove-Item` 的别名 `rd`、`ri`、`rm`、`rmdir`、`del`、`erase` 冲突，整组返回 `POWERSHELL_ALIAS_COLLISION`，请同时改名函数和调用点。别名优先于同名函数，可能把读取变成删除。此检查不禁止正常删除，不执行额外进程，不解析动态代码或外部脚本，也不是安全沙箱。
+
+PowerShell 的 `Select-Object -First N`（含 `select` 简写）可能提前关闭原生管道。当 Git 的 `grep`、`status`、`log`、`diff`、`show`、`ls-files` 直接管道至 `select -First N` 时，MA 对可明确识别的查询语句（含分号分隔的简单语句）在审批前补充 `-Wait`，仍只显示前 N 项，但让 Git 正常输出完毕。审批展示实际命令，结果附带 `shell_hint`。复杂脚本和任意程序不自动处理；优先使用 `search_text`、原生数量限制或 `max_output_bytes`。非零退出仍为失败。
 
 Windows 优先使用 `pwsh`，否则使用 Windows PowerShell（都关闭 profile 并设置 UTF-8）；两者均不可用时才回退 cmd。POSIX 从 PATH 查找 `sh`，找不到时回退 `/bin/sh`，不依赖登录 Shell；这也允许使用 Termux 自己的解释器。运行环境上下文提供实际可执行文件路径、可识别的 PowerShell 版本和常用程序的 PATH 探测结果。内部发现 `rg` 不代表命令行可用；优先用文件工具定位。PowerShell 常见解析错误、缺少程序或上游管道提前关闭时可附 `shell_hint`，不改变失败状态。
 

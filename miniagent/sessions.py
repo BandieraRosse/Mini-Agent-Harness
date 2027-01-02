@@ -38,6 +38,9 @@ def _conversation_text(messages):
 
 def truncate_title(text, max_cells=24):
     text = " ".join(text.split())
+    # Avoid importing the terminal stack on the first checkpoint of a headless worker.
+    if len(text) * 2 <= max_cells or (text.isascii() and len(text) <= max_cells):
+        return text
     if get_cwidth(text) <= max_cells:
         return text
     width = 0

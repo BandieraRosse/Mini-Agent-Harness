@@ -40,7 +40,7 @@ class SessionChannel(Inbox):
         data = self.session.data
         boundary = data.get('context_start', 0)
         key = (data.get('id'), boundary, (data.get('active_turn') or {}).get('start'))
-        if boundary and key != self._job_boundary and isinstance(self.tools, MessagingTools):
+        if key != self._job_boundary and isinstance(self.tools, MessagingTools):
             notice = handoff(self.session, self.tools.process_manager, boundary) if self.tools.permitted('poll_command') else None
             if notice is None or fits([*messages, notice]):
                 self._job_boundary = key

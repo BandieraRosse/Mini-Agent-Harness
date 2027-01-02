@@ -7,7 +7,7 @@
     "CCN": 23
   },
   "miniagent/budget.py:_command_observation": {
-    "CCN": 17
+    "CCN": 16
   },
   "miniagent/compaction.py:check_view": {
     "CCN": 16

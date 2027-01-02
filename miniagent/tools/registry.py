@@ -220,13 +220,15 @@ SCHEMAS = [
                       "description": "1–7 more commands in fresh shells; task only, no sudo. Shared timeout; stops on failure. background=true returns one job_id."},
              "continue_on_error": {"type": "boolean", "description": "Continue then after nonzero exit; still fails"},
              "sudo": {"type": "boolean", "description": "Root shell after /sudo grant"},
-             "timeout": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400, "description": "Seconds (default 600; service/launch 86400)"},
+             "timeout": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400, "description": "Seconds; allow enough for builds/tests (default 600; service/launch 86400)"},
              "purpose": {"type": "string", "enum": ["task", "service", "launch"], "description": "task, service (server), or launch (start-only)"},
              "background": {"type": "boolean", "description": "Start in background and return job_id immediately"},
              "output_mode": OUTPUT_MODE,
              "max_output_bytes": OUTPUT_BUDGET}, ["command"]),
     _schema("poll_command", "Check or wait on a job. job_id alone waits for exit; offset/output_mode reads immediately.",
             {"job_id": {"type": "string"},
+             "total_timeout": {"type": "number", "exclusiveMinimum": 0, "maximum": 86400,
+                               "description": "Increase live task limit in seconds from start; job_id only, returns immediately"},
              "offset": {"type": "integer", "minimum": 0, "description": "Byte offset (next_offset)"},
              "find": {**_string("Find literal in retained logs from offset, immediate"), "minLength": 1, "maxLength": 256},
              "wait": {"type": "string", "enum": ["completion", "output", "immediate"],
@@ -408,7 +410,8 @@ class ToolRegistry(FileTools, SearchTools, ShellTools, WebTools, VisionTools, Au
             return tool_failure('NOT_FOUND', 'This is a job_id, not a tool_call_id.',
                                 archive_id=history['archive_id'], archive_ref=history['archive_ref'],
                                 next_action='Use archive_ref as tool_call_id or archive_id with read_history.')
-        raise ToolError("No archived result for this tool_call_id.", "NOT_FOUND")
+        return tool_failure('NOT_FOUND', 'No matching tool_call_id in this session.',
+                            next_action='Copy the exact result_ref or archive_ref. For a message number use read_history(id).')
 
     def execute(self, name: str, arguments: dict) -> dict:
         if name not in EDIT_TOOLS:

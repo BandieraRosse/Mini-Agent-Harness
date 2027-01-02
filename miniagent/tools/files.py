@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import time
 
 from ..budget import estimate_tokens, token_units
 from ..locks import acquire_lock
@@ -364,7 +365,7 @@ class FileTools:
                 if self._creation_path(path) != target or not target.exists() or self._read(target)[0] != original:
                     raise ToolError(f"File changed since write preparation: {rel}", "EDIT_CONFLICT")
                 temporary = self._stage(target, data, mode)
-                os.replace(temporary, target)
+                self._replace_existing(temporary, target, original, data)
                 temporary = None
                 self.changes.applied(rel)
         finally:
@@ -437,9 +438,26 @@ class FileTools:
             result["edits_applied"] = len(parsed)
         return result
 
-    def _stage_edit(self, target, original, updated):
+    def _replace_existing(self, temporary, target, original, updated):
+        for delay in (0.03, 0.08, 0.15, None):
+            try:
+                os.replace(temporary, target)
+                return
+            except OSError as exc:
+                if delay is None or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                    raise
+            time.sleep(delay)
+            self._check_cancelled()
+            self._check_original(target, original)
+            if temporary.is_symlink() or temporary.read_bytes() != updated:
+                raise ToolError('Staged content changed before replacement.', 'EDIT_CONFLICT')
+
+    def _check_original(self, target, original):
         if self._path(str(target)) != target or self._read(target)[0] != original:
             raise ToolError(f"File changed since edit preparation: {self._relative(target)}", "EDIT_CONFLICT")
+
+    def _stage_edit(self, target, original, updated):
+        self._check_original(target, original)
         return self._stage(target, updated, stat.S_IMODE(target.stat().st_mode))
 
     def _edit_approval_detail(self, changes: list[tuple[Path, bytes, bytes]], diff: str) -> str:
@@ -466,8 +484,8 @@ class FileTools:
             with self._write_lock():
                 for target, original, updated in changes:
                     staged.append((target, self._stage_edit(target, original, updated)))
-                for target, temporary in staged:
-                    os.replace(temporary, target)
+                for (target, temporary), (_, original, updated) in zip(staged, changes):
+                    self._replace_existing(temporary, target, original, updated)
                     applied.append(self._relative(target))
                     self.changes.applied(applied[-1])
         except OSError as exc:

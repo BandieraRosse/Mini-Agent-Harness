@@ -391,6 +391,10 @@ python -m compileall -q miniagent agent.py
 
 图片方面，Responses API 将 `view_image` 图片作为 `input_image` 嵌入对应 `function_call_output.output`；Chat Completions 在工具结果组之后追加一条 `user` 图像消息（`detail="original"` 自动映射为 `high`）。原用户消息已被裁剪时追加带编号的图片消息，避免拆开工具调用组。
 
+`performance` 按逻辑请求记录首、末输出时刻和最长无输出间隔，包含首尾等待及请求内的重试等待，仅存相对毫秒数。`Activity` 则按单次尝试显示实时进度；无输出提示不改变协议超时和重试决策。
+
+后台任务由当前进程持有，`command_job` 在锁内更新和复核总时限，监控线程在旧期限到达后重新检查是否已延期。`job_history` 仅从配对的工具观察恢复引用，不能凭历史记录接管或重放任务。具体约束见[工具参考](tools.md)。
+
 ## 工具可靠性实施计划
 
 > 历史入口：0.5.10 之后曾试验 Lark 和分块补丁，现已退役。旧版验证见[验收记录](validation.md)，不作为现行协议。
